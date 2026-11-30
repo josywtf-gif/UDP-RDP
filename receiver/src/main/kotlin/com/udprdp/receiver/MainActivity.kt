@@ -19,7 +19,7 @@ class MainActivity:Activity() {
     private val prefs by lazy { getSharedPreferences("receiver",MODE_PRIVATE) }
     private var control:DatagramSocket?=null
     private val active=AtomicBoolean(false)
-    private var session:String?=null
+    @Volatile private var session:String?=null
     private var rejected:String?=null
     private var rejectedPeer:InetSocketAddress?=null
     private var rejectedStop:ByteArray?=null
@@ -33,11 +33,16 @@ class MainActivity:Activity() {
     private val telemetry=ArrayDeque<org.json.JSONArray>()
     private var telemetrySeq=0L
     private var telemetryStart=0L
+    private var lastTelemetryReply=0L
+    private var lastTelemetrySeq=0L
     private fun attachTelemetry(extra:org.json.JSONObject):org.json.JSONObject {
         val batch=org.json.JSONArray()
         telemetry.forEach { batch.put(it) }
-        return extra.put("telemetry",batch).put("tvInfo",
-            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${prefs.getBoolean("surface",true)}; VSync=${prefs.getBoolean("balanced_v4",false)}; LowLatency=${prefs.getBoolean("low",true)}")
+        extra.put("telemetry",batch).put("tvInfo",
+            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${prefs.getBoolean("surface",true)}; VSync=${prefs.getBoolean("balanced_v4",false)}; LowLatency=${prefs.getBoolean("low",true)}; DiscoveryBroadcast=paused")
+        // Reserve room for the control envelope; avoid IP fragmentation.
+        while(batch.length()>1 && extra.toString().toByteArray(Charsets.UTF_8).size>1100)batch.remove(0)
+        return extra
     }
     private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
     private var output:Surface?=null
@@ -56,7 +61,7 @@ class MainActivity:Activity() {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updater=Updater(this,"UDP-RDP-receiver.apk")
-        discovery=Discovery(this,true)
+        discovery=Discovery(this,true).apply { quietWhen={ session!=null } }
         showHome()
     }
     override fun onStart() {
@@ -143,7 +148,7 @@ class MainActivity:Activity() {
         lastPacket=SystemClock.elapsedRealtime()
         if(session==null) {
             session=id; peer=from; spec=next
-            telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime()
+            telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
         } else {
@@ -164,7 +169,11 @@ class MainActivity:Activity() {
             if(p.ready) {
                 reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
                     .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
-                if(telemetry.isNotEmpty()) reply("telemetry",attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION)))
+                val now=SystemClock.elapsedRealtime()
+                if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){
+                    lastTelemetrySeq=telemetrySeq;lastTelemetryReply=now
+                    reply("telemetry",attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION)))
+                }
             }
         }
     }
@@ -221,7 +230,15 @@ class MainActivity:Activity() {
                     diagnostic?.text=line
                     val sample=org.json.JSONArray().put(++telemetrySeq).put((stamp-telemetryStart).coerceAtLeast(0))
                         .put(interval).put(s.generation)
-                    values.forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
+                    @Suppress("DEPRECATION")
+                    val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
+                    val wifiValues=listOf(
+                        if(wifiLock?.isHeld==true)1.0 else 0.0,
+                        wifi?.rssi?.takeIf { it in -126..-1 }?.let { -it.toDouble() },
+                        wifi?.frequency?.takeIf { it>0 }?.toDouble(),
+                        if(Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.takeIf { it>0 }?.toDouble() else null
+                    )
+                    (values+wifiValues).forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
                     telemetry.addLast(sample)
                     while(telemetry.size>3) telemetry.removeFirst()
                 }
