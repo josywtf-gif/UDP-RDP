@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <cerrno>
 #include <chrono>
+#include <ctime>
 #include <thread>
 #include <vector>
 #include <map>
@@ -114,21 +115,63 @@ struct Engine {
     int64_t partialExpired=0,missingSkipped=0,windowSkipped=0,crcFailed=0;
     int64_t socketDrops=0,fullRxBatches=0;
     int receiveBuffer=-1;
-    bool overflowSupported=false;
+    bool overflowSupported=false,timestampSupported=false;
+    // Interval counters; timestamps and sequence high-water mark persist across snapshots.
+    int64_t rawGapUs=-1,kernelGapUs=-1,kernelLagUs=-1,seqHoles=0,seqBack=0;
+    int64_t lateSkippedPackets=0,lateSkippedFrames=0,pendingMax=0,assemblyMaxUs=-1,missingShards=0,maxSkip=0,rxBytes=0;
+    int64_t firstSkip=-1,lastSkip=-1,firstDelivered=-1,lastDelivered=-1;
+    Clock::time_point lastPacketAt{};
+    int64_t lastKernelUs=0;
+    bool haveSeq=false;uint16_t highSeq=0;
+    struct Skipped {uint32_t id=0;bool valid=false,seen=false;};
+    std::array<Skipped,64> skippedIds{};
+    size_t skipCursor=0;
+    void rememberSkip(uint32_t first,int count){
+        if(count<=0)return;
+        if(firstSkip<0)firstSkip=first;
+        lastSkip=uint32_t(first+uint32_t(count)-1);
+        maxSkip=std::max<int64_t>(maxSkip,count);
+        const int keep=std::min(count,int(skippedIds.size()));
+        for(int i=count-keep;i<count;i++){
+            skippedIds[skipCursor]={first+uint32_t(i),true,false};
+            skipCursor=(skipCursor+1)%skippedIds.size();
+        }
+    }
+    void observePacket(uint16_t sequence,size_t bytes,int64_t kernelUs){
+        auto now=Clock::now();
+        if(lastPacketAt!=Clock::time_point{})
+            rawGapUs=std::max<int64_t>(rawGapUs,std::chrono::duration_cast<std::chrono::microseconds>(now-lastPacketAt).count());
+        lastPacketAt=now;rxBytes+=bytes;
+        if(kernelUs>0){
+            if(lastKernelUs>0&&kernelUs>=lastKernelUs&&kernelUs-lastKernelUs<5000000)
+                kernelGapUs=std::max(kernelGapUs,kernelUs-lastKernelUs);
+            lastKernelUs=kernelUs;
+            auto wall=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            if(wall>=kernelUs&&wall-kernelUs<5000000)kernelLagUs=std::max<int64_t>(kernelLagUs,wall-kernelUs);
+        }
+        if(!haveSeq){haveSeq=true;highSeq=sequence;}
+        else{
+            uint16_t advance=uint16_t(sequence-highSeq);
+            if(advance>0&&advance<0x8000u){seqHoles+=advance-1;highSeq=sequence;}
+            else seqBack++;
+        }
+    }
     uint32_t lastOverflow=0;
     std::map<uint32_t,std::unique_ptr<Pending>> pending;
     bool haveExpected=false;uint32_t expected=0;
     Clock::time_point gap{};
     // Sender-only state: never restart the burst budget at frame boundaries.
-    Clock::time_point nextPacketBurst{};
+    Clock::time_point nextPacketBurst{},burstStarted{};
     size_t burstBytes=0;
     int burstPackets=0;
     int64_t burstRate=0;
     void finishBurst(){
         if(!burstPackets)return;
         const auto now=Clock::now();
-        nextPacketBurst=std::max(nextPacketBurst,now)+std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate));
-        burstBytes=0;burstPackets=0;burstRate=0;
+        // Charge elapsed work inside the burst, not an additional full sleep after it.
+        const auto start=burstStarted==Clock::time_point{}?now:burstStarted;
+        nextPacketBurst=std::max(nextPacketBurst,start)+std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate));
+        burstBytes=0;burstPackets=0;burstRate=0;burstStarted={};
     }
     std::array<uint8_t,36> tcpHeader{};size_t headRead=0,bodyRead=0;
     Frame tcpFrame;uint32_t tcpCrc=0;Clock::time_point partial{};
@@ -147,6 +190,9 @@ struct Engine {
             if(getsockopt(fd,SOL_SOCKET,SO_RCVBUF,&receiveBuffer,&len)<0)receiveBuffer=-1;
 #ifdef SO_RXQ_OVFL
             overflowSupported=setsockopt(fd,SOL_SOCKET,SO_RXQ_OVFL,&one,sizeof(one))==0;
+#endif
+#ifdef SO_TIMESTAMPNS
+            timestampSupported=setsockopt(fd,SOL_SOCKET,SO_TIMESTAMPNS,&one,sizeof(one))==0;
 #endif
         }
         sockaddr_storage local=peer;
@@ -211,7 +257,7 @@ struct Engine {
             if(!burstPackets){
                 if(nextPacketBurst>Clock::now())std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
                 if(Clock::now()>=deadline)return false;
-                burstRate=rate;
+                burstRate=rate;burstStarted=Clock::now();
             }
             packet[1]=uint8_t(96|(index==count-1&&!parity?128:0));p16(packet.data()+2,seq++);
             p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);memcpy(packet.data()+HEADER,b,len);
@@ -244,20 +290,28 @@ struct Engine {
         }
         return true;
     }
-    void ingest(const uint8_t* b,size_t n){
+    void ingest(const uint8_t* b,size_t n,int64_t kernelUs=0){
         if(n<HEADER||b[0]!=0x80||(b[1]&127)!=96||u32(b+8)!=token){invalid++;return;}
         uint32_t id=u32(b+12),total=u32(b+16),flags=b[34];
         uint64_t pts=u64(b+20);int32_t enc=int32_t(u32(b+28));int idx=u16(b+32),parity=b[35];uint32_t checksum=u32(b+36);
         if(!total||total>MAX_FRAME||(flags&~(KEY|CONFIG))||parity>3){invalid++;return;}
         int count=int((total+rs::SHARD-1)/rs::SHARD),k=groupSize(flags);
         if(idx>=count||(parity&&idx%k)||n!=HEADER+(parity?rs::SHARD:std::min(rs::SHARD,total-size_t(idx)*rs::SHARD))){invalid++;return;}
+        observePacket(u16(b+2),n,kernelUs);
         if(!haveExpected){expected=id;haveExpected=true;}
-        if(delta(id,expected)<0)return;
+        if(delta(id,expected)<0){
+            // Normal tail parity for a delivered frame is not a late lost frame.
+            for(auto& skip:skippedIds)if(skip.valid&&skip.id==id){
+                lateSkippedPackets++;if(!skip.seen){skip.seen=true;lateSkippedFrames++;}break;
+            }
+            return;
+        }
         // A distance in frame IDs is not the number of buffered frames.
         // Never clear complete successors just because a gap spans eight IDs.
         // receiveUdp calls nextFrame after each packet, keeping this map bounded.
         auto it=pending.find(id);
         if(it==pending.end())it=pending.emplace(id,std::make_unique<Pending>(id,flags,total,pts,enc,checksum)).first;
+        pendingMax=std::max<int64_t>(pendingMax,pending.size());
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
         repaired+=f.add(idx,parity,b+HEADER,n-HEADER);
@@ -268,7 +322,11 @@ struct Engine {
         if(it!=pending.end()&&it->second->complete()){
             auto f=std::make_unique<Frame>(it->second->finish());
             const bool good=crc32(f->data.data(),f->data.size())==it->second->crc;
-            pending.erase(it);expected++;gap={};if(!good){invalid++;losses++;crcFailed++;return nextFrame(allowSkip,queuedDatagrams);}return f;
+            assemblyMaxUs=std::max<int64_t>(assemblyMaxUs,std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-it->second->first).count());
+            pending.erase(it);expected++;gap={};
+            if(!good){invalid++;losses++;crcFailed++;rememberSkip(f->id,1);return nextFrame(allowSkip,queuedDatagrams);}
+            if(firstDelivered<0)firstDelivered=f->id;
+            lastDelivered=f->id;return f;
         }
         auto best=pending.end();
         for(auto p=pending.begin();p!=pending.end();++p){
@@ -287,7 +345,8 @@ struct Engine {
             const bool partial=it!=pending.end();
             const uint32_t next=best!=pending.end()?best->first:expected+1;
             const int skipped=delta(next,expected);
-            if(partial)pending.erase(it);
+            rememberSkip(expected,skipped);
+            if(partial){missingShards+=it->second->count-it->second->received;pending.erase(it);}
             if(pressure&&!(allowSkip&&(expired||gapExpired)))windowSkipped+=skipped;
             else{
                 if(partial)partialExpired++;
@@ -309,7 +368,7 @@ struct Engine {
             std::array<uint8_t,1351> bytes;
             sockaddr_storage from;
             iovec iov;
-            alignas(cmsghdr) std::array<uint8_t,CMSG_SPACE(sizeof(uint32_t))> control;
+            alignas(cmsghdr) std::array<uint8_t,CMSG_SPACE(sizeof(uint32_t))+CMSG_SPACE(sizeof(timespec))> control;
         };
         std::array<Datagram,RX_BATCH> batch;
         std::array<mmsghdr,RX_BATCH> messages{};
@@ -328,16 +387,24 @@ struct Engine {
             if(n==int(RX_BATCH))fullRxBatches++;
             for(int j=0;j<n;j++){
                 auto& d=batch[j];auto& m=messages[j];
+                int64_t kernelUs=0;
+                for(auto* h=CMSG_FIRSTHDR(&m.msg_hdr);h;h=CMSG_NXTHDR(&m.msg_hdr,h)){
+                    if(h->cmsg_level!=SOL_SOCKET)continue;
 #ifdef SO_RXQ_OVFL
-                if(overflowSupported)for(auto* h=CMSG_FIRSTHDR(&m.msg_hdr);h;h=CMSG_NXTHDR(&m.msg_hdr,h)){
-                    if(h->cmsg_level==SOL_SOCKET && h->cmsg_type==SO_RXQ_OVFL && h->cmsg_len>=CMSG_LEN(sizeof(uint32_t))){
+                    if(overflowSupported&&h->cmsg_type==SO_RXQ_OVFL&&h->cmsg_len>=CMSG_LEN(sizeof(uint32_t))){
                         uint32_t value;memcpy(&value,CMSG_DATA(h),sizeof(value));
                         socketDrops+=uint32_t(value-lastOverflow);lastOverflow=value;
                     }
-                }
 #endif
+#ifdef SO_TIMESTAMPNS
+                    if(timestampSupported&&h->cmsg_type==SO_TIMESTAMPNS&&h->cmsg_len>=CMSG_LEN(sizeof(timespec))){
+                        timespec ts{};memcpy(&ts,CMSG_DATA(h),sizeof(ts));
+                        kernelUs=int64_t(ts.tv_sec)*1000000+ts.tv_nsec/1000;
+                    }
+#endif
+                }
                 if((m.msg_hdr.msg_flags&MSG_TRUNC)||!sameHost(d.from,peer)){invalid++;continue;}
-                packets++;ingest(d.bytes.data(),m.msg_len);
+                packets++;ingest(d.bytes.data(),m.msg_len,kernelUs);
             }
             if(auto f=nextFrame(false))return f;
         }
@@ -426,7 +493,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_recei
     }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
 }
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle){
-    auto* e=engine(handle);jlong s[11]{};
+    auto* e=engine(handle);jlong s[27]{};
     if(e){
         s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;
         s[4]=e->partialExpired;s[5]=e->missingSkipped;s[6]=e->windowSkipped;s[7]=e->crcFailed;
@@ -436,7 +503,14 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_stats
         s[9]=e->receiveBuffer;
         s[10]=e->fullRxBatches;
         e->socketDrops=e->fullRxBatches=0;
+        s[11]=e->rawGapUs;s[12]=e->kernelGapUs;s[13]=e->kernelLagUs;
+        s[14]=e->seqHoles;s[15]=e->seqBack;s[16]=e->lateSkippedPackets;s[17]=e->lateSkippedFrames;
+        s[18]=e->pendingMax;s[19]=e->assemblyMaxUs;s[20]=e->missingShards;s[21]=e->maxSkip;
+        s[22]=e->firstSkip;s[23]=e->lastSkip;s[24]=e->firstDelivered;s[25]=e->lastDelivered;s[26]=e->rxBytes;
+        e->rawGapUs=e->kernelGapUs=e->kernelLagUs=e->assemblyMaxUs=-1;
+        e->seqHoles=e->seqBack=e->lateSkippedPackets=e->lateSkippedFrames=e->pendingMax=e->missingShards=e->maxSkip=e->rxBytes=0;
+        e->firstSkip=e->lastSkip=e->firstDelivered=e->lastDelivered=-1;
     }
-    jlongArray a=env->NewLongArray(11);if(a)env->SetLongArrayRegion(a,0,11,s);return a;
+    jlongArray a=env->NewLongArray(27);if(a)env->SetLongArrayRegion(a,0,27,s);return a;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}
