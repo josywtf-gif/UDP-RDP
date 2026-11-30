@@ -38,7 +38,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val workers=AtomicBoolean(true)
         val reset=AtomicBoolean(false)
         val epoch=AtomicInteger()
-        val queue=ArrayBlockingQueue<DecodeUnit>(3)
+        val queue=ArrayBlockingQueue<DecodeUnit>(5)
         val losses=AtomicInteger()
         val repairs=AtomicInteger()
         val overload=AtomicInteger()
@@ -55,7 +55,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         }
         try {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
-            val s=Wire.socket(Wire.VIDEO).apply { soTimeout=2; receiveBufferSize=1024*1024 }
+            val s=Wire.socket(Wire.VIDEO).apply { soTimeout=2; receiveBufferSize=2*1024*1024 }
             video=s
             if(!active.get()) { s.close(); return }
             val info=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull {
@@ -103,7 +103,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 var currentEpoch=-1
                 var installedConfig=ByteArray(0)
                 fun submit(data:ByteArray,flags:Int,pts:Long):Boolean {
-                    val deadline=System.nanoTime()+12_000_000L
+                    val deadline=System.nanoTime()+24_000_000L
                     while(active.get() && workers.get() && System.nanoTime()<deadline) {
                         val index=d.dequeueInputBuffer(2000)
                         if(index<0) continue
@@ -128,7 +128,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(unit.epoch!=currentEpoch) { currentEpoch=unit.epoch; needKey=true }
                         val key=unit.frame.flags and Wire.KEY!=0
                         if(needKey && !key) continue
-                        if(System.nanoTime()-unit.arrivalNs>50_000_000L) { recover(); continue }
+                        if(System.nanoTime()-unit.arrivalNs>60_000_000L) { recover(); continue }
                         val pts=unit.arrivalNs/1000
                         if(key && unit.config.isNotEmpty() && !installedConfig.contentEquals(unit.config)) {
                             if(!submit(unit.config,MediaCodec.BUFFER_FLAG_CODEC_CONFIG,pts)) { recover(); continue }
@@ -142,7 +142,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 } catch(e:Exception) { workerError(e) }
             }
             ready=true
-            val assembler=Assembler()
+            val assembler=Assembler(12_000_000L)
             val buffer=ByteArray(Wire.MTU)
             val packet=DatagramPacket(buffer,buffer.size)
             var waitingKey=true

@@ -25,6 +25,18 @@ class WireTest {
         assertEquals(2,a.repaired)
         assertFalse(a.consumeLoss())
     }
+    @Test fun repairsFourConsecutiveDatagramsInDynamicFrame() {
+        for(flags in listOf(0,Wire.KEY)) {
+            val data=ByteArray(Wire.PAYLOAD*35+17){(it*31+it/7).toByte()}
+            val packets=parts(1,flags,data,true)
+            val a=Assembler()
+            var frame:Frame?=null
+            for(p in packets.drop(4)) frame=a.push(p,0) ?: frame
+            assertArrayEquals(data,frame!!.bytes)
+            assertTrue(a.repaired>=4)
+            assertFalse(a.consumeLoss())
+        }
+    }
     @Test fun repairsSinglePacketFrame() {
         val a=Assembler()
         val p=parts(1,0,byteArrayOf(7),true).last()

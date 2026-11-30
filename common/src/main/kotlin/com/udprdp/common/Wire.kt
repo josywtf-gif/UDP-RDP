@@ -42,28 +42,38 @@ object Wire {
         require(count <= 8192)
         val bytes = ByteArray(MTU)
         val b = ByteBuffer.wrap(bytes)
-        val parity = ByteArray(PAYLOAD)
         val group = groupSize(flags)
-        for (first in 0 until count step group) {
-            parity.fill(0)
-            val limit = minOf(count, first + group)
-            var lastSize = 0
-            for (i in first until limit) {
-                val offset = i * PAYLOAD
-                val n = minOf(PAYLOAD, data.size - offset)
-                lastSize = n
-                b.clear()
-                b.putInt(MAGIC).putInt(id).putShort(i.toShort()).putShort(count.toShort())
-                    .put((flags or if (i == count - 1) END else 0).toByte())
-                    .put(VERSION.toByte()).putShort(n.toShort()).put(data, offset, n)
-                send(bytes, HEADER + n)
-                if (fec) for (j in 0 until n) parity[j] = (parity[j].toInt() xor data[offset+j].toInt()).toByte()
+        // Interleave four independent XOR groups. A short Wi-Fi burst now
+        // damages different groups instead of destroying one repair group.
+        val depth = if (fec) 4 else 1
+        for (window in 0 until count step (group * depth)) {
+            val groups = minOf(depth, (count - window + group - 1) / group)
+            val parity = if (fec) Array(groups) { ByteArray(PAYLOAD) } else emptyArray()
+            for (slot in 0 until group) {
+                for (lane in 0 until groups) {
+                    val i = window + lane * group + slot
+                    if (i >= count) continue
+                    val offset = i * PAYLOAD
+                    val n = minOf(PAYLOAD, data.size - offset)
+                    b.clear()
+                    b.putInt(MAGIC).putInt(id).putShort(i.toShort()).putShort(count.toShort())
+                        .put((flags or if (i == count - 1) END else 0).toByte())
+                        .put(VERSION.toByte()).putShort(n.toShort()).put(data, offset, n)
+                    send(bytes, HEADER + n)
+                    if (fec) {
+                        val repair = parity[lane]
+                        for (j in 0 until n) repair[j] = (repair[j].toInt() xor data[offset+j].toInt()).toByte()
+                    }
+                }
             }
-            if (fec) {
+            if (fec) for (lane in 0 until groups) {
+                val first = window + lane * group
+                val last = minOf(count, first + group) - 1
+                val lastSize = minOf(PAYLOAD, data.size - last * PAYLOAD)
                 b.clear()
                 b.putInt(MAGIC).putInt(id).putShort(first.toShort()).putShort(count.toShort())
                     .put((flags or FEC).toByte()).put(VERSION.toByte())
-                    .putShort((PAYLOAD + 2).toShort()).putShort(lastSize.toShort()).put(parity)
+                    .putShort((PAYLOAD + 2).toShort()).putShort(lastSize.toShort()).put(parity[lane])
                 send(bytes, MTU)
             }
         }
@@ -79,19 +89,26 @@ object Wire {
                        data: ByteArray, bitrate: Int = 8_000_000) {
         val packet = DatagramPacket(ByteArray(0), 0, host, VIDEO)
         // Short bursts with a high peak rate: spread large IDRs without adding a frame queue.
-        val rate = maxOf(60_000_000L, bitrate.toLong() * 4)
-        var sent = 0L
-        var packets = 0
-        val start = System.nanoTime()
+        val rate = (bitrate.toLong() * 4).coerceIn(48_000_000L, 120_000_000L)
+        var burstBytes = 0L
+        var burstPackets = 0
+        var burstStart = System.nanoTime()
         emit(id, flags, data, true) { bytes, n ->
-            if (packets != 0 && packets % 8 == 0) {
-                val wait = start + sent * 8_000_000_000L / rate - System.nanoTime()
-                if (wait > 0) java.util.concurrent.locks.LockSupport.parkNanos(wait)
+            if (burstPackets == 4) {
+                val deadline = burstStart + burstBytes * 8_000_000_000L / rate
+                var wait = deadline - System.nanoTime()
+                while (wait > 0 && !Thread.currentThread().isInterrupted) {
+                    java.util.concurrent.locks.LockSupport.parkNanos(wait)
+                    wait = deadline - System.nanoTime()
+                }
+                burstStart = System.nanoTime()
+                burstBytes = 0
+                burstPackets = 0
             }
             packet.setData(bytes, 0, n)
             socket.send(packet)
-            sent += n
-            packets++
+            burstBytes += n
+            burstPackets++
         }
     }
 

@@ -13,6 +13,8 @@ import com.udprdp.common.*
 import java.net.*
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import android.os.Process
@@ -154,6 +156,7 @@ class StreamService:Service() {
         val token=encoderToken
         encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower) }
     }
+    private data class OutgoingVideo(val bytes:ByteArray,val flags:Int,val bitrate:Int)
     private fun drain(codec:MediaCodec,token:Int,targetBitrate:Int,codecMin:Int) {
         val info=MediaCodec.BufferInfo()
         var config=ByteArray(0)
@@ -163,7 +166,25 @@ class StreamService:Service() {
         var lastPressure=0L
         var lastRateChange=SystemClock.elapsedRealtime()
         var needsKey=true
-        val minBitrate=minOf(targetBitrate,maxOf(codecMin,1_000_000,targetBitrate/3))
+        val minBitrate=minOf(targetBitrate,maxOf(codecMin,750_000,targetBitrate/5))
+        val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
+        val sending=AtomicBoolean(true)
+        val localDrops=AtomicInteger()
+        val sendWorker=thread(name="video-network") {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
+            try {
+                while(active.get() && token==encoderToken && sending.get()) {
+                    val unit=sendQueue.poll(5,TimeUnit.MILLISECONDS) ?: continue
+                    if(token!=encoderToken || !acknowledged || !sending.get()) continue
+                    sendFrame(unit.bytes,unit.flags,unit.bitrate)
+                }
+            } catch(e:InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch(e:Exception) {
+                sending.set(false)
+                if(active.get() && token==encoderToken) handler.post { fail(e) }
+            }
+        }
         fun changeRate(next:Int,now:Long) {
             if(next==bitrate) return
             if(runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,next) }) }.isSuccess) {
@@ -178,11 +199,14 @@ class StreamService:Service() {
                 if(acknowledged && !wasAck) { needsKey=true; requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
-                if(acknowledged && networkPressure.getAndSet(false)) {
+                if(acknowledged && networkPressure.get()) {
                     lastPressure=now
-                    if(now-lastRateChange>=700) changeRate(maxOf(minBitrate,(bitrate*80L/100).toInt()),now)
-                } else if(acknowledged && bitrate<targetBitrate && now-lastPressure>=5000 && now-lastRateChange>=2000) {
-                    changeRate(minOf(targetBitrate,bitrate+maxOf(100_000,targetBitrate/20)),now)
+                    if(now-lastRateChange>=350 && networkPressure.getAndSet(false)) {
+                        changeRate(maxOf(minBitrate,(bitrate*70L/100).toInt()),now)
+                        lastRateChange=now
+                    }
+                } else if(acknowledged && bitrate<targetBitrate && now-lastPressure>=8000 && now-lastRateChange>=3000) {
+                    changeRate(minOf(targetBitrate,bitrate+maxOf(100_000,targetBitrate/25)),now)
                 }
                 if(acknowledged && now-lastSync>=150 && requestSync.getAndSet(false)) {
                     runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }
@@ -203,13 +227,27 @@ class StreamService:Service() {
                     if(!acknowledged || bytes.isEmpty() || token!=encoderToken) continue
                     val key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
                     if(needsKey && !key) continue
-                    if(key) {
-                        sendFrame(Wire.keyUnit(config,bytes),Wire.KEY or Wire.CONFIG,bitrate)
-                        needsKey=false
-                    } else sendFrame(bytes,0,bitrate)
+                    val unit=if(key) OutgoingVideo(Wire.keyUnit(config,bytes),Wire.KEY or Wire.CONFIG,bitrate)
+                        else OutgoingVideo(bytes,0,bitrate)
+                    if(!sendQueue.offer(unit)) {
+                        // Do not discard just one reference picture and keep its dependents.
+                        // Clear the backlog and resume only at a fresh random-access picture.
+                        sendQueue.clear()
+                        networkPressure.set(true)
+                        val drops=localDrops.incrementAndGet()
+                        android.util.Log.w("UDP-RDP","Video send backlog reset: $drops")
+                        needsKey=true
+                        if(!key) { requestSync.set(true); continue }
+                        if(!sendQueue.offer(unit)) { requestSync.set(true); continue }
+                    }
+                    if(key) needsKey=false
                 }
             }
         } catch(e:Exception) { if(active.get() && token==encoderToken) handler.post { fail(e) } }
+        finally {
+            sending.set(false); sendQueue.clear(); sendWorker.interrupt()
+            runCatching { sendWorker.join(250) }
+        }
     }
     private fun sendFrame(bytes:ByteArray,flags:Int,bitrate:Int) {
         val s=video ?: return; val h=host ?: return
