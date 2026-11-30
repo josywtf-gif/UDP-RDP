@@ -245,6 +245,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var pressure=false
             var repairedWindow=0L
             val nativeLossReasons=LongArray(4)
+            var socketDrops:Long?=null
+            var socketBuffer:Long?=null
+            var fullBatches=0L
             var lastRepaired=0
             var previousArrivalUs=0L
             var previousSourceUs=-1L
@@ -317,7 +320,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     // Report repeated loss to bitrate adaptation separately from IDR.
                     // A missing frame can require recovery without saturating the LAN.
                     if(lost>=2 && lost.toLong()*100 >= 3L*(rx.toLong()+lost)) requestKey(true,false,false,true)
-                    val reasons=List<Double?>(4){ i -> if(spec.transport=="native") nativeLossReasons[i].toDouble() else null }
+                    val reasons=List<Double?>(4){ i -> if(spec.transport=="native") nativeLossReasons[i].toDouble() else null } +
+                        (if(spec.transport=="native") listOf(socketDrops?.toDouble(),socketBuffer?.toDouble(),fullBatches.toDouble()) else listOf(null,null,null))
+                    socketDrops=socketDrops?.let { 0L };fullBatches=0L
                     nativeLossReasons.fill(0)
                     android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=$packetCount invalid=$invalidCount")
                     fun value(sum:Long,n:Int):Double?=if(n>0) sum.toDouble()/n/1000.0 else null
@@ -339,6 +344,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     repairs.addAndGet(stat[1].toInt());repairedWindow+=stat[1]
                     packets.addAndGet(stat[2].toInt());invalid.addAndGet(stat[3].toInt())
                     for(i in nativeLossReasons.indices) nativeLossReasons[i]+=stat.getOrElse(i+4){0L}
+                    stat.getOrNull(8)?.takeIf { it>=0 }?.let { socketDrops=(socketDrops ?: 0L)+it }
+                    stat.getOrNull(9)?.takeIf { it>0 }?.let { socketBuffer=it }
+                    fullBatches+=stat.getOrElse(10){0L}
                     accept(frame)
                 } else {
                     val a=assembler ?: break

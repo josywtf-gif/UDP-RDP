@@ -114,7 +114,7 @@ internal class SessionReport private constructor(
         val batch = message.optJSONArray("telemetry") ?: return
         for(i in 0 until minOf(batch.length(), 8)) {
             val row = batch.optJSONArray(i) ?: continue
-            if(row.length() != 4 + SessionMetrics.labels.size && row.length() != 4 + SessionMetrics.labels.size - 4) continue
+            if(row.length() !in listOf(4 + SessionMetrics.labels.size, 4 + SessionMetrics.labels.size - 3, 4 + SessionMetrics.labels.size - 7)) continue
             val seq = row.optLong(0, -1)
             val elapsed = row.optLong(1, -1)
             val duration = row.optLong(2, -1)

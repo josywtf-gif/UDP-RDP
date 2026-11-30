@@ -10,7 +10,8 @@ object SessionMetrics {
         "Декодировано FPS", "Пакеты RX", "Некорректные пакеты",
         "Кодер FPS (sender)", "Отправлено FPS", "Отправлено IDR", "Ошибки отправки",
         "Макс. отправка кадра (мс)", "Макс. очередь sender (мс)", "Макс. кадр (КиБ)", "FEC parity на блок (delta)",
-        "Native: срок сборки", "Native: отсутствующие ID", "Native: окно переупорядочивания", "Native: CRC"
+        "Native: срок сборки", "Native: отсутствующие ID", "Native: окно переупорядочивания", "Native: CRC",
+        "Native: потери в UDP-сокете (пакеты)", "Native: SO_RCVBUF (байт)", "Native: полные пачки RX"
     )
 
     class Range {

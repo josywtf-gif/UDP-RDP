@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "fec.hpp"
 #include <jni.h>
 #include <sys/socket.h>
@@ -20,6 +23,7 @@ using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr size_t HEADER=40, MAX_FRAME=4*1024*1024;
 constexpr size_t MAX_PENDING_FRAMES=16;
+constexpr size_t RX_BATCH=16;
 constexpr auto QUEUED_DATAGRAM_GRACE=8ms;
 constexpr uint32_t TCP_MAGIC=0x55525034;
 constexpr int KEY=1, CONFIG=2, END=4;
@@ -104,6 +108,10 @@ struct Engine {
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
     int64_t partialExpired=0,missingSkipped=0,windowSkipped=0,crcFailed=0;
+    int64_t socketDrops=0,fullRxBatches=0;
+    int receiveBuffer=-1;
+    bool overflowSupported=false;
+    uint32_t lastOverflow=0;
     std::map<uint32_t,std::unique_ptr<Pending>> pending;
     bool haveExpected=false;uint32_t expected=0;
     Clock::time_point gap{};
@@ -116,6 +124,16 @@ struct Engine {
         if(fd<0)return false;
         if(!receiver)return true;
         int one=1;setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
+        if(!tcp){
+            // Request a larger kernel queue for short scheduling stalls, not a playout buffer.
+            int wanted=4*1024*1024;
+            setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&wanted,sizeof(wanted));
+            socklen_t len=sizeof(receiveBuffer);
+            if(getsockopt(fd,SOL_SOCKET,SO_RCVBUF,&receiveBuffer,&len)<0)receiveBuffer=-1;
+#ifdef SO_RXQ_OVFL
+            overflowSupported=setsockopt(fd,SOL_SOCKET,SO_RXQ_OVFL,&one,sizeof(one))==0;
+#endif
+        }
         sockaddr_storage local=peer;
         if(local.ss_family==AF_INET)reinterpret_cast<sockaddr_in*>(&local)->sin_addr.s_addr=INADDR_ANY;
         else {auto* a=reinterpret_cast<sockaddr_in6*>(&local);a->sin6_addr=in6addr_any;a->sin6_scope_id=0;}
@@ -267,14 +285,42 @@ struct Engine {
         if(auto f=nextFrame(false))return f;
         pollfd p{fd,POLLIN,0};if(poll(&p,1,2)<=0)return nextFrame();
         auto deadline=Clock::now()+3ms;
-        std::array<uint8_t,1351> b{};
-        for(int i=0;i<256&&Clock::now()<deadline;i++){
-            sockaddr_storage from{};socklen_t len=sizeof(from);
-            ssize_t n=recvfrom(fd,b.data(),b.size(),MSG_DONTWAIT,reinterpret_cast<sockaddr*>(&from),&len);
+        // Read a burst with one syscall; process every dequeued datagram before
+        // returning a frame. Unprocessed entries would otherwise be lost.
+        struct Datagram {
+            std::array<uint8_t,1351> bytes;
+            sockaddr_storage from;
+            iovec iov;
+            alignas(cmsghdr) std::array<uint8_t,CMSG_SPACE(sizeof(uint32_t))> control;
+        };
+        std::array<Datagram,RX_BATCH> batch;
+        std::array<mmsghdr,RX_BATCH> messages{};
+        for(int i=0;i<256 && Clock::now()<deadline;){
+            for(size_t j=0;j<RX_BATCH;j++){
+                auto& d=batch[j];auto& m=messages[j];
+                d.iov={d.bytes.data(),d.bytes.size()};
+                m={};m.msg_hdr.msg_name=&d.from;m.msg_hdr.msg_namelen=sizeof(d.from);
+                m.msg_hdr.msg_iov=&d.iov;m.msg_hdr.msg_iovlen=1;
+                m.msg_hdr.msg_control=d.control.data();m.msg_hdr.msg_controllen=d.control.size();
+            }
+            int n=recvmmsg(fd,messages.data(),RX_BATCH,MSG_DONTWAIT,nullptr);
             if(n<0&&errno==EINTR)continue;
             if(n<=0)break;
-            if(!sameHost(from,peer)){invalid++;continue;}
-            packets++;ingest(b.data(),size_t(n));
+            i+=n;
+            if(n==int(RX_BATCH))fullRxBatches++;
+            for(int j=0;j<n;j++){
+                auto& d=batch[j];auto& m=messages[j];
+#ifdef SO_RXQ_OVFL
+                if(overflowSupported)for(auto* h=CMSG_FIRSTHDR(&m.msg_hdr);h;h=CMSG_NXTHDR(&m.msg_hdr,h)){
+                    if(h->cmsg_level==SOL_SOCKET && h->cmsg_type==SO_RXQ_OVFL && h->cmsg_len>=CMSG_LEN(sizeof(uint32_t))){
+                        uint32_t value;memcpy(&value,CMSG_DATA(h),sizeof(value));
+                        socketDrops+=uint32_t(value-lastOverflow);lastOverflow=value;
+                    }
+                }
+#endif
+                if((m.msg_hdr.msg_flags&MSG_TRUNC)||!sameHost(d.from,peer)){invalid++;continue;}
+                packets++;ingest(d.bytes.data(),m.msg_len);
+            }
             if(auto f=nextFrame(false))return f;
         }
         // A time/packet budget can end while the missing shard is already in
@@ -362,13 +408,17 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_recei
     }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
 }
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle){
-    auto* e=engine(handle);jlong s[8]{};
+    auto* e=engine(handle);jlong s[11]{};
     if(e){
         s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;
         s[4]=e->partialExpired;s[5]=e->missingSkipped;s[6]=e->windowSkipped;s[7]=e->crcFailed;
         e->losses=e->repaired=e->packets=e->invalid=0;
         e->partialExpired=e->missingSkipped=e->windowSkipped=e->crcFailed=0;
+        s[8]=e->overflowSupported?e->socketDrops:-1;
+        s[9]=e->receiveBuffer;
+        s[10]=e->fullRxBatches;
+        e->socketDrops=e->fullRxBatches=0;
     }
-    jlongArray a=env->NewLongArray(8);if(a)env->SetLongArrayRegion(a,0,8,s);return a;
+    jlongArray a=env->NewLongArray(11);if(a)env->SetLongArrayRegion(a,0,11,s);return a;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}

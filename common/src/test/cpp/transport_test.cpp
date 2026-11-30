@@ -154,4 +154,24 @@ static void reorderAcrossIdWrap(){
     auto a=rx.nextFrame();auto b=rx.nextFrame();
     assert(a&&a->id==0xffffffffu&&b&&b->id==0u&&rx.losses==1);
 }
-int main(){wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+static void batchPreservesEveryFrame(){
+    Engine rx,tx;rx.receiver=true;rx.token=tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);rx.peerLen=sizeof(*a);
+    assert(rx.init());
+    sockaddr_in local{};socklen_t n=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+    assert(tx.init());
+    for(uint32_t i=1;i<=8;i++){
+        uint8_t value=uint8_t(i);
+        assert(tx.sendFrame(i,0,i*1000,10,&value,1,12000000));
+    }
+    for(uint32_t i=1;i<=8;i++){
+        std::unique_ptr<Frame> f;auto stop=Clock::now()+500ms;
+        while(!f&&Clock::now()<stop)f=rx.receiveUdp();
+        assert(f&&f->id==i&&f->data[0]==i);
+    }
+    assert(rx.losses==0&&rx.invalid==0&&rx.receiveBuffer>0);
+}
+int main(){batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
