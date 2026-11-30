@@ -39,19 +39,10 @@ class MainActivity:Activity() {
         val batch=org.json.JSONArray()
         telemetry.forEach { batch.put(it) }
         extra.put("telemetry",batch).put("tvInfo",
-            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${prefs.getBoolean("surface",true)}; VSync=${prefs.getBoolean("balanced_v4",false)}; LowLatency=${prefs.getBoolean("low",true)}; DiscoveryBroadcast=paused; WiFiLockMode=${wifiLockMode()}; Miracast=$miracastStatus")
+            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${prefs.getBoolean("surface",true)}; VSync=${prefs.getBoolean("balanced_v4",false)}; LowLatency=${prefs.getBoolean("low",true)}; DiscoveryBroadcast=paused; WiFiLockMode=${wifiLockMode()}")
         // Reserve room for the control envelope; avoid IP fragmentation.
         while(batch.length()>1 && extra.toString().toByteArray(Charsets.UTF_8).size>1100)batch.remove(0)
         return extra
-    }
-    private lateinit var miracast:MiracastGuard
-    private var miracastReady=true
-    private var miracastStatus="idle"
-    private val shizukuPermissionListener=rikka.shizuku.Shizuku.OnRequestPermissionResultListener { request, grant ->
-        if(request==MiracastGuard.PERMISSION_REQUEST) handler.post {
-            if(settings && session==null && !isFinishing && !isDestroyed) showSettings()
-            Toast.makeText(this,if(grant==android.content.pm.PackageManager.PERMISSION_GRANTED) "Разрешение Shizuku получено" else "Разрешение Shizuku не получено",Toast.LENGTH_SHORT).show()
-        }
     }
     private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
     @Suppress("DEPRECATION") private fun wifiLockMode():Int = if(Build.VERSION.SDK_INT<34 && prefs.getBoolean("wifi_high_perf",false)) android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF else android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
@@ -70,8 +61,6 @@ class MainActivity:Activity() {
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        miracast=MiracastGuard(this,handler)
-        rikka.shizuku.Shizuku.addRequestPermissionResultListener(shizukuPermissionListener)
         updater=Updater(this,"UDP-RDP-receiver.apk")
         discovery=Discovery(this,true).apply { quietWhen={ session!=null } }
         showHome()
@@ -85,16 +74,7 @@ class MainActivity:Activity() {
         handler.removeCallbacks(watchdog); active.set(false); control?.close(); discovery.stop()
         super.onStop()
     }
-    override fun onResume() { super.onResume(); updater.resume(); if(settings && session==null) showSettings() }
-    override fun onDestroy() {
-        miracast.cancel()
-        rikka.shizuku.Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener)
-        super.onDestroy()
-    }
-    override fun onRequestPermissionsResult(requestCode:Int,permissions:Array<out String>,grantResults:IntArray) {
-        super.onRequestPermissionsResult(requestCode,permissions,grantResults)
-        if(requestCode==MiracastGuard.WIFI_REQUEST && settings && session==null) showSettings()
-    }
+    override fun onResume() { super.onResume(); updater.resume() }
     private fun fullscreen(on:Boolean) {
         window.decorView.systemUiVisibility=if(on) (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY) else 0
     }
@@ -124,10 +104,6 @@ class MainActivity:Activity() {
         val first=toggle("Принудительный Low Latency","low",true)
         toggle("SurfaceView (выкл. — TextureView)","surface",true)
         if(Build.VERSION.SDK_INT<34) toggle("Wi-Fi High Performance вместо Low Latency","wifi_high_perf",false)
-        toggle("Останавливать Miracast при подключении","miracast_guard",false)
-        root.addView(Ui.text(this,miracast.description(),16f))
-        root.addView(Ui.button(this,"Разрешение для остановки Miracast") { miracast.authorize() })
-        if(miracast.hasTclPackage()) root.addView(Ui.button(this,"Miracast: системные сведения") { miracast.openAppInfo() })
         toggle("Плавность VSync (выкл. — минимальная задержка)","balanced_v4",false)
         toggle("Диагностика трансляции","diagnostics_v3",true)
         toggle("Отключить звук","mute",false)
@@ -184,17 +160,7 @@ class MainActivity:Activity() {
             session=id; peer=from; spec=next
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
-            miracastReady=!prefs.getBoolean("miracast_guard",false)
-            miracastStatus=if(miracastReady) "off" else "pending"
             showPlayer()
-            if(!miracastReady) miracast.start { result ->
-                if(session==id) {
-                    miracastStatus=result
-                    miracastReady=true
-                    android.util.Log.i("UDP-RDP","Miracast: "+result)
-                    if(!result.startsWith("ok:")) Toast.makeText(this,"Miracast: "+result,Toast.LENGTH_LONG).show()
-                }
-            }
         } else {
             val current=spec ?: return
             if(next.generation<current.generation) return
@@ -210,7 +176,7 @@ class MainActivity:Activity() {
             p.actualBitrate=j.optInt("actualBitrate",0);p.sourceDrops=j.optInt("sourceDrops",0)
             p.senderStats=List(8){ index -> j.optJSONArray("senderStats")?.optDouble(index,Double.NaN)?.takeIf { it.isFinite()&&it>=0 } }
             if(j.has("clockOffsetUs")) { p.clockOffsetUs=j.optLong("clockOffsetUs");p.clockRttUs=j.optLong("clockRttUs",-1) }
-            if(p.ready && miracastReady) {
+            if(p.ready) {
                 reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
                     .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
                 val now=SystemClock.elapsedRealtime()
@@ -310,7 +276,6 @@ class MainActivity:Activity() {
                 } }
             }
         }
-        miracast.cancel(); miracastReady=true
         telemetry.clear()
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
