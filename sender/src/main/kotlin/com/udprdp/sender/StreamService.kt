@@ -71,6 +71,8 @@ class StreamService:Service() {
     private val localPressure=AtomicBoolean(false)
     @Volatile private var clockOffsetUs:Long?=null
     @Volatile private var clockRttUs=Long.MAX_VALUE
+    @Volatile private var bestClockRttUs=Long.MAX_VALUE
+    private val ageWindow=SourceAgeWindow()
     private var sourceW=0; private var sourceH=0
     private val callback=object:MediaProjection.Callback() {
         override fun onStop() { endReason="Захват экрана остановлен системой или пользователем";stopSelf() }
@@ -152,7 +154,7 @@ class StreamService:Service() {
             .firstOrNull() ?: error("Нет аппаратного энкодера для выбранного разрешения / $fps FPS")
         val (info,width,height)=candidate
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
-        encoderToken++; acknowledged=false; requestSync.set(false); networkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE
+        encoderToken++; acknowledged=false; requestSync.set(false); networkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         encodeThread?.join(500)
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
@@ -184,6 +186,7 @@ class StreamService:Service() {
         else { display!!.resize(width,height,dpi); display!!.surface=input }
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
         spec?.let { sessionReport?.setStream(it) }
+        sessionReport?.noteEncoder(info.name, generation)
         val token=encoderToken
         encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower) }
     }
@@ -198,6 +201,8 @@ class StreamService:Service() {
         var syncOutstanding=false
         val currentSpec=spec ?: return
         val legacy=currentSpec.transport=="legacy"
+        val ageGuard=SourceAgeGuard(currentSpec.fps)
+        val guardEnabled=currentSpec.transport=="native"
         val fecPolicy=FecPolicy()
         val ratePolicy=GameRatePolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true)
         val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
@@ -280,7 +285,7 @@ class StreamService:Service() {
                 }
                 // Send the first request promptly, then allow the encoder time to produce
                 // a keyframe instead of creating an IDR storm on every repeated UDP request.
-                if(acknowledged && requestSync.get() && now-lastSync>=(if(syncOutstanding) 300L else 60L)) {
+                if(acknowledged && !(guardEnabled && ageGuard.waitingFresh) && requestSync.get() && now-lastSync>=(if(syncOutstanding) 300L else 60L)) {
                     requestSync.set(false)
                     syncOutstanding=runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }.isSuccess
                     lastSync=now
@@ -301,10 +306,23 @@ class StreamService:Service() {
                     if(!acknowledged || bytes.isEmpty() || token!=encoderToken) continue
                     encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,bytes.size)
                     val key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
-                    if(needsKey && !key) { sourceDrops.incrementAndGet();continue }
                     val queuedNs=System.nanoTime()
                     val deltaUs=queuedNs/1000-info.presentationTimeUs
-                    val encUs=if(deltaUs in 0..1_000_000L) deltaUs.toInt() else -1
+                    val validAge=info.presentationTimeUs>0 && deltaUs in 0..10_000_000L
+                    val encUs=if(validAge && deltaUs<=1_000_000L) deltaUs.toInt() else -1
+                    val action=if(guardEnabled) ageGuard.observe(if(validAge) deltaUs else null) else SourceAgeGuard.Action.PASS
+                    ageWindow.add(if(validAge) deltaUs else null,action==SourceAgeGuard.Action.RESET || action==SourceAgeGuard.Action.DROP)
+                    if(action==SourceAgeGuard.Action.RESET) {
+                        // Never skip an encoded reference and forward its dependent P frames.
+                        sourceDrops.addAndGet(1+sendQueue.size)
+                        sendEpoch.incrementAndGet();sendQueue.clear()
+                        needsKey=true;syncOutstanding=false
+                        android.util.Log.w("UDP-RDP","Stale source frame: ${deltaUs/1000} ms; waiting for fresh output")
+                        continue
+                    }
+                    if(action==SourceAgeGuard.Action.DROP) { sourceDrops.incrementAndGet();continue }
+                    if(action==SourceAgeGuard.Action.RESUME && !key) requestSync.set(true)
+                    if(needsKey && !key) { sourceDrops.incrementAndGet();continue }
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
                     if(key) { syncOutstanding=false;requestSync.set(false) }
                     val payload=if(key) Wire.keyUnit(config,bytes) else bytes
@@ -355,6 +373,7 @@ class StreamService:Service() {
                             .put(sendFailures.getAndSet(0)).put(sendMaxUs.getAndSet(0)/1000.0)
                             .put(sendQueueMaxUs.getAndSet(0)/1000.0).put(maxFrameBytes.getAndSet(0)/1024.0)
                             .put(if(current.transport=="native") fecLevel else 0)
+                        sessionReport?.noteSender(current.generation,ageWindow.snapshot(),clockRttUs.takeIf { it!=Long.MAX_VALUE },getSystemService(PowerManager::class.java)?.currentThermalStatus)
                         lastStats=now
                     }
                     if(now-lastStart>=250) {
@@ -375,8 +394,11 @@ class StreamService:Service() {
                                     acknowledged=true; lastAck=SystemClock.elapsedRealtime()
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
-                                    if(t0>0 && t1>0 && t2>=t1 && rtt in 0..250_000L && rtt<clockRttUs) {
-                                        clockRttUs=rtt; clockOffsetUs=((t1-t0)+(t2-t3))/2
+                                    if(t0>0 && t1>0 && t2>=t1 && rtt in 0..250_000L) {
+                                        clockRttUs=rtt
+                                        if(rtt<bestClockRttUs) {
+                                            bestClockRttUs=rtt;clockOffsetUs=((t1-t0)+(t2-t3))/2
+                                        }
                                     }
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {

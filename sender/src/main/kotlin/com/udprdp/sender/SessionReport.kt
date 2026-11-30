@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import android.util.Log
 import com.udprdp.common.SessionMetrics
 import com.udprdp.common.StreamSpec
+import com.udprdp.common.SourceAgeWindow
 import org.json.JSONObject
 import java.io.BufferedWriter
 import java.text.SimpleDateFormat
@@ -62,6 +63,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Интервал IDR: ${options.getFloatExtra("key",10f)} с")
                 w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
+                w.appendLine("# SenderAge: независимые интервалы смартфона; возраст PTS→выход кодера, P95/P99 отдельных кадров; thermal — Android thermal status (0=none). RTT — последний допустимый замер.")
                 w.appendLine()
                 w.appendLine("№; время (с); интервал (мс); поколение; " + SessionMetrics.labels.joinToString("; "))
                 w.flush()
@@ -85,6 +87,19 @@ internal class SessionReport private constructor(
         lastGeneration = spec.generation
         writeSafely {
             writer.appendLine("# Поток ${spec.generation}: ${spec.width}x${spec.height}, ${spec.fps} FPS, ${spec.codec}, ${spec.transport}, audio=${spec.audio}")
+            writer.flush()
+        }
+    }
+
+    @Synchronized fun noteEncoder(name: String, generation: Int) {
+        if(closed || failed) return
+        writeSafely { writer.appendLine("# Encoder $generation: $name") }
+    }
+
+    @Synchronized fun noteSender(generation: Int, age: SourceAgeWindow.Snapshot, rttUs: Long?, thermal: Int?) {
+        if(closed || failed) return
+        writeSafely {
+            writer.appendLine("# SenderAge t=${fmt((SystemClock.elapsedRealtime()-start)/1000.0)}s gen=$generation n=${age.count} p95=${fmt(age.p95Us?.div(1000.0))}ms p99=${fmt(age.p99Us?.div(1000.0))}ms max=${fmt(age.maxUs?.div(1000.0))}ms stale=${age.stale} rtt=${fmt(rttUs?.div(1000.0))}ms thermal=${thermal ?: "—"}")
             writer.flush()
         }
     }

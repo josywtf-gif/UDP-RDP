@@ -166,6 +166,7 @@ struct Engine {
                 pace=std::max(pace,Clock::now()-200us)+std::chrono::nanoseconds(burst*8000000000LL/rate);
                 if(pace>Clock::now())std::this_thread::sleep_until(std::min(pace,deadline));
                 burst=0;burstPackets=0;
+                if(Clock::now()>=deadline)return false;
             }
             packet[1]=uint8_t(96|(index==count-1&&!parity?128:0));p16(packet.data()+2,seq++);
             p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);memcpy(packet.data()+HEADER,b,len);
@@ -237,7 +238,9 @@ struct Engine {
         auto now=Clock::now();
         if(best!=pending.end()&&gap==Clock::time_point{})gap=now;
         bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?100ms:45ms);
-        bool gapExpired=best!=pending.end()&&now-gap>18ms;
+        // A partially received frame has its own bounded FEC assembly deadline.
+        // A later frame alone is not evidence that the earlier frame is unrecoverable.
+        bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>30ms;
         if(expired||gapExpired){
             if(it!=pending.end())pending.erase(it);
             expected=best!=pending.end()?best->first:expected+1;gap={};losses++;
