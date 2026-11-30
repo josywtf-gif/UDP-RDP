@@ -273,8 +273,9 @@ class MainActivity:Activity() {
         diagnostic=null
         if(receiverOptions.overlay) {
             diagnostic=TextView(this).apply {
-                text="UDP-RDP · подключение…";textSize=13f;setTextColor(Color.WHITE)
-                setBackgroundColor(0xB0000000.toInt());setPadding(Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,8),Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,8))
+                text=spec?.let { StreamOverlay.format(it.width,it.height,emptyList()) } ?: "— × — · — FPS · — мс";textSize=13f;setTextColor(Color.WHITE)
+                background=Ui.shape(this@MainActivity,0xB0000000.toInt(),10,0x30FFFFFF)
+                setPadding(Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,6),Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,6))
             }
             val lp=FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.LEFT).apply {
                 leftMargin=Ui.dp(this@MainActivity,18);topMargin=Ui.dp(this@MainActivity,18)
@@ -298,17 +299,18 @@ class MainActivity:Activity() {
         val token=++playbackToken
         playback?.close(); playback=null
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
+        diagnostic?.text=StreamOverlay.format(s.width,s.height,emptyList())
         val id=session
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
         playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure ->
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload).put("fecPressure",fecPressure))
             }
-        },{ line, interval, values ->
+        },{ _, interval, values ->
             val stamp=SystemClock.elapsedRealtime()
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
-                    diagnostic?.text=line
+                    diagnostic?.text=StreamOverlay.format(s.width,s.height,values)
                     val sample=org.json.JSONArray().put(++telemetrySeq).put((stamp-telemetryStart).coerceAtLeast(0))
                         .put(interval).put(s.generation)
                     @Suppress("DEPRECATION")
@@ -333,7 +335,6 @@ class MainActivity:Activity() {
                     if(e is Playback.DecoderFailure && !e.rendered && !compatibilityAttempt && output?.isValid==true) {
                         decoderHistory=("$info; retry: $reason;").take(260)
                         compatibilityAttempt=true
-                        diagnostic?.text="UDP-RDP · совместимый режим декодера…"
                         recovery.retryPlayback(SystemClock.elapsedRealtime())
                         restartPlayback()
                     } else if(e is Playback.DecoderFailure && e.rendered && !decoderRestarted && output?.isValid==true) {

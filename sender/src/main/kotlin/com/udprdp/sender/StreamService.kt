@@ -518,8 +518,7 @@ class StreamService:Service() {
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
                 if(acknowledged && !probeOnly && !(guardEnabled && ageGuard.waitingFresh) && (requestSync.get() || needsKey) &&
-                    (!guardEnabled || needsKey || lastKeyOutput==Long.MIN_VALUE || now-lastKeyOutput>=150L) &&
-                    now-lastSync>=(if(syncOutstanding) 500L else 60L)) {
+                    SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled)) {
                     requestSync.set(false)
                     syncOutstanding=runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }.isSuccess
                     idrCodec.incrementAndGet();lastSync=now

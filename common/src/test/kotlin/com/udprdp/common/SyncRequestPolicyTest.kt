@@ -1,0 +1,19 @@
+package com.udprdp.common
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class SyncRequestPolicyTest {
+    @Test fun suppressesRemoteIdrStorm(){
+        assertFalse(SyncRequestPolicy.allowed(1100,900,1000,false,false,true))
+        assertFalse(SyncRequestPolicy.allowed(1349,900,1000,false,false,true))
+        assertTrue(SyncRequestPolicy.allowed(1350,900,1000,false,false,true))
+    }
+    @Test fun localResetCanRecoverEarlierButNotFlood(){
+        assertFalse(SyncRequestPolicy.allowed(1159,1000,1100,true,false,true))
+        assertTrue(SyncRequestPolicy.allowed(1160,1000,1100,true,false,true))
+        assertFalse(SyncRequestPolicy.allowed(1499,1000,1100,true,true,true))
+        assertTrue(SyncRequestPolicy.allowed(1500,1000,1100,true,true,true))
+        assertTrue(SyncRequestPolicy.allowed(1060,1000,1000,false,false,false))
+    }
+}
