@@ -26,6 +26,7 @@ class MainActivity:Activity() {
     private var playback:Playback?=null
     private var fit:FitFrame?=null
     private var diagnostic:TextView?=null
+    private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
     private var output:Surface?=null
     private var ownsOutput=false
     private var lastPacket=0L
@@ -83,7 +84,7 @@ class MainActivity:Activity() {
         }
         val first=toggle("Принудительный Low Latency","low",true)
         toggle("SurfaceView (выкл. — TextureView)","surface",true)
-        toggle("Плавность VSync (выкл. — минимальная задержка)","balanced_v3",true)
+        toggle("Плавность VSync (выкл. — минимальная задержка)","balanced_v4",false)
         toggle("Диагностика трансляции","diagnostics_v3",true)
         toggle("Отключить звук","mute",false)
         root.addView(Ui.text(this,"Версия "+Ui.version(this)))
@@ -125,6 +126,7 @@ class MainActivity:Activity() {
         lastPacket=SystemClock.elapsedRealtime()
         if(session==null) {
             session=id; peer=from; spec=next
+            runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
         } else {
             val current=spec ?: return
@@ -138,6 +140,7 @@ class MainActivity:Activity() {
             }
         }
         playback?.let { p ->
+            p.actualBitrate=j.optInt("actualBitrate",0);p.sourceDrops=j.optInt("sourceDrops",0)
             if(j.has("clockOffsetUs")) { p.clockOffsetUs=j.optLong("clockOffsetUs");p.clockRttUs=j.optLong("clockRttUs",-1) }
             if(p.ready) reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
                 .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
@@ -185,7 +188,7 @@ class MainActivity:Activity() {
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         val id=session
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
-        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),prefs.getBoolean("balanced_v3",true),refresh,{ networkLoss, requestIdr, overload ->
+        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),prefs.getBoolean("balanced_v4",false),refresh,{ networkLoss, requestIdr, overload ->
             handler.post {
                 if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload))
             }
@@ -202,6 +205,7 @@ class MainActivity:Activity() {
         if(session==null) return
         if(notify) reply("stop")
         rejected=session
+        runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
         playback?.close(); playback=null
         if(ownsOutput) output?.release()

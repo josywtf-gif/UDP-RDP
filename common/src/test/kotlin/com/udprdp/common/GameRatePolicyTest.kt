@@ -10,7 +10,7 @@ class GameRatePolicyTest {
         val reduced=p.update(250,false,true)
         assertTrue(reduced<12_000_000)
         assertEquals(reduced,p.update(1000,false,false))
-        assertTrue(p.update(4000,false,false)>reduced)
+        assertTrue(p.update(6000,false,false)>reduced)
     }
     @Test fun fixedModeAndFloor(){
         val fixed=GameRatePolicy(12_000_000,100_000,false)

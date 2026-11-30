@@ -26,6 +26,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile var audioWanted=spec.audio && allowAudio
     @Volatile var clockOffsetUs:Long?=null
     @Volatile var clockRttUs:Long=-1
+    @Volatile var actualBitrate=0
+    @Volatile var sourceDrops=0
     private var video:DatagramSocket?=null
     private var audio:DatagramSocket?=null
     private var vt:Thread?=null
@@ -63,9 +65,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val reset=AtomicBoolean(false)
         val epoch=AtomicInteger()
         val legacy=spec.transport=="legacy"
-        val queue=ArrayBlockingQueue<DecodeUnit>(if(legacy) 4 else 1)
+        val queue=ArrayBlockingQueue<DecodeUnit>(if(legacy) 4 else 3)
         val period=1_000_000_000L/spec.fps
-        val maxQueueAgeNs=if(legacy) period*3 else (period*3/2).coerceIn(12_000_000L,45_000_000L)
+        val maxQueueAgeNs=if(legacy) period*3 else (period*2).coerceIn(16_000_000L,45_000_000L)
         val catchUpAgeNs=period*2
         val losses=AtomicInteger()
         val repairs=AtomicInteger()
@@ -73,6 +75,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val invalid=AtomicInteger()
         val overload=AtomicInteger()
         val received=AtomicInteger()
+        val waitingDrops=AtomicInteger()
         val submitted=AtomicInteger()
         val decoded=AtomicInteger()
         val released=AtomicInteger()
@@ -143,7 +146,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val now=System.nanoTime()
                                     if(pacedEpoch!=m.epoch) { pacer.reset(); pacedEpoch=m.epoch }
                                     val target=pacer.target(now,if(m.sourcePtsUs>0) m.sourcePtsUs else pts,vsync.get(),balanced)
-                                    d.releaseOutputBuffer(latest,target)
+                                    if(balanced) d.releaseOutputBuffer(latest,target) else d.releaseOutputBuffer(latest,true)
                                     released.incrementAndGet()
                                     receiveToReleaseUs.addAndGet(((target-m.arrivalNs)/1000).coerceAtLeast(0))
                                     inputNs?.let { decodeTimeUs.addAndGet(((now-it)/1000).coerceAtLeast(0)) }
@@ -241,7 +244,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var previousArrivalUs=0L
             var previousSourceUs=-1L
             var jitterUs=0.0
+            // A network gap only invalidates frames AFTER the gap. Already assembled references
+            // are still valid; keep them, then resume at the next random access unit.
             fun recover() { waitingKey=true; epoch.incrementAndGet(); queue.clear() }
+            fun networkGap() { waitingKey=true;networkLoss=true; }
+            var lastSourceDrops=sourceDrops
             fun accept(frame:Frame?) {
                 if(frame==null) return
                 received.incrementAndGet()
@@ -258,7 +265,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     if(split.first.isNotEmpty()) config=split.first
                     split.second
                 } else frame.bytes
-                if(waitingKey && !key) return
+                if(waitingKey && !key) { waitingDrops.incrementAndGet();return }
                 val unit=DecodeUnit(frame.copy(bytes=payload),config,now,epoch.get())
                 if(!queue.offer(unit)) {
                     overload.incrementAndGet(); pressure=true; recover()
@@ -268,14 +275,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             }
             fun consumeLegacy() {
                 val a=assembler ?: return
-                if(a.consumeLoss()) { losses.incrementAndGet();networkLoss=true;recover() }
+                if(a.consumeLoss()) { losses.incrementAndGet();networkGap() }
                 val n=a.repaired-lastRepaired;lastRepaired=a.repaired
                 repairs.addAndGet(n);repairedWindow+=n
             }
             while(active.get() && workers.get()) {
                 if(reset.getAndSet(false)) { recover(); pressure=true }
                 val now=SystemClock.elapsedRealtime()
-                if((waitingKey || networkLoss || pressure || repairedWindow>=8) && now-lastRequest>=100) {
+                if((waitingKey || networkLoss || pressure || repairedWindow>=8) && now-lastRequest>=180) {
                     requestKey(networkLoss || repairedWindow>=8,waitingKey,pressure)
                     networkLoss=false;pressure=false;repairedWindow=0;lastRequest=now
                 }
@@ -285,13 +292,16 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     val ms=receiveToReleaseUs.getAndSet(0);val d=decodeTimeUs.getAndSet(0)
                     val enc=encodeTimeUs.getAndSet(0);val en=encodeSamples.getAndSet(0)
                     val end=e2eUs.getAndSet(0);val endN=e2eSamples.getAndSet(0)
+                    val senderDrop=(sourceDrops-lastSourceDrops).coerceAtLeast(0);lastSourceDrops=sourceDrops
+                    val waitDrop=waitingDrops.getAndSet(0)
                     val lost=losses.getAndSet(0);val fix=repairs.getAndSet(0);val drop=dropped.getAndSet(0);val over=overload.getAndSet(0)
                     fun avg(sum:Long,n:Int)=if(n>0) "${sum/n/1000} мс" else "—"
                     val mode=when(spec.transport){"native"->"RTP/RS";"tcp"->"TCP";else->"UDP XOR"}
-                    val text="$mode | RX ${rx*1000/elapsed} / Surface ${r*1000/elapsed} FPS\n"+
+                    val text="$mode | RX ${rx*1000/elapsed} / IN ${sub*1000/elapsed} / Surface ${r*1000/elapsed} FPS\n"+
                         "Кодер ${avg(enc,en)} · декодер ${avg(d,r)} · RX→Surface ${avg(ms,r)}\n"+
                         "Оценка захват→Surface ${avg(end,endN)} · RTT ${if(clockRttUs>=0) "${clockRttUs/1000} мс" else "—"}\n"+
-                        "Потери $lost · FEC $fix · пропуск $drop · очередь $over · джиттер ${(jitterUs/1000).toInt()} мс"
+                        "Потери $lost · FEC $fix · пропуск $drop · очередь $over · джиттер ${(jitterUs/1000).toInt()} мс\n"+
+                        "Битрейт ${actualBitrate/1000000.0} Мбит/с · sender drop $senderDrop · ожидание IDR $waitDrop"
                     android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=${packets.getAndSet(0)} invalid=${invalid.getAndSet(0)}")
                     report(text)
                     lastLog=now
@@ -300,7 +310,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(n!=null) {
                     val frame=n.receive()
                     val stat=n.takeStats()
-                    if(stat[0]>0) { losses.addAndGet(stat[0].toInt()); networkLoss=true; recover() }
+                    if(stat[0]>0) { losses.addAndGet(stat[0].toInt()); networkGap() }
                     repairs.addAndGet(stat[1].toInt());repairedWindow+=stat[1]
                     packets.addAndGet(stat[2].toInt());invalid.addAndGet(stat[3].toInt())
                     accept(frame)

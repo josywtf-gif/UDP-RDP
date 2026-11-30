@@ -75,7 +75,7 @@ class MainActivity: Activity() {
         }; root.addView(bitrate)
         mode=spinner(root,"Режим битрейта",listOf("CBR","VBR"),"mode")
         adaptive=toggle(root,"Автобитрейт (потери и перегрузка)","adaptive_native_v3",true)
-        key=spinner(root,"Интервал ключевых кадров",listOf("0.5 с","1 с","2 с","5 с","10 с (игровой)","20 с"),"key_interval_v3",2)
+        key=spinner(root,"Интервал ключевых кадров",listOf("0.5 с","1 с","2 с","5 с","10 с (игровой)","20 с"),"key_interval_v4",4)
         low=toggle(root,"Low Latency Mode","low",true)
         noB=toggle(root,"Отключить B-кадры","noB",true)
         realtime=toggle(root,"Realtime priority","realtime",true)
@@ -109,7 +109,7 @@ class MainActivity: Activity() {
     override fun onResume() { super.onResume(); updater.resume(); if(StreamService.running) status.text="Трансляция активна" }
     private fun preset(res:Int,rate:Int,mbps:Int) {
         resolution.setSelection(res); fps.setSelection(rate); bitrate.progress=mbps-2
-        mode.setSelection(0); transport.setSelection(0); adaptive.isChecked=true; key.setSelection(2); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
+        mode.setSelection(0); transport.setSelection(0); adaptive.isChecked=true; key.setSelection(4); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
         save()
     }
     private fun captureIntent():Intent =
@@ -118,7 +118,7 @@ class MainActivity: Activity() {
     private fun save() {
         prefs.edit().putString("ip",ip.text.toString().trim()).putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
-            .putInt("bitrate_v3",bitrate.progress+2).putInt("transport_v3",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v3",key.selectedItemPosition)
+            .putInt("bitrate_v3",bitrate.progress+2).putInt("transport_v3",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
             .putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked).apply()
     }
     private fun begin() {

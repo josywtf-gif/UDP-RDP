@@ -34,7 +34,7 @@ int nonblockSocket(int family,int type){
     if(fd<0)return -1;
     if(fcntl(fd,F_SETFL,fcntl(fd,F_GETFL,0)|O_NONBLOCK)<0){close(fd);return -1;}
     fcntl(fd,F_SETFD,FD_CLOEXEC);
-    int size=type==SOCK_STREAM?64*1024:256*1024;
+    int size=type==SOCK_STREAM?64*1024:512*1024;
     setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&size,sizeof(size));
     size=128*1024;setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&size,sizeof(size));
     if(type==SOCK_STREAM){int one=1;setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));}
@@ -149,18 +149,27 @@ struct Engine {
         auto deadline=Clock::now()+(flags&KEY?100ms:35ms);
         auto pace=Clock::now();size_t burst=0;int burstPackets=0;
         // Allow a short LAN burst, but avoid sub-packet Java sleeps and unbounded kernel queues.
-        int64_t rate=std::clamp<int64_t>(int64_t(bitrate)*10,160000000,320000000);
+        int64_t rate=std::clamp<int64_t>(int64_t(bitrate)*6,64000000,160000000);
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
             if(Clock::now()>=deadline)return false;
-            if(burstPackets==12){
-                pace=std::max(pace,Clock::now()-1ms)+std::chrono::nanoseconds(burst*8000000000LL/rate);
+            if(burstPackets==4){
+                pace=std::max(pace,Clock::now()-200us)+std::chrono::nanoseconds(burst*8000000000LL/rate);
                 if(pace>Clock::now())std::this_thread::sleep_until(std::min(pace,deadline));
                 burst=0;burstPackets=0;
             }
             packet[1]=uint8_t(96|(index==count-1&&!parity?128:0));p16(packet.data()+2,seq++);
             p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);memcpy(packet.data()+HEADER,b,len);
             const size_t size=HEADER+len;
-            ssize_t sent=sendto(fd,packet.data(),size,MSG_DONTWAIT|MSG_NOSIGNAL,reinterpret_cast<sockaddr*>(&peer),peerLen);
+            ssize_t sent;
+            do {
+                sent=sendto(fd,packet.data(),size,MSG_DONTWAIT|MSG_NOSIGNAL,reinterpret_cast<sockaddr*>(&peer),peerLen);
+                if(sent==ssize_t(size))break;
+                if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==ENOBUFS)){
+                    pollfd p{fd,POLLOUT,0};poll(&p,1,1);
+                    std::this_thread::sleep_for(200us);
+                }else if(sent<0&&errno==EINTR)continue;
+                else return false;
+            }while(Clock::now()<deadline);
             if(sent!=ssize_t(size))return false;
             burst+=size;burstPackets++;return true;
         };
@@ -188,7 +197,7 @@ struct Engine {
         if(idx>=count||(parity&&idx%k)||n!=HEADER+(parity?rs::SHARD:std::min(rs::SHARD,total-size_t(idx)*rs::SHARD))){invalid++;return;}
         if(!haveExpected){expected=id;haveExpected=true;}
         if(delta(id,expected)<0)return;
-        if(delta(id,expected)>=3){pending.clear();expected=id;gap={};losses++;}
+        if(delta(id,expected)>=4){pending.clear();expected=id;gap={};losses++;}
         auto it=pending.find(id);
         if(it==pending.end())it=pending.emplace(id,std::make_unique<Pending>(id,flags,total,pts,enc)).first;
         auto& f=*it->second;
@@ -215,7 +224,7 @@ struct Engine {
         auto now=Clock::now();
         if(best!=pending.end()&&gap==Clock::time_point{})gap=now;
         bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?100ms:45ms);
-        bool gapExpired=best!=pending.end()&&now-gap>5ms;
+        bool gapExpired=best!=pending.end()&&now-gap>12ms;
         if(expired||gapExpired){
             if(it!=pending.end())pending.erase(it);
             expected=best!=pending.end()?best->first:expected+1;gap={};losses++;

@@ -34,4 +34,19 @@ static void repairTwo(){
     assert(!frame.complete());assert(frame.add(0,2,q.data(),q.size())==0);
     assert(frame.add(0,1,p.data(),p.size())==2);assert(frame.complete());assert(frame.finish().data==bytes);
 }
-int main(){repairTwo();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+static void reorderedGap(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;
+    auto first=std::make_unique<Pending>(10,0,rs::SHARD*2,1000,10);
+    auto second=std::make_unique<Pending>(11,0,1,2000,10);
+    rs::Shard data{};data[0]=42;
+    first->add(0,0,data.data(),rs::SHARD);
+    second->add(0,0,data.data(),1);
+    rx.pending.emplace(10,std::move(first));rx.pending.emplace(11,std::move(second));
+    assert(!rx.nextFrame());
+    rx.gap=Clock::now()-7ms;
+    assert(!rx.nextFrame()); // delayed shard still has a chance to arrive
+    rx.pending.at(10)->add(1,0,data.data(),rs::SHARD);
+    auto a=rx.nextFrame();auto b=rx.nextFrame();
+    assert(a&&a->id==10&&b&&b->id==11&&rx.losses==0);
+}
+int main(){repairTwo();reorderedGap();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

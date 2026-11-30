@@ -1,29 +1,26 @@
 package com.udprdp.common
 
-/**
- * MediaCodec surface timestamps use the receiver monotonic clock.
- * Preserve sender cadence when possible but never schedule more than one frame ahead.
- * The display phase comes from Choreographer, not network arrivals.
- */
+/** Optional one-frame pacing. Distinct slots at the display cadence; no future backlog. */
 class FramePacer(fps:Int,refreshRate:Float) {
     private val frameNs=1_000_000_000L/fps.coerceAtLeast(1)
     private val displayNs=(1_000_000_000.0/refreshRate.coerceIn(24f,240f)).toLong()
-    private var lastPts=-1L
     private var lastTarget=0L
-    fun reset(){lastPts=-1L;lastTarget=0L}
+    private var lastPts=-1L
+    fun reset(){lastTarget=0;lastPts=-1}
     fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean):Long {
-        if(!balanced) { reset(); return now }
-        val sourceStep=if(lastPts>=0 && ptsUs>lastPts)
-            (ptsUs-lastPts).coerceAtMost(1_000_000L)*1000 else frameNs
-        val cadence=if(lastTarget>0 && sourceStep in (frameNs/2)..(frameNs*2))
-            lastTarget+sourceStep else now
-        val due=maxOf(now,cadence.coerceAtMost(now+frameNs))
+        if(!balanced) { reset();return now }
+        val period=maxOf(frameNs,displayNs)
+        val step=if(lastPts>=0 && ptsUs>lastPts)
+            ((ptsUs-lastPts).coerceAtMost(1_000_000L)*1000).coerceIn(period/2,period*2)
+            else period
+        val desired=if(lastTarget>0 && now-lastTarget<period*2) maxOf(now,lastTarget+step) else now
+        val due=desired.coerceAtMost(now+frameNs)
+        // Release just before the upcoming display tick rather than at its deadline.
         val phase=if(vsyncNs>0 && now-vsyncNs in 0..500_000_000L) {
-            val elapsed=(due-vsyncNs).coerceAtLeast(0)
-            maxOf(now,vsyncNs+((elapsed+displayNs/2)/displayNs)*displayNs)
+            val next=vsyncNs+((due-vsyncNs+displayNs-1).coerceAtLeast(0)/displayNs)*displayNs
+            (next-2_000_000L).coerceAtLeast(now)
         } else due
-        val target=if(phase>now+frameNs) due else phase
-        lastPts=ptsUs;lastTarget=target
-        return target
+        val target=phase.coerceAtMost(now+frameNs)
+        lastPts=ptsUs;lastTarget=target;return target
     }
 }
