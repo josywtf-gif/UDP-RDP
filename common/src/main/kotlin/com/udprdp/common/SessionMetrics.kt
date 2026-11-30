@@ -11,7 +11,15 @@ object SessionMetrics {
         "Кодер FPS (sender)", "Отправлено FPS", "Отправлено IDR", "Ошибки отправки",
         "Макс. отправка кадра (мс)", "Макс. очередь sender (мс)", "Макс. кадр (КиБ)", "FEC parity на блок (delta)",
         "Native: срок сборки", "Native: отсутствующие ID", "Native: окно переупорядочивания", "Native: CRC",
-        "Native: потери в UDP-сокете (пакеты)", "Native: SO_RCVBUF (байт)", "Native: полные пачки RX"
+        "Native: потери в UDP-сокете (пакеты)", "Native: SO_RCVBUF (байт)", "Native: полные пачки RX",
+        "Native: макс. пауза пакетов userspace (мс)", "Native: макс. пауза пакетов kernel (мс)", "Native: макс. kernel→userspace (мс)",
+        "Native: разрывы RTP seq (до переупорядочивания)", "Native: RTP seq назад/дубликаты",
+        "Native: поздние пакеты пропущенных ID", "Native: пропущенные ID с поздними пакетами",
+        "Native: макс. pending кадров", "Native: макс. сборка/ожидание кадра (мс)", "Native: недостающие data shards при пропуске",
+        "Native: макс. непрерывный пропуск ID", "Native: первый пропущенный ID", "Native: последний пропущенный ID",
+        "Native: первый собранный ID", "Native: последний собранный ID", "Native: UDP payload RX (Мбит/с)",
+        "Макс. интервал RX кадров (мс)", "Макс. интервал PTS (мс)", "RX ключевые кадры", "Запросы IDR ТВ",
+        "TV Wi-Fi lock held", "TV Wi-Fi RSSI (-дБм)", "TV Wi-Fi frequency (МГц)", "TV Wi-Fi RX link (Мбит/с)"
     )
 
     class Range {
