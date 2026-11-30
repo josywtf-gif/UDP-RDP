@@ -4,31 +4,37 @@ Screen and internal game audio from Android to Android TV over local Wi-Fi.
 ## Installation
 Download both APKs from [Releases](https://github.com/josywtf-gif/UDP-RTP/releases).
 Install UDP-RDP-sender.apk on the phone and UDP-RDP-receiver.apk on the television.
+Update both apps together: the v3 handshake is not compatible with v2.
 Open the receiver first, then choose its IP on the sender and grant screen capture permission.
 Use a trusted LAN with client isolation disabled. Manual IP does not bypass true client isolation.
+
+## Native streaming engine (v3)
+Three selectable transports on the phone:
+- Native RTP/UDP + RS FEC (default): custom RTP payload, 90 kHz timestamp, full source PTS, generation token, 1280-byte data shards, two GF(256) parity shards per 10 data shards (per six for IDR). Four interleaved blocks; recovery of up to two lost data shards per block when both parity shards arrive, no ARQ. Native nonblocking sockets, bounded assembly window and send deadlines.
+- TCP diagnostic: native nonblocking TCP_NODELAY, framed access units, disconnect/reconnect on an incomplete timed-out write; TCP retransmissions may increase latency. Audio/control remain UDP.
+- UDP XOR: prior Kotlin transport and XOR FEC, adapted to the v3 handshake. Intended for A/B comparison, not old-version interoperability.
+This is a custom RTP payload, not a GameStream, WebRTC or generic RTP decoder-compatible implementation.
+
+The sender and receiver have bounded video queues, dependency-aware resets and prompt IDR requests. Sender timestamps are carried through the native transport. TV supports VSync pacing (bounded to one frame) and immediate output modes, with on-screen diagnostics. Adaptive bitrate reacts to repeated network or local pressure; the configured bitrate is the ceiling. Start with H.264, 1080-long-edge / 60 FPS / 12 Mbps / CBR / adaptive bitrate and SurfaceView.
+The overlay reports actual frame arrival and Surface submission rates, not physical panel refresh. Capture-to-Surface is an estimate based on encoder PTS and a minimum-RTT control-clock sample; it excludes panel processing and may be unavailable on some codecs. For actual glass-to-glass latency use high-speed camera footage of both screens.
 
 ## Modules
 - sender: MediaProjection foreground service, hardware AVC/HEVC, PCM capture, adjustable resolution, FPS, bitrate, keyframe interval.
 - receiver: hardware decoder, fit-center SurfaceView/TextureView, D-pad settings and exit dialog, AudioTrack.
-- common: UDP framing, discovery (broadcast + DNS-SD), control messages, GitHub updater.
+- common: Android NDK native transport, GF(256) FEC, legacy UDP framing, discovery (broadcast + DNS-SD), control messages, GitHub updater.
 
 ## Protocol
-50000 discovery / 50001 video / 50002 audio / 50003 control.
-Video datagrams max 1350 bytes: big endian magic (4), frameId (4), index (2), count (2), flags (1), reserved (1), payload length (2). Incomplete frames are dropped; decoder waits for keyframes after loss.
-Audio header: magic (4), sequence (4), monotonic timestamp nanoseconds (8), PCM stereo 48 kHz 16-bit. No retransmission.
-Control JSON includes magic, session, generation and stream settings. Heartbeat acknowledgements and stop command.
+50000 UDP discovery / 50001 UDP or TCP video / 50002 UDP audio / 50003 UDP control.
+Native RTP header (12 bytes), then custom big endian frame ID (4), frame byte length (4), source PTS in microseconds (8), approximate encoder latency in microseconds (4; -1 if unavailable), shard index (2), flags (1), parity index (1); total header 36 bytes, max datagram 1316 bytes. RTP SSRC identifies the stream generation. No UDP retransmission. Audio header: magic (4), sequence (4), monotonic timestamp nanoseconds (8), PCM stereo 48 kHz 16-bit. No retransmission.
+Control JSON includes magic, session, generation, stream settings, clock samples and pressure feedback. Heartbeat acknowledgements and stop command.
 Protocol is unencrypted and unauthenticated; only use trusted Wi-Fi. Android may prohibit capture of protected video or audio. Actual frame rate and latency depend on codec/display/network hardware.
 
 ## Build
-JDK 17, Android SDK 35, Gradle 8.11.1:
+JDK 17, Android SDK 35, Gradle 8.11.1, NDK 27.2.12479018 and CMake 3.22.1:
 ```sh
 gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRelease
 ```
-CI builds and publishes both signed APKs on main. The development signing key is committed intentionally for upgrade continuity, not for authenticity. Anyone with the public key file can sign a compatible APK; install only trusted releases. Never regenerate or replace it for this application ID.
+CI runs native FEC, UDP and TCP loopback tests and Kotlin protocol/pacing/rate tests before publishing both signed APKs on main. The development signing key is committed intentionally for upgrade continuity, not for authenticity. Anyone with the public key file can sign a compatible APK; install only trusted releases. Never regenerate or replace it for this application ID.
 
 ## Validation
-Protocol unit tests run in CI. On-device POCO / TCL compatibility, audio policies, high FPS, rotation and measured glass-to-glass latency require hardware testing.
-
-
-### Video transport v2
-Update both apps together. The 16-byte header now uses its reserved byte as a protocol version. Video uses XOR FEC (one repair shard per four IDR data shards or eight delta shards), a bounded 6 ms reordering window, atomic codec-config/IDR units and burst pacing. No ARQ. Receiver logs `fecRepaired`, `networkLoss`, `overload`, `renderDrops`, `receiveToRenderMs` every five seconds. Unrecoverable network gaps trigger IDR and adaptive bitrate reduction; the selected bitrate remains the upper limit. FEC is not Reed–Solomon: it cannot recover two losses in the same group.
+Compare 60 FPS game and scrolling with Native RTP/UDP, TCP and UDP XOR using identical codec/resolution/bitrate; repeat with VSync on/off and audio on/off. Save the TV overlay and `adb logcat -s UDP-RDP` from both devices. A TCP improvement indicates UDP transport/loss may be a bottleneck; unchanged high RX→Surface suggests decoder/display pipeline. On-device POCO / TCL compatibility, audio policies, high FPS, rotation and measured glass-to-glass latency require hardware testing.

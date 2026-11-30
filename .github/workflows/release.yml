@@ -27,8 +27,14 @@ jobs:
             SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -1)"
           fi
           test -x "$SDKMANAGER"
-          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
 
+      - name: Test native FEC and compile transport on host
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra common/src/test/cpp/fec_test.cpp -o /tmp/udprdp-fec-test
+          /tmp/udprdp-fec-test
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror=return-type -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" common/src/test/cpp/transport_test.cpp -o /tmp/udprdp-transport-test
+          /tmp/udprdp-transport-test
       - name: Verify permanent signing key
         run: keytool -list -keystore signing/release-debug.jks -storepass android -alias androiddebugkey
       - name: Test protocol and build both APKs

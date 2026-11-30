@@ -17,6 +17,7 @@ class MainActivity: Activity() {
     private lateinit var updater: Updater
     private lateinit var ip: EditText
     private lateinit var codec: Spinner
+    private lateinit var transport: Spinner
     private lateinit var resolution: Spinner
     private lateinit var fps: Spinner
     private lateinit var bitrate: SeekBar
@@ -58,12 +59,13 @@ class MainActivity: Activity() {
         devices=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }; root.addView(devices)
         ip=EditText(this).apply { hint="IP телевизора"; setSingleLine(); setText(prefs.getString("ip","")); inputType=android.text.InputType.TYPE_CLASS_TEXT }
         root.addView(ip)
+        transport=spinner(root,"Видеотранспорт",listOf("Native RTP/UDP + RS FEC (игровой)","TCP (диагностика)","UDP XOR (прежний)"),"transport_v3")
         codec=spinner(root,"Аппаратный кодек",supported.map { if(it=="video/avc") "H.264 / AVC" else "H.265 / HEVC" },"codec")
         resolution=spinner(root,"Разрешение (длинная сторона)",listOf("Оригинал ≤ 1440","1080","720"),"resolution",1)
         fps=spinner(root,"Частота кадров",listOf("30","60","90","120"),"fps",1)
         val rate=Ui.text(this,""); root.addView(rate)
         bitrate=SeekBar(this).apply {
-            max=48; progress=prefs.getInt("bitrate",16).coerceIn(2,50)-2
+            max=48; progress=prefs.getInt("bitrate_v3",12).coerceIn(2,50)-2
             rate.text="Битрейт: "+(progress+2)+" Мбит/с"
             setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s:SeekBar,p:Int,fromUser:Boolean) { rate.text="Битрейт: "+(p+2)+" Мбит/с" }
@@ -72,8 +74,8 @@ class MainActivity: Activity() {
             })
         }; root.addView(bitrate)
         mode=spinner(root,"Режим битрейта",listOf("CBR","VBR"),"mode")
-        adaptive=toggle(root,"Автобитрейт (при устойчивых потерях сети)","adaptive_v3",false)
-        key=spinner(root,"Интервал ключевых кадров",listOf("0.5 с","1 с","2 с","5 с","10 с (игровой)","20 с"),"key_interval_v2",4)
+        adaptive=toggle(root,"Автобитрейт (потери и перегрузка)","adaptive_native_v3",true)
+        key=spinner(root,"Интервал ключевых кадров",listOf("0.5 с","1 с","2 с","5 с","10 с (игровой)","20 с"),"key_interval_v3",2)
         low=toggle(root,"Low Latency Mode","low",true)
         noB=toggle(root,"Отключить B-кадры","noB",true)
         realtime=toggle(root,"Realtime priority","realtime",true)
@@ -87,7 +89,7 @@ class MainActivity: Activity() {
         }
         root.addView(Ui.text(this,"Быстрые пресеты",20f))
         root.addView(Ui.button(this,"Стабильный · 720 / 60 FPS") { preset(2,1,8) })
-        root.addView(Ui.button(this,"Игровой · 1080 / 60 FPS") { preset(1,1,16) })
+        root.addView(Ui.button(this,"Игровой · 1080 / 60 FPS") { preset(1,1,12) })
         root.addView(Ui.button(this,"Максимум · 1440 / 120 FPS") { preset(0,3,32) })
         root.addView(Ui.button(this,"Подключиться / начать") { begin() })
         root.addView(Ui.button(this,"Остановить трансляцию") { stopService(Intent(this,StreamService::class.java)); status.text="Трансляция остановлена" })
@@ -107,7 +109,7 @@ class MainActivity: Activity() {
     override fun onResume() { super.onResume(); updater.resume(); if(StreamService.running) status.text="Трансляция активна" }
     private fun preset(res:Int,rate:Int,mbps:Int) {
         resolution.setSelection(res); fps.setSelection(rate); bitrate.progress=mbps-2
-        mode.setSelection(0); adaptive.isChecked=false; key.setSelection(4); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
+        mode.setSelection(0); transport.setSelection(0); adaptive.isChecked=true; key.setSelection(2); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
         save()
     }
     private fun captureIntent():Intent =
@@ -116,8 +118,8 @@ class MainActivity: Activity() {
     private fun save() {
         prefs.edit().putString("ip",ip.text.toString().trim()).putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
-            .putInt("bitrate",bitrate.progress+2).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v2",key.selectedItemPosition)
-            .putBoolean("adaptive_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked).apply()
+            .putInt("bitrate_v3",bitrate.progress+2).putInt("transport_v3",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v3",key.selectedItemPosition)
+            .putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked).apply()
     }
     private fun begin() {
         if(StreamService.running) { Toast.makeText(this,"Сначала остановите текущую трансляцию",Toast.LENGTH_SHORT).show(); return }
@@ -139,7 +141,7 @@ class MainActivity: Activity() {
         if(requestCode!=20 || resultCode!=RESULT_OK || data==null) return
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",ip.text.toString().trim())
-            .putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
+            .putExtra("transport",listOf("native","tcp","legacy")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",audio.isChecked)

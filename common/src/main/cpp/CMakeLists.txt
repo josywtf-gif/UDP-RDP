@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(udprdp_native LANGUAGES CXX)
+add_library(udprdp_native SHARED transport.cpp)
+target_compile_features(udprdp_native PRIVATE cxx_std_17)
+target_compile_options(udprdp_native PRIVATE -O3 -Wall -Wextra -Werror=return-type)
+target_link_options(udprdp_native PRIVATE "-Wl,-z,max-page-size=16384")

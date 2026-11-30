@@ -25,6 +25,7 @@ class MainActivity:Activity() {
     private var spec:StreamSpec?=null
     private var playback:Playback?=null
     private var fit:FitFrame?=null
+    private var diagnostic:TextView?=null
     private var output:Surface?=null
     private var ownsOutput=false
     private var lastPacket=0L
@@ -82,6 +83,8 @@ class MainActivity:Activity() {
         }
         val first=toggle("Принудительный Low Latency","low",true)
         toggle("SurfaceView (выкл. — TextureView)","surface",true)
+        toggle("Плавность VSync (выкл. — минимальная задержка)","balanced_v3",true)
+        toggle("Диагностика трансляции","diagnostics_v3",true)
         toggle("Отключить звук","mute",false)
         root.addView(Ui.text(this,"Версия "+Ui.version(this)))
         root.addView(Ui.button(this,"Проверить обновления") { updater.check() })
@@ -99,7 +102,8 @@ class MainActivity:Activity() {
                     try { s.receive(p) } catch(_:SocketTimeoutException) { continue }
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
-                    handler.post { if(active.get() && control===s) onControl(j,from) }
+                    val arrivedUs=System.nanoTime()/1000
+                    handler.post { if(active.get() && control===s) onControl(j,from,arrivedUs) }
                 }
             } catch(e:Exception) {
                 if(active.get()) android.util.Log.e("UDP-RDP","Control socket",e)
@@ -111,7 +115,7 @@ class MainActivity:Activity() {
         val bytes=Wire.control(kind,id,extra)
         thread { runCatching { Wire.send(s,p.address,p.port,bytes) } }
     }
-    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress) {
+    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long) {
         val id=j.optString("session")
         if(id.isBlank() || id==rejected) return
         if(session!=null && (session!=id || peer!=from)) return
@@ -133,7 +137,11 @@ class MainActivity:Activity() {
                 playback?.audioWanted=next.audio && !prefs.getBoolean("mute",false)
             }
         }
-        if(playback?.ready==true) reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION))
+        playback?.let { p ->
+            if(j.has("clockOffsetUs")) { p.clockOffsetUs=j.optLong("clockOffsetUs");p.clockRttUs=j.optLong("clockRttUs",-1) }
+            if(p.ready) reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
+                .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
+        }
     }
     private fun showPlayer() {
         fullscreen(true); settings=false
@@ -157,17 +165,31 @@ class MainActivity:Activity() {
             }
             frame.addView(view)
         }
-        setContentView(frame)
+        val container=FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        container.addView(frame,FrameLayout.LayoutParams(-1,-1))
+        diagnostic=null
+        if(prefs.getBoolean("diagnostics_v3",true)) {
+            diagnostic=TextView(this).apply {
+                text="UDP-RDP · подключение…";textSize=13f;setTextColor(Color.WHITE)
+                setBackgroundColor(0xB0000000.toInt());setPadding(Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,8),Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,8))
+            }
+            val lp=FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.LEFT).apply {
+                leftMargin=Ui.dp(this@MainActivity,18);topMargin=Ui.dp(this@MainActivity,18)
+            }
+            container.addView(diagnostic!!,lp)
+        }
+        setContentView(container)
     }
     private fun restartPlayback() {
         playback?.close(); playback=null
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         val id=session
-        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),{ networkLoss, requestIdr ->
+        @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
+        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),prefs.getBoolean("balanced_v3",true),refresh,{ networkLoss, requestIdr, overload ->
             handler.post {
-                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr))
+                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload))
             }
-        }) { e ->
+        },{ line -> handler.post { if(session==id && spec?.generation==s.generation) diagnostic?.text=line } }) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation) {
                     Toast.makeText(this,"Декодер: "+(e.message ?: "ошибка"),Toast.LENGTH_LONG).show()
@@ -183,7 +205,7 @@ class MainActivity:Activity() {
         dialog?.dismiss(); dialog=null
         playback?.close(); playback=null
         if(ownsOutput) output?.release()
-        output=null; ownsOutput=false; fit=null; session=null; peer=null; spec=null
+        output=null; ownsOutput=false; fit=null; diagnostic=null; session=null; peer=null; spec=null
         showHome()
     }
     @Deprecated("Legacy Back callback for TV remotes")

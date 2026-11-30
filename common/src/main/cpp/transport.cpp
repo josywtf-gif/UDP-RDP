@@ -1,0 +1,323 @@
+#include "fec.hpp"
+#include <jni.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <chrono>
+#include <thread>
+#include <vector>
+#include <map>
+#include <memory>
+#include <algorithm>
+#include <limits>
+
+namespace {
+using Clock=std::chrono::steady_clock;
+using namespace std::chrono_literals;
+constexpr size_t HEADER=36, MAX_FRAME=4*1024*1024;
+constexpr uint32_t TCP_MAGIC=0x55525033;
+constexpr int KEY=1, CONFIG=2, END=4;
+uint16_t u16(const uint8_t* b){return uint16_t(uint16_t(b[0])<<8|b[1]);}
+uint32_t u32(const uint8_t* b){return uint32_t(u16(b))<<16|u16(b+2);}
+uint64_t u64(const uint8_t* b){return uint64_t(u32(b))<<32|u32(b+4);}
+void p16(uint8_t* b,uint16_t v){b[0]=uint8_t(v>>8);b[1]=uint8_t(v);}
+void p32(uint8_t* b,uint32_t v){p16(b,uint16_t(v>>16));p16(b+2,uint16_t(v));}
+void p64(uint8_t* b,uint64_t v){p32(b,uint32_t(v>>32));p32(b+4,uint32_t(v));}
+int32_t delta(uint32_t a,uint32_t b){return static_cast<int32_t>(a-b);}
+int groupSize(int flags){return flags&KEY?6:10;}
+int nonblockSocket(int family,int type){
+    int fd=socket(family,type,0);
+    if(fd<0)return -1;
+    if(fcntl(fd,F_SETFL,fcntl(fd,F_GETFL,0)|O_NONBLOCK)<0){close(fd);return -1;}
+    fcntl(fd,F_SETFD,FD_CLOEXEC);
+    int size=type==SOCK_STREAM?64*1024:256*1024;
+    setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&size,sizeof(size));
+    size=128*1024;setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&size,sizeof(size));
+    if(type==SOCK_STREAM){int one=1;setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));}
+    return fd;
+}
+void closeFd(int& fd){if(fd>=0){close(fd);fd=-1;}}
+bool sameHost(const sockaddr_storage& a,const sockaddr_storage& b){
+    if(a.ss_family!=b.ss_family)return false;
+    if(a.ss_family==AF_INET)return reinterpret_cast<const sockaddr_in*>(&a)->sin_addr.s_addr==reinterpret_cast<const sockaddr_in*>(&b)->sin_addr.s_addr;
+    return memcmp(&reinterpret_cast<const sockaddr_in6*>(&a)->sin6_addr,&reinterpret_cast<const sockaddr_in6*>(&b)->sin6_addr,16)==0;
+}
+struct Frame {
+    uint32_t id=0,flags=0;uint64_t pts=0;int32_t enc=-1;
+    std::vector<uint8_t> data;
+};
+struct Group {
+    unsigned mask=0,parity=0;
+    rs::Shard p{},q{};
+};
+struct Pending {
+    uint32_t id,flags,total;uint64_t pts;int32_t enc;
+    int k,count,received=0;
+    Clock::time_point first=Clock::now();
+    std::vector<rs::Shard> data;
+    std::vector<Group> groups;
+    Pending(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e):
+        id(i),flags(f),total(t),pts(ts),enc(e),k(groupSize(f)),
+        count(int((t+rs::SHARD-1)/rs::SHARD)),data(count),groups((count+k-1)/k){}
+    bool complete()const{return received==count;}
+    int add(int index,int parity,const uint8_t* b,size_t n){
+        const int gi=index/k,start=gi*k,actual=std::min(k,count-start);
+        auto& g=groups[gi];
+        if(g.mask==((1u<<actual)-1))return 0;
+        if(parity){
+            unsigned bit=1u<<(parity-1);
+            if(!(g.parity&bit)){memcpy((parity==1?g.p:g.q).data(),b,n);g.parity|=bit;}
+        }else{
+            unsigned bit=1u<<(index-start);
+            if(!(g.mask&bit)){memcpy(data[index].data(),b,n);g.mask|=bit;received++;}
+        }
+        int missing=actual-__builtin_popcount(g.mask);
+        if(missing<1 || missing>2 || missing>__builtin_popcount(g.parity))return 0;
+        int nfix=rs::repair(data.data()+start,actual,g.mask,g.parity&1?&g.p:nullptr,g.parity&2?&g.q:nullptr);
+        if(nfix){g.mask=(1u<<actual)-1;received+=nfix;}
+        return nfix;
+    }
+    Frame finish(){
+        Frame f;f.id=id;f.flags=flags|END;f.pts=pts;f.enc=enc;f.data.resize(total);
+        for(int i=0;i<count;i++)memcpy(f.data.data()+size_t(i)*rs::SHARD,data[i].data(),std::min(rs::SHARD,total-size_t(i)*rs::SHARD));
+        return f;
+    }
+};
+struct Engine {
+    sockaddr_storage peer{};socklen_t peerLen=0;
+    uint32_t token=0;bool tcp=false,receiver=false;
+    int fd=-1,client=-1;uint16_t seq=0;
+    int64_t losses=0,repaired=0,packets=0,invalid=0;
+    std::map<uint32_t,std::unique_ptr<Pending>> pending;
+    bool haveExpected=false;uint32_t expected=0;
+    Clock::time_point gap{};
+    std::array<uint8_t,32> tcpHeader{};size_t headRead=0,bodyRead=0;
+    Frame tcpFrame;Clock::time_point partial{};
+    ~Engine(){closeFd(client);closeFd(fd);}
+    bool init(){
+        if(tcp&&!receiver)return true;
+        fd=nonblockSocket(peer.ss_family,tcp?SOCK_STREAM:SOCK_DGRAM);
+        if(fd<0)return false;
+        if(!receiver)return true;
+        int one=1;setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
+        sockaddr_storage local=peer;
+        if(local.ss_family==AF_INET)reinterpret_cast<sockaddr_in*>(&local)->sin_addr.s_addr=INADDR_ANY;
+        else {auto* a=reinterpret_cast<sockaddr_in6*>(&local);a->sin6_addr=in6addr_any;a->sin6_scope_id=0;}
+        if(bind(fd,reinterpret_cast<sockaddr*>(&local),peerLen)<0)return false;
+        return !tcp||listen(fd,2)==0;
+    }
+    bool connectTcp(){
+        if(fd>=0)return true;
+        fd=nonblockSocket(peer.ss_family,SOCK_STREAM);if(fd<0)return false;
+        int r=connect(fd,reinterpret_cast<sockaddr*>(&peer),peerLen);
+        if(r==0)return true;
+        if(errno==EINPROGRESS){
+            pollfd p{fd,POLLOUT,0};
+            if(poll(&p,1,45)>0){int err=0;socklen_t n=sizeof(err);if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&n)==0&&err==0)return true;}
+        }
+        closeFd(fd);return false;
+    }
+    bool writeAll(const uint8_t* b,size_t n,Clock::time_point deadline){
+        while(n&&Clock::now()<deadline){
+            ssize_t r=send(fd,b,n,MSG_NOSIGNAL|MSG_DONTWAIT);
+            if(r>0){b+=r;n-=size_t(r);continue;}
+            if(r<0&&errno==EINTR)continue;
+            if(r<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){pollfd p{fd,POLLOUT,0};poll(&p,1,2);continue;}
+            return false;
+        }
+        return n==0;
+    }
+    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate){
+        if(!n||n>MAX_FRAME||(flags&~(KEY|CONFIG)))return false;
+        if(tcp){
+            if(!connectTcp())return false;
+            uint8_t b[32];p32(b,TCP_MAGIC);p32(b+4,token);p32(b+8,id);p32(b+12,flags);p64(b+16,pts);p32(b+24,uint32_t(enc));p32(b+28,uint32_t(n));
+            auto deadline=Clock::now()+(flags&KEY?100ms:35ms);
+            if(writeAll(b,sizeof(b),deadline)&&writeAll(data,n,deadline))return true;
+            closeFd(fd);return false;
+        }
+        if(fd<0)return false;
+        const int k=groupSize(flags),count=int((n+rs::SHARD-1)/rs::SHARD);
+        std::array<uint8_t,HEADER+rs::SHARD> packet{};
+        packet[0]=0x80;p32(packet.data()+4,uint32_t((pts/1000)*90));p32(packet.data()+8,token);
+        p32(packet.data()+12,id);p32(packet.data()+16,uint32_t(n));p64(packet.data()+20,pts);p32(packet.data()+28,uint32_t(enc));
+        packet[34]=uint8_t(flags);
+        auto deadline=Clock::now()+(flags&KEY?100ms:35ms);
+        auto pace=Clock::now();size_t burst=0;int burstPackets=0;
+        // Allow a short LAN burst, but avoid sub-packet Java sleeps and unbounded kernel queues.
+        int64_t rate=std::clamp<int64_t>(int64_t(bitrate)*10,160000000,320000000);
+        auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
+            if(Clock::now()>=deadline)return false;
+            if(burstPackets==12){
+                pace=std::max(pace,Clock::now()-1ms)+std::chrono::nanoseconds(burst*8000000000LL/rate);
+                if(pace>Clock::now())std::this_thread::sleep_until(std::min(pace,deadline));
+                burst=0;burstPackets=0;
+            }
+            packet[1]=uint8_t(96|(index==count-1&&!parity?128:0));p16(packet.data()+2,seq++);
+            p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);memcpy(packet.data()+HEADER,b,len);
+            const size_t size=HEADER+len;
+            ssize_t sent=sendto(fd,packet.data(),size,MSG_DONTWAIT|MSG_NOSIGNAL,reinterpret_cast<sockaddr*>(&peer),peerLen);
+            if(sent!=ssize_t(size))return false;
+            burst+=size;burstPackets++;return true;
+        };
+        constexpr int depth=4;
+        for(int window=0;window<count;window+=k*depth){
+            int lanes=std::min(depth,(count-window+k-1)/k);
+            std::array<rs::Shard,depth> p{},q{};
+            for(int i=0;i<k;i++)for(int l=0;l<lanes;l++){
+                int index=window+l*k+i;if(index>=count)continue;
+                size_t offset=size_t(index)*rs::SHARD,len=std::min(rs::SHARD,n-offset);
+                rs::accumulate(p[l],q[l],data+offset,len,i);
+                if(!emit(index,0,data+offset,len))return false;
+            }
+            for(int parity=1;parity<=2;parity++)for(int l=0;l<lanes;l++)
+                if(!emit(window+l*k,parity,(parity==1?p[l]:q[l]).data(),rs::SHARD))return false;
+        }
+        return true;
+    }
+    void ingest(const uint8_t* b,size_t n){
+        if(n<HEADER||b[0]!=0x80||(b[1]&127)!=96||u32(b+8)!=token){invalid++;return;}
+        uint32_t id=u32(b+12),total=u32(b+16),flags=b[34];
+        uint64_t pts=u64(b+20);int32_t enc=int32_t(u32(b+28));int idx=u16(b+32),parity=b[35];
+        if(!total||total>MAX_FRAME||(flags&~(KEY|CONFIG))||parity>2){invalid++;return;}
+        int count=int((total+rs::SHARD-1)/rs::SHARD),k=groupSize(flags);
+        if(idx>=count||(parity&&idx%k)||n!=HEADER+(parity?rs::SHARD:std::min(rs::SHARD,total-size_t(idx)*rs::SHARD))){invalid++;return;}
+        if(!haveExpected){expected=id;haveExpected=true;}
+        if(delta(id,expected)<0)return;
+        if(delta(id,expected)>=3){pending.clear();expected=id;gap={};losses++;}
+        auto it=pending.find(id);
+        if(it==pending.end())it=pending.emplace(id,std::make_unique<Pending>(id,flags,total,pts,enc)).first;
+        auto& f=*it->second;
+        if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc){invalid++;return;}
+        repaired+=f.add(idx,parity,b+HEADER,n-HEADER);
+    }
+    std::unique_ptr<Frame> nextFrame(){
+        if(!haveExpected)return nullptr;
+        auto it=pending.find(expected);
+        if(it!=pending.end()&&it->second->complete()){
+            auto f=std::make_unique<Frame>(it->second->finish());
+            pending.erase(it);expected++;gap={};return f;
+        }
+        auto best=pending.end();
+        for(auto p=pending.begin();p!=pending.end();++p){
+            if(delta(p->first,expected)>0&&(best==pending.end()||delta(p->first,best->first)<0))best=p;
+            if(delta(p->first,expected)>0&&(p->second->flags&KEY)&&p->second->complete()){
+                auto f=std::make_unique<Frame>(p->second->finish());
+                uint32_t id=p->first;
+                for(auto q=pending.begin();q!=pending.end();){if(delta(q->first,id)<=0)q=pending.erase(q);else ++q;}
+                expected=id+1;gap={};losses++;return f;
+            }
+        }
+        auto now=Clock::now();
+        if(best!=pending.end()&&gap==Clock::time_point{})gap=now;
+        bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?100ms:45ms);
+        bool gapExpired=best!=pending.end()&&now-gap>5ms;
+        if(expired||gapExpired){
+            if(it!=pending.end())pending.erase(it);
+            expected=best!=pending.end()?best->first:expected+1;gap={};losses++;
+            return nextFrame();
+        }
+        return nullptr;
+    }
+    std::unique_ptr<Frame> receiveUdp(){
+        if(auto f=nextFrame())return f;
+        pollfd p{fd,POLLIN,0};if(poll(&p,1,2)<=0)return nextFrame();
+        auto deadline=Clock::now()+3ms;
+        std::array<uint8_t,1351> b{};
+        for(int i=0;i<256&&Clock::now()<deadline;i++){
+            sockaddr_storage from{};socklen_t len=sizeof(from);
+            ssize_t n=recvfrom(fd,b.data(),b.size(),MSG_DONTWAIT,reinterpret_cast<sockaddr*>(&from),&len);
+            if(n<=0)break;
+            if(!sameHost(from,peer)){invalid++;continue;}
+            packets++;ingest(b.data(),size_t(n));
+            if(auto f=nextFrame())return f;
+        }
+        return nextFrame();
+    }
+    void resetClient(bool loss){
+        closeFd(client);headRead=bodyRead=0;tcpFrame={};partial={};if(loss)losses++;
+    }
+    std::unique_ptr<Frame> receiveTcp(){
+        if(client<0){
+            pollfd p{fd,POLLIN,0};if(poll(&p,1,2)<=0)return nullptr;
+            sockaddr_storage from{};socklen_t len=sizeof(from);
+            int c=accept(fd,reinterpret_cast<sockaddr*>(&from),&len);
+            if(c<0)return nullptr;
+            if(!sameHost(from,peer)||fcntl(c,F_SETFL,fcntl(c,F_GETFL,0)|O_NONBLOCK)<0){close(c);return nullptr;}
+            client=c;fcntl(client,F_SETFD,FD_CLOEXEC);int size=64*1024;setsockopt(client,SOL_SOCKET,SO_RCVBUF,&size,sizeof(size));
+        }
+        pollfd p{client,POLLIN,0};if(poll(&p,1,2)<=0){
+            if(partial!=Clock::time_point{}&&Clock::now()-partial>150ms)resetClient(true);
+            return nullptr;
+        }
+        auto deadline=Clock::now()+3ms;
+        while(Clock::now()<deadline){
+            bool header=headRead<tcpHeader.size();
+            uint8_t* dst=header?tcpHeader.data()+headRead:tcpFrame.data.data()+bodyRead;
+            size_t remain=header?tcpHeader.size()-headRead:tcpFrame.data.size()-bodyRead;
+            ssize_t n=recv(client,dst,remain,MSG_DONTWAIT);
+            if(n==0){resetClient(true);return nullptr;}
+            if(n<0){if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)return nullptr;resetClient(true);return nullptr;}
+            if(partial==Clock::time_point{})partial=Clock::now();
+            if(header){
+                headRead+=size_t(n);if(headRead<tcpHeader.size())continue;
+                auto* b=tcpHeader.data();uint32_t size=u32(b+28),flags=u32(b+12);
+                if(u32(b)!=TCP_MAGIC||u32(b+4)!=token||!size||size>MAX_FRAME||(flags&~(KEY|CONFIG))){invalid++;resetClient(true);return nullptr;}
+                tcpFrame.id=u32(b+8);tcpFrame.flags=flags|END;tcpFrame.pts=u64(b+16);tcpFrame.enc=int32_t(u32(b+24));tcpFrame.data.resize(size);
+            }else{
+                bodyRead+=size_t(n);
+                if(bodyRead==tcpFrame.data.size()){
+                    auto f=std::make_unique<Frame>(std::move(tcpFrame));
+                    headRead=bodyRead=0;partial={};packets++;
+                    if(haveExpected&&f->id!=expected)losses++;
+                    expected=f->id+1;haveExpected=true;return f;
+                }
+            }
+        }
+        if(partial!=Clock::time_point{}&&Clock::now()-partial>150ms)resetClient(true);
+        return nullptr;
+    }
+};
+Engine* engine(jlong h){return reinterpret_cast<Engine*>(static_cast<intptr_t>(h));}
+}
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver){
+    try{
+        auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;
+        jsize size=env->GetArrayLength(address);
+        if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}
+        else if(size==16){auto* a=reinterpret_cast<sockaddr_in6*>(&e->peer);a->sin6_family=AF_INET6;a->sin6_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,16,reinterpret_cast<jbyte*>(&a->sin6_addr));e->peerLen=sizeof(*a);}
+        else return 0;
+        if(!e->init())return 0;
+        return jlong(reinterpret_cast<intptr_t>(e.release()));
+    }catch(...){return 0;}
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jbyteArray bytes,jint bitrate){
+    auto* e=engine(handle);if(!e)return JNI_FALSE;
+    jsize n=env->GetArrayLength(bytes);if(n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
+    // One JNI copy per access unit, no pinning of the Java heap during socket writes.
+    try{
+        std::vector<uint8_t> data(n);env->GetByteArrayRegion(bytes,0,n,reinterpret_cast<jbyte*>(data.data()));
+        return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data.data(),data.size(),bitrate)?JNI_TRUE:JNI_FALSE;
+    }catch(...){return JNI_FALSE;}
+}
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle){
+    auto* e=engine(handle);if(!e)return nullptr;
+    try{
+        auto f=e->tcp?e->receiveTcp():e->receiveUdp();if(!f)return nullptr;
+        uint8_t h[20];p32(h,f->id);p32(h+4,f->flags);p64(h+8,f->pts);p32(h+16,uint32_t(f->enc));
+        jbyteArray out=env->NewByteArray(jsize(sizeof(h)+f->data.size()));if(!out)return nullptr;
+        env->SetByteArrayRegion(out,0,sizeof(h),reinterpret_cast<jbyte*>(h));
+        env->SetByteArrayRegion(out,sizeof(h),jsize(f->data.size()),reinterpret_cast<jbyte*>(f->data.data()));
+        return out;
+    }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
+}
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle){
+    auto* e=engine(handle);jlong s[4]{};
+    if(e){s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;e->losses=e->repaired=e->packets=e->invalid=0;}
+    jlongArray a=env->NewLongArray(4);if(a)env->SetLongArrayRegion(a,0,4,s);return a;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}

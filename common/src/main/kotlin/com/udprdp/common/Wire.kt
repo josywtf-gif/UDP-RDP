@@ -13,7 +13,7 @@ object Wire {
     const val MAGIC = 0x55445052
     const val HEADER = 16
     const val MTU = 1350
-    const val VERSION = 2
+    const val VERSION = 3
     const val PAYLOAD = MTU - HEADER - 2 // space for parity length
     const val FEC = 8
     const val KEY = 1
@@ -149,7 +149,7 @@ object Wire {
 
     internal fun fecGroup(flags: Int) = groupSize(flags)
 }
-data class Frame(val id: Int, val flags: Int, val bytes: ByteArray)
+data class Frame(val id: Int, val flags: Int, val bytes: ByteArray, val ptsUs: Long = -1L, val encodeUs: Int = -1)
 
 class Assembler(private val reorderNs: Long = 6_000_000L) {
     private class Pending(val count: Int, val flags: Int) {
@@ -239,12 +239,12 @@ class Assembler(private val reorderNs: Long = 6_000_000L) {
     }
     fun consumeLoss(): Boolean = lost.also { lost=false }
 }
-data class StreamSpec(val codec: String, val width: Int, val height: Int, val fps: Int, val audio: Boolean, val generation: Int) {
-    fun json() = JSONObject().put("wire",Wire.VERSION).put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation)
+data class StreamSpec(val codec: String, val width: Int, val height: Int, val fps: Int, val audio: Boolean, val generation: Int, val transport: String = "native", val streamToken: Int = 0) {
+    fun json() = JSONObject().put("wire",Wire.VERSION).put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation).put("transport",transport).put("streamToken",streamToken)
     companion object {
         fun from(j: JSONObject): StreamSpec? = runCatching {
             require(j.getInt("wire")==Wire.VERSION)
-            StreamSpec(j.getString("codec"),j.getInt("width"),j.getInt("height"),j.getInt("fps"),j.getBoolean("audio"),j.getInt("generation"))
+            StreamSpec(j.getString("codec"),j.getInt("width"),j.getInt("height"),j.getInt("fps"),j.getBoolean("audio"),j.getInt("generation"),j.getString("transport"),j.getInt("streamToken")).also { require(it.transport in listOf("native","tcp","legacy")) }
         }.getOrNull()?.takeIf { it.codec in listOf("video/avc","video/hevc") && it.width in 16..4096 && it.height in 16..4096 && it.fps in listOf(30,60,90,120) }
     }
 }
