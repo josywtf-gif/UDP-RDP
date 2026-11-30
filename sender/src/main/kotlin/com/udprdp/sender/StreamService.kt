@@ -67,6 +67,7 @@ class StreamService:Service() {
     // Never block codec/network workers on storage. Overflow is explicitly logged.
     private val txTrace=ArrayBlockingQueue<TxTrace>(256)
     private val txTraceLost=AtomicInteger()
+    @Volatile private var nativeTxStats="—"
     private val idrRx=AtomicInteger()
     private val idrCodec=AtomicInteger()
     private val rateChanges=AtomicInteger()
@@ -164,6 +165,7 @@ class StreamService:Service() {
             .firstOrNull() ?: error("Нет аппаратного энкодера для выбранного разрешения / $fps FPS")
         val (info,width,height)=candidate
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
+        nativeTxStats="—"
         encoderToken++; acknowledged=false; requestSync.set(false); networkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         encodeThread?.join(500)
@@ -235,9 +237,17 @@ class StreamService:Service() {
             var native:NativeVideo?=null
             var workerEpoch=-1
             var workerNeedsKey=true
+            var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
                 if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false)
                 while(active.get() && token==encoderToken && sending.get()) {
+                    val at=SystemClock.elapsedRealtime()
+                    if(currentSpec.transport=="native" && at-nativeStatsAt>=1000){
+                        native?.takeStats()?.let { s ->
+                            if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]}"
+                        }
+                        nativeStatsAt=at
+                    }
                     val unit=sendQueue.poll(5,TimeUnit.MILLISECONDS) ?: continue
                     if(token!=encoderToken || !acknowledged || !sending.get() || unit.epoch!=sendEpoch.get()) continue
                     val start=System.nanoTime()
@@ -429,7 +439,7 @@ class StreamService:Service() {
                         val txMbps=if(Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
                         val payloadMbps=trace.filter { it.ok }.sumOf { it.bytes.toLong() }*8.0/(dt*1000.0)
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs",
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs nativeTx=[$nativeTxStats]",
                             trace.map { it.line() })
                         lastStats=now
                     }

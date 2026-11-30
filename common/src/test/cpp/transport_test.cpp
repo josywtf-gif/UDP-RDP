@@ -21,6 +21,23 @@ static void roundTrip(bool tcp){
     assert(frame);assert(frame->id==1);assert(frame->flags==(KEY|CONFIG|END));
     assert(frame->pts==1234567);assert(frame->enc==789);assert(frame->data==bytes);
 }
+static void batchedLargeFrame(){
+    Engine rx,tx;rx.receiver=true;rx.token=tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=0;rx.peerLen=sizeof(*a);
+    assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+    assert(tx.init());
+    std::vector<uint8_t> bytes(267730);for(size_t i=0;i<bytes.size();i++)bytes[i]=uint8_t(i*17+i/13);
+    std::unique_ptr<Frame> frame;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&!frame)frame=rx.receiveUdp();});
+    assert(tx.sendFrame(1,KEY|CONFIG,1234567,789,bytes.data(),bytes.size(),12000000));
+    reader.join();
+    assert(frame&&frame->data==bytes&&rx.losses==0);
+    assert(tx.txDatagrams>100&&tx.txCalls<tx.txDatagrams);
+    assert(tx.burstPackets==0&&tx.burstBytes==0);
+}
 static void repairTwo(){
     const uint32_t total=rs::SHARD*5+23;
     Pending frame(1,KEY,total,1234,100);
@@ -210,4 +227,4 @@ static void pacingChargesElapsedWork(){
     tx.burstStarted=Clock::now()-10ms;
     tx.finishBurst();assert(tx.nextPacketBurst<Clock::now());
 }
-int main(){pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+int main(){batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

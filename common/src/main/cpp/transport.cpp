@@ -24,7 +24,7 @@ using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr size_t HEADER=40, MAX_FRAME=4*1024*1024;
 constexpr size_t MAX_PENDING_FRAMES=16;
-constexpr size_t RX_BATCH=16;
+constexpr size_t RX_BATCH=16, TX_BATCH=8;
 constexpr auto QUEUED_DATAGRAM_GRACE=8ms;
 // Recovery-only deadlines: clean frames still leave immediately.
 constexpr auto MISSING_FRAME_WAIT=50ms;
@@ -165,6 +165,9 @@ struct Engine {
     size_t burstBytes=0;
     int burstPackets=0;
     int64_t burstRate=0;
+    int64_t txDatagrams=0,txCalls=0,txPartial=0,txBlocked=0,txMaxGapUs=-1,txMaxPaceUs=0;
+    int64_t txTrafficClass=-1;
+    Clock::time_point lastTx{};
     void finishBurst(){
         if(!burstPackets)return;
         const auto now=Clock::now();
@@ -180,7 +183,17 @@ struct Engine {
         if(tcp&&!receiver)return true;
         fd=nonblockSocket(peer.ss_family,tcp?SOCK_STREAM:SOCK_DGRAM);
         if(fd<0)return false;
-        if(!receiver)return true;
+        if(!receiver){
+            // AF41: request the video access category where the Wi-Fi stack/AP honors DSCP.
+            // Never require QoS support for streaming to work.
+            int qos=34<<2;const int level=peer.ss_family==AF_INET?IPPROTO_IP:IPPROTO_IPV6;
+            const int option=peer.ss_family==AF_INET?IP_TOS:IPV6_TCLASS;
+            if(setsockopt(fd,level,option,&qos,sizeof(qos))==0){
+                socklen_t len=sizeof(qos);
+                if(getsockopt(fd,level,option,&qos,&len)==0)txTrafficClass=qos;
+            }
+            return true;
+        }
         int one=1;setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one));
         if(!tcp){
             // Request a larger kernel queue for short scheduling stalls, not a playout buffer.
@@ -234,46 +247,65 @@ struct Engine {
         }
         if(fd<0)return false;
         const int k=groupSize(flags),count=int((n+rs::SHARD-1)/rs::SHARD);
-        std::array<uint8_t,HEADER+rs::SHARD> packet{};
-        packet[0]=0x80;p32(packet.data()+4,uint32_t((pts/1000)*90));p32(packet.data()+8,token);
-        p32(packet.data()+12,id);p32(packet.data()+16,uint32_t(n));p64(packet.data()+20,pts);p32(packet.data()+28,uint32_t(enc));
-        packet[34]=uint8_t(flags);p32(packet.data()+36,checksum);
+        std::array<uint8_t,HEADER+rs::SHARD> header{};
+        header[0]=0x80;p32(header.data()+4,uint32_t((pts/1000)*90));p32(header.data()+8,token);
+        p32(header.data()+12,id);p32(header.data()+16,uint32_t(n));p64(header.data()+20,pts);p32(header.data()+28,uint32_t(enc));
+        header[34]=uint8_t(flags);p32(header.data()+36,checksum);
         auto deadline=Clock::now()+(flags&KEY?120ms:45ms);
-        // Smooth both ordinary frames and large IDRs; preserve the tail's
-        // pacing debt even if the next encoded frame is already queued.
-        // Pace small frames more gently, but give a large IDR enough bandwidth to
-        // finish before it creates a backlog. Estimate data AND parity datagrams.
         const int parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
         const int groups=(count+k-1)/k;
         const int64_t wireBits=int64_t(count+groups*parityCount)*(HEADER+rs::SHARD)*8;
-        const int targetMs=(flags&KEY)?32:10;
+        // Bound pacing to a fraction of a 60 Hz frame. Large access units need
+        // more headroom than the old 10/32 ms target and 90 Mbit/s ceiling.
+        // Bursts remain bounded; no unbounded socket queue or retransmission.
+        const int targetMs=(flags&KEY)?14:6;
         const int64_t rate=std::clamp<int64_t>(
-            std::max(int64_t(bitrate)*3,wireBits*1000/targetMs),24000000,90000000);
-        // Charge even an incomplete burst at the end of each access unit.
-        struct BurstTail { Engine& e; ~BurstTail(){e.finishBurst();} } tail{*this};
+            std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,(flags&KEY)?240000000:180000000);
+        std::array<std::array<uint8_t,HEADER+rs::SHARD>,TX_BATCH> batch{};
+        std::array<iovec,TX_BATCH> vectors{};
+        std::array<mmsghdr,TX_BATCH> messages{};
+        size_t used=0;
+        auto flush=[&](){
+            if(!used)return true;
+            const auto before=Clock::now();
+            if(nextPacketBurst>before)std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
+            const auto begin=Clock::now();
+            txMaxPaceUs=std::max<int64_t>(txMaxPaceUs,std::chrono::duration_cast<std::chrono::microseconds>(begin-before).count());
+            if(begin>=deadline)return false;
+            burstRate=rate;burstStarted=begin;
+            size_t done=0;
+            while(done<used&&Clock::now()<deadline){
+                const int sent=sendmmsg(fd,messages.data()+done,unsigned(used-done),MSG_DONTWAIT|MSG_NOSIGNAL);
+                txCalls++;
+                if(sent>0){
+                    if(size_t(sent)<used-done)txPartial++;
+                    const auto now=Clock::now();
+                    if(lastTx!=Clock::time_point{})txMaxGapUs=std::max<int64_t>(txMaxGapUs,std::chrono::duration_cast<std::chrono::microseconds>(now-lastTx).count());
+                    lastTx=now;txDatagrams+=sent;
+                    for(int i=0;i<sent;i++){burstBytes+=vectors[done+i].iov_len;burstPackets++;}
+                    done+=size_t(sent);
+                    continue;
+                }
+                if(sent<0&&errno==EINTR)continue;
+                if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==ENOBUFS)){
+                    txBlocked++;pollfd p{fd,POLLOUT,0};poll(&p,1,1);
+                    std::this_thread::sleep_for(200us);continue;
+                }
+                break;
+            }
+            finishBurst();
+            const bool ok=done==used;used=0;return ok;
+        };
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
             if(Clock::now()>=deadline)return false;
-            if(burstPackets==4)finishBurst();
-            if(!burstPackets){
-                if(nextPacketBurst>Clock::now())std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
-                if(Clock::now()>=deadline)return false;
-                burstRate=rate;burstStarted=Clock::now();
-            }
+            auto& packet=batch[used];memcpy(packet.data(),header.data(),HEADER);
             packet[1]=uint8_t(96|(index==count-1&&!parity?128:0));p16(packet.data()+2,seq++);
             p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);memcpy(packet.data()+HEADER,b,len);
-            const size_t size=HEADER+len;
-            ssize_t sent;
-            do {
-                sent=sendto(fd,packet.data(),size,MSG_DONTWAIT|MSG_NOSIGNAL,reinterpret_cast<sockaddr*>(&peer),peerLen);
-                if(sent==ssize_t(size))break;
-                if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==ENOBUFS)){
-                    pollfd p{fd,POLLOUT,0};poll(&p,1,1);
-                    std::this_thread::sleep_for(200us);
-                }else if(sent<0&&errno==EINTR)continue;
-                else return false;
-            }while(Clock::now()<deadline);
-            if(sent!=ssize_t(size))return false;
-            burstBytes+=size;burstPackets++;return true;
+            vectors[used]={packet.data(),HEADER+len};
+            auto& m=messages[used];m={};
+            m.msg_hdr.msg_name=&peer;m.msg_hdr.msg_namelen=peerLen;
+            m.msg_hdr.msg_iov=&vectors[used];m.msg_hdr.msg_iovlen=1;
+            return ++used<TX_BATCH||flush();
         };
         constexpr int depth=6;
         for(int window=0;window<count;window+=k*depth){
@@ -288,7 +320,7 @@ struct Engine {
             for(int parity=1;parity<=parityCount;parity++)for(int l=0;l<lanes;l++)
                 if(!emit(window+l*k,parity,(parity==1?p[l]:parity==2?q[l]:r[l]).data(),rs::SHARD))return false;
         }
-        return true;
+        return flush();
     }
     void ingest(const uint8_t* b,size_t n,int64_t kernelUs=0){
         if(n<HEADER||b[0]!=0x80||(b[1]&127)!=96||u32(b+8)!=token){invalid++;return;}
@@ -493,7 +525,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_recei
     }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
 }
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle){
-    auto* e=engine(handle);jlong s[27]{};
+    auto* e=engine(handle);jlong s[34]{};
     if(e){
         s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;
         s[4]=e->partialExpired;s[5]=e->missingSkipped;s[6]=e->windowSkipped;s[7]=e->crcFailed;
@@ -510,7 +542,10 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_stats
         e->rawGapUs=e->kernelGapUs=e->kernelLagUs=e->assemblyMaxUs=-1;
         e->seqHoles=e->seqBack=e->lateSkippedPackets=e->lateSkippedFrames=e->pendingMax=e->missingShards=e->maxSkip=e->rxBytes=0;
         e->firstSkip=e->lastSkip=e->firstDelivered=e->lastDelivered=-1;
+        s[27]=e->txDatagrams;s[28]=e->txCalls;s[29]=e->txPartial;s[30]=e->txBlocked;
+        s[31]=e->txMaxGapUs;s[32]=e->txMaxPaceUs;s[33]=e->txTrafficClass;
+        e->txDatagrams=e->txCalls=e->txPartial=e->txBlocked=e->txMaxPaceUs=0;e->txMaxGapUs=-1;
     }
-    jlongArray a=env->NewLongArray(27);if(a)env->SetLongArrayRegion(a,0,27,s);return a;
+    jlongArray a=env->NewLongArray(34);if(a)env->SetLongArrayRegion(a,0,34,s);return a;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}
