@@ -180,7 +180,7 @@ class StreamService:Service() {
                 val now=SystemClock.elapsedRealtime()
                 if(acknowledged && networkPressure.getAndSet(false)) {
                     lastPressure=now
-                    if(now-lastRateChange>=700) changeRate(maxOf(minBitrate,bitrate*80/100),now)
+                    if(now-lastRateChange>=700) changeRate(maxOf(minBitrate,(bitrate*80L/100).toInt()),now)
                 } else if(acknowledged && bitrate<targetBitrate && now-lastPressure>=5000 && now-lastRateChange>=2000) {
                     changeRate(minOf(targetBitrate,bitrate+maxOf(100_000,targetBitrate/20)),now)
                 }
