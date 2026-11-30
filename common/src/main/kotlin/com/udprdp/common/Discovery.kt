@@ -13,6 +13,8 @@ import kotlin.concurrent.thread
 data class Tv(val name: String, val model: String, val ip: String)
 class Discovery(private val context: Context, private val receiver: Boolean, private val found: (Tv)->Unit = {}) {
     private val active = AtomicBoolean(false)
+    // Existing sessions use unicast; no app discovery broadcasts or replies during playback.
+    @Volatile var quietWhen: () -> Boolean = { false }
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val multicast = context.applicationContext.getSystemService(WifiManager::class.java)?.createMulticastLock("udprdp")
     private var socket: DatagramSocket? = null
@@ -65,10 +67,11 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - last >= 1000) {
                         last = now
-                        broadcasts().forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
+                        if(!quietWhen()) broadcasts().forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
                     }
                     val p = DatagramPacket(data,data.size)
                     try { s.receive(p) } catch (_: SocketTimeoutException) { continue }
+                    if(quietWhen()) continue
                     val j = Wire.parse(data,p.length) ?: continue
                     if (receiver && j.optString("type") == "discover") runCatching { Wire.send(s,p.address,Wire.DISCOVERY,msg) }
                     if (!receiver && j.optString("type") == "beacon") found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue))
