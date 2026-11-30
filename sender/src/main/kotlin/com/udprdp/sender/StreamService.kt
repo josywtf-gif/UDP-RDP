@@ -509,7 +509,7 @@ class StreamService:Service() {
                         val receivedUs=System.nanoTime()/1000
                         val j=Wire.parse(data,p.length)
                         if(p.address==h && j?.optString("session")==session) {
-                            if(j.optString("type")=="stop") { sessionReport?.accept(j);endReason="Остановка на телевизоре";handler.post { stopSelf() }; break }
+                            if(j.optString("type")=="stop") { sessionReport?.accept(j);endReason=j.optString("receiverError").take(360).takeIf { it.isNotBlank() }?.let { "Ошибка приёмника: $it" } ?: "Остановка на телевизоре";handler.post { stopSelf() }; break }
                             if(j.optInt("generation")==spec?.generation) {
                                 if(j.optString("type")=="probeAck" && j.optInt("wire")==Wire.VERSION) {
                                     val id=j.optLong("id",-1);val t0=j.optLong("t0",-1);val t1=j.optLong("t1",-1)
@@ -521,6 +521,7 @@ class StreamService:Service() {
                                         probeBaselineStarted=true
                                         sessionReport?.noteEncoder("Probe-only startUs=${System.nanoTime()/1000}; durationMs=8000; no video/audio",current.generation)
                                     }
+                                    sessionReport?.accept(j)
                                     acknowledged=true; connected=true; lastAck=SystemClock.elapsedRealtime()
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)

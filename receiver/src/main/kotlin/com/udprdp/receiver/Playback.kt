@@ -20,9 +20,72 @@ import kotlin.math.abs
 class Playback(private val spec:StreamSpec,private val surface:Surface,private val host:InetAddress,
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
-    private val error:(Throwable)->Unit) {
+    private val compatibility:Boolean=false,private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     @Volatile var ready=false; private set
+    @Volatile var decoderInfo=""; private set
+    @Volatile private var firstFrameReleased=false
+    class DecoderFailure(val stage:String,val rendered:Boolean,cause:Throwable):
+        IllegalStateException("$stage: "+describe(cause),cause)
+    companion object {
+        private fun describe(e:Throwable):String =
+            if(e is MediaCodec.CodecException) "${e.message}; diagnostic=${e.diagnosticInfo}; code=${e.errorCode}; recoverable=${e.isRecoverable}; transient=${e.isTransient}"
+            else "${e.javaClass.simpleName}: ${e.message ?: "ошибка"}"
+        private fun annexB(data:ByteArray):Boolean =
+            data.size>=4 && data[0]==0.toByte() && data[1]==0.toByte() &&
+                (data[2]==1.toByte() || (data[2]==0.toByte() && data[3]==1.toByte()))
+    }
+    private data class DecoderHints(val name:String,val priority:Boolean,val rate:Boolean,val lowLatency:Boolean,val inputSize:Boolean)
+    private fun openDecoder():MediaCodec {
+        val supported=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
+            !info.isEncoder && info.isHardwareAccelerated && !info.isSoftwareOnly &&
+                info.supportedTypes.any { it.equals(spec.codec,true) } &&
+                runCatching { info.getCapabilitiesForType(spec.codec).videoCapabilities.isSizeSupported(spec.width,spec.height) }.getOrDefault(false)
+        }.distinctBy { it.canonicalName }
+        val candidates=supported.take(1)+supported.drop(1).sortedByDescending { info ->
+            runCatching { info.getCapabilitiesForType(spec.codec).videoCapabilities.areSizeAndRateSupported(spec.width,spec.height,spec.fps.toDouble()) }.getOrDefault(false)
+        }
+        check(candidates.isNotEmpty()) { "Нет аппаратного декодера ${spec.codec} ${spec.width}×${spec.height}" }
+        val full=DecoderHints("low-latency",true,true,Build.VERSION.SDK_INT>=30&&low,true)
+        val conservative=DecoderHints("compatible",false,false,false,true)
+        val minimal=DecoderHints("minimal",false,false,false,false)
+        val modes=if(compatibility) listOf(conservative,minimal) else listOf(full,full.copy(name="no-low-latency",lowLatency=false),conservative,minimal)
+        val failures=ArrayList<String>()
+        var cause:Exception?=null
+        for(info in candidates) {
+            for(hints in modes.distinctBy { listOf(it.priority,it.rate,it.lowLatency,it.inputSize) }) {
+                check(active.get() && surface.isValid) { "Поверхность декодера недоступна" }
+                val format=MediaFormat.createVideoFormat(spec.codec,spec.width,spec.height).apply {
+                    if(hints.priority) setInteger(MediaFormat.KEY_PRIORITY,0)
+                    if(hints.rate) {
+                        setInteger(MediaFormat.KEY_FRAME_RATE,spec.fps)
+                        setInteger(MediaFormat.KEY_OPERATING_RATE,spec.fps)
+                    }
+                    if(hints.inputSize) setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,maxOf(1024*1024,spec.width*spec.height))
+                    if(hints.lowLatency) setInteger(MediaFormat.KEY_LOW_LATENCY,1)
+                }
+                var codec:MediaCodec?=null
+                var stage="create"
+                try {
+                    val instance=MediaCodec.createByCodecName(info.name)
+                    codec=instance
+                    stage="configure";instance.configure(format,surface,null,0)
+                    stage="start";instance.start()
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$compatibility"
+                    android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
+                    return instance
+                } catch(e:Exception) {
+                    cause=e
+                    val failure="${info.name}/${hints.name}/$stage: "+describe(e)
+                    failures.add(failure)
+                    android.util.Log.w("UDP-RDP",failure,e)
+                    runCatching { codec?.release() }
+                }
+            }
+        }
+        decoderInfo=failures.joinToString(" | ").takeLast(850)
+        throw IllegalStateException("Не удалось запустить аппаратный декодер ${spec.codec} ${spec.width}×${spec.height}/${spec.fps}: "+failures.lastOrNull(),cause)
+    }
     @Volatile var audioWanted=spec.audio && allowAudio
     @Volatile var clockOffsetUs:Long?=null
     @Volatile var clockRttUs:Long=-1
@@ -89,10 +152,13 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val e2eSamples=AtomicInteger()
         val codecLock=Any()
         val metadata=HashMap<Long,Meta>()
-        fun workerError(e:Throwable) {
+        fun workerError(stage:String,e:Throwable) {
             if(workers.getAndSet(false) && active.get()) {
+                ready=false
                 video?.close()
-                error(e)
+                val failure=DecoderFailure(stage,firstFrameReleased,e)
+                android.util.Log.e("UDP-RDP","$decoderInfo; "+failure.message,e)
+                error(failure)
             }
         }
         try {
@@ -101,20 +167,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             video=s
             if(!legacy) native=NativeVideo.open(host,spec,true)
             if(!active.get()) return
-            val info=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.firstOrNull {
-                !it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t-> t.equals(spec.codec,true) } &&
-                    runCatching { it.getCapabilitiesForType(spec.codec).videoCapabilities.isSizeSupported(spec.width,spec.height) }.getOrDefault(false)
-            } ?: kotlin.error("Нет аппаратного декодера для ${spec.codec} ${spec.width}×${spec.height}")
-            val f=MediaFormat.createVideoFormat(spec.codec,spec.width,spec.height).apply {
-                setInteger(MediaFormat.KEY_PRIORITY,0)
-                setInteger(MediaFormat.KEY_FRAME_RATE,spec.fps)
-                setInteger(MediaFormat.KEY_OPERATING_RATE,spec.fps)
-                setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,maxOf(1024*1024,spec.width*spec.height))
-                if(Build.VERSION.SDK_INT>=30 && low) setInteger(MediaFormat.KEY_LOW_LATENCY,1)
-            }
-            val d=MediaCodec.createByCodecName(info.name); decoder=d
-            d.configure(f,surface,null,0); d.start()
-            android.util.Log.i("UDP-RDP","Decoder ${info.name}; transport=${spec.transport}; fps=${spec.fps}; refresh=$refreshRate; low=$low")
+            val d=openDecoder();decoder=d
             val inputTimes=HashMap<Long,Long>()
             outputThread=thread(name="video-render") {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
@@ -148,6 +201,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     if(pacedEpoch!=m.epoch) { pacer.reset(); pacedEpoch=m.epoch }
                                     val target=pacer.target(now,if(m.sourcePtsUs>0) m.sourcePtsUs else pts,vsync.get(),balanced)
                                     if(balanced) d.releaseOutputBuffer(latest,target) else d.releaseOutputBuffer(latest,true)
+                                    firstFrameReleased=true
                                     released.incrementAndGet()
                                     receiveToReleaseUs.addAndGet(((target-m.arrivalNs)/1000).coerceAtLeast(0))
                                     inputNs?.let { decodeTimeUs.addAndGet(((now-it)/1000).coerceAtLeast(0)) }
@@ -164,7 +218,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         }
                         if(!worked) LockSupport.parkNanos(500_000L)
                     }
-                } catch(e:Exception) { workerError(e) }
+                } catch(e:Exception) { workerError("output",e) }
             }
             inputThread=thread(name="video-input") {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
@@ -219,16 +273,20 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(synchronized(codecLock) { metadata.size>=16 }) { recover(); continue }
                         val pts=maxOf(lastPts+1,if(unit.frame.ptsUs>0) unit.frame.ptsUs else unit.arrivalNs/1000)
                         lastPts=pts
+                        var payload=unit.frame.bytes
                         if(key && unit.config.isNotEmpty() && !installedConfig.contentEquals(unit.config)) {
-                            if(!submit(unit.config,MediaCodec.BUFFER_FLAG_CODEC_CONFIG,pts,unit)) { recover(); continue }
+                            // Certain OMX decoders accept parameter sets only in-band at
+                            // the random access picture. Only concatenate Annex B units.
+                            if(compatibility && annexB(unit.config) && annexB(payload)) payload=unit.config+payload
+                            else if(!submit(unit.config,MediaCodec.BUFFER_FLAG_CODEC_CONFIG,pts,unit)) { recover(); continue }
                             installedConfig=unit.config
                         }
                         if(unit.epoch!=epoch.get()) continue
-                        if(!submit(unit.frame.bytes,if(key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,pts,unit)) { recover(); continue }
+                        if(!submit(payload,if(key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,pts,unit)) { recover(); continue }
                         submitted.incrementAndGet()
                         if(key) needKey=false
                     }
-                } catch(e:Exception) { workerError(e) }
+                } catch(e:Exception) { workerError("input",e) }
             }
             ready=true
             val assembler=if(legacy) Assembler(12_000_000L) else null
@@ -385,7 +443,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     }
                 }
             }
-        } catch(e:Exception) { if(active.get() && workers.get()) error(e) }
+        } catch(e:Exception) { if(active.get() && workers.get()) { android.util.Log.e("UDP-RDP","Video setup/receive: $decoderInfo",e);error(e) } }
         catch(e:LinkageError) { if(active.get() && workers.get()) error(e) }
         finally {
             ready=false;workers.set(false);video?.close();native?.close()

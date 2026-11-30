@@ -125,6 +125,7 @@ internal class SessionReport private constructor(
         }
     }
 
+    private var lastDecoderInfo=""
     @Synchronized fun accept(message: JSONObject) {
         if(closed || failed) return
         val tv = message.optString("tvInfo").take(240)
@@ -132,6 +133,13 @@ internal class SessionReport private constructor(
             receiverInfo = tv
             writeSafely { writer.appendLine("# Receiver: $tv") }
         }
+        val decoder=message.optString("decoderInfo").take(480)
+        if(decoder.isNotBlank() && decoder!=lastDecoderInfo) {
+            lastDecoderInfo=decoder
+            writeSafely { writer.appendLine("# Receiver decoder: $decoder");writer.flush() }
+        }
+        val receiverError=message.optString("receiverError").take(360)
+        if(receiverError.isNotBlank()) writeSafely { writer.appendLine("# Receiver error: $receiverError");writer.flush() }
         val batch = message.optJSONArray("telemetry") ?: return
         for(i in 0 until minOf(batch.length(), 8)) {
             val row = batch.optJSONArray(i) ?: continue

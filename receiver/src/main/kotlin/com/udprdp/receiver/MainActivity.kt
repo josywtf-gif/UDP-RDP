@@ -26,6 +26,10 @@ class MainActivity:Activity() {
     @Volatile private var peer:InetSocketAddress?=null
     @Volatile private var spec:StreamSpec?=null
     private var playback:Playback?=null
+    private var playbackToken=0L
+    private var compatibilityAttempt=false
+    private var decoderHistory=""
+    private var receiverError=""
     private var fit:FitFrame?=null
     private var diagnostic:TextView?=null
     // Main-thread-owned replay window. Repeated heartbeat replies avoid
@@ -143,6 +147,7 @@ class MainActivity:Activity() {
         if(session==null) {
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
+            compatibilityAttempt=false;decoderHistory="";receiverError=""
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
@@ -151,6 +156,7 @@ class MainActivity:Activity() {
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
                 spec=next; fit?.setSize(next.width,next.height)
+                compatibilityAttempt=false;decoderHistory="";receiverError=""
                 restartPlayback()
             } else {
                 spec=next
@@ -163,6 +169,7 @@ class MainActivity:Activity() {
             if(j.has("clockOffsetUs")) { p.clockOffsetUs=j.optLong("clockOffsetUs");p.clockRttUs=j.optLong("clockRttUs",-1) }
             if(p.ready) {
                 reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
+                    .put("decoderInfo",(decoderHistory+" "+p.decoderInfo).trim().takeLast(480))
                     .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
                 val now=SystemClock.elapsedRealtime()
                 if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){
@@ -210,18 +217,19 @@ class MainActivity:Activity() {
         setContentView(container)
     }
     private fun restartPlayback() {
+        val token=++playbackToken
         playback?.close(); playback=null
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         val id=session
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
         playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure ->
             handler.post {
-                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload).put("fecPressure",fecPressure))
+                if(session==id && spec?.generation==s.generation && playbackToken==token) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload).put("fecPressure",fecPressure))
             }
         },{ line, interval, values ->
             val stamp=SystemClock.elapsedRealtime()
             handler.post {
-                if(session==id && spec?.generation==s.generation) {
+                if(session==id && spec?.generation==s.generation && playbackToken==token) {
                     diagnostic?.text=line
                     val sample=org.json.JSONArray().put(++telemetrySeq).put((stamp-telemetryStart).coerceAtLeast(0))
                         .put(interval).put(s.generation)
@@ -238,11 +246,22 @@ class MainActivity:Activity() {
                     while(telemetry.size>3) telemetry.removeFirst()
                 }
             }
-        }) { e ->
+        },compatibilityAttempt) { e ->
             handler.post {
-                if(session==id && spec?.generation==s.generation) {
-                    Toast.makeText(this,"Декодер: "+(e.message ?: "ошибка"),Toast.LENGTH_LONG).show()
-                    stopSession(true)
+                if(session==id && spec?.generation==s.generation && playbackToken==token) {
+                    val info=playback?.decoderInfo.orEmpty()
+                    val reason=e.message ?: e.javaClass.simpleName
+                    android.util.Log.e("UDP-RDP","Decoder failure: $info; $reason",e)
+                    if(e is Playback.DecoderFailure && !e.rendered && !compatibilityAttempt && output?.isValid==true) {
+                        decoderHistory=("$info; retry: $reason;").take(260)
+                        compatibilityAttempt=true
+                        diagnostic?.text="UDP-RDP · совместимый режим декодера…"
+                        restartPlayback()
+                    } else {
+                        receiverError=reason
+                        Toast.makeText(this,"Декодер: "+reason.take(220),Toast.LENGTH_LONG).show()
+                        stopSession(true)
+                    }
                 }
             }
         }.also { it.start() }
@@ -251,7 +270,14 @@ class MainActivity:Activity() {
         if(session==null) return
         val address=peer;val id=session
         rejected=session;rejectedPeer=address
-        rejectedStop=if(id!=null) Wire.control("stop",id,attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION))) else null
+        val extra=attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION))
+        val info=(decoderHistory+" "+playback?.decoderInfo.orEmpty()).trim()
+        if(info.isNotBlank()) extra.put("decoderInfo",info.takeLast(480))
+        if(receiverError.isNotBlank()) extra.put("receiverError",receiverError.take(360))
+        val batch=extra.optJSONArray("telemetry")
+        while(batch!=null && batch.length()>0 && extra.toString().toByteArray(Charsets.UTF_8).size>1100) batch.remove(0)
+        rejectedStop=if(id!=null) Wire.control("stop",id,extra) else null
+        playbackToken++
         if(notify && address!=null) rejectedStop?.let { bytes ->
             // Use an independent socket: Activity.onStop may close the control
             // socket before the asynchronous stop message is transmitted.
