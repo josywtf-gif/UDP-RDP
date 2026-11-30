@@ -1,0 +1,40 @@
+package com.udprdp.common
+
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Exact dimensions and frame rate, not independent maxima from MediaCodec. */
+data class VideoMode(val mime:String,val width:Int,val height:Int,val fps:Int) {
+    fun json()=JSONArray().put(if(mime=="video/avc") 0 else 1).put(width).put(height).put(fps)
+    companion object {
+        fun from(a:JSONArray?):VideoMode? {
+            if(a==null || a.length()!=4)return null
+            val mime=when(a.optInt(0,-1)){0->"video/avc";1->"video/hevc";else->return null}
+            val w=a.optInt(1);val h=a.optInt(2);val fps=a.optInt(3)
+            return VideoMode(mime,w,h,fps).takeIf { w in 16..4096 && h in 16..4096 && fps in listOf(30,60,90,120) }
+        }
+    }
+}
+object CodecNegotiation {
+    const val SCHEMA=1
+    fun hardware(encoder:Boolean):List<MediaCodecInfo> =
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter {
+            it.isEncoder==encoder && it.isHardwareAccelerated && !it.isSoftwareOnly
+        }.distinctBy { it.canonicalName }
+    fun supports(info:MediaCodecInfo,mode:VideoMode):Boolean = runCatching {
+        info.supportedTypes.any { it.equals(mode.mime,true) } &&
+            info.getCapabilitiesForType(mode.mime).videoCapabilities.areSizeAndRateSupported(mode.width,mode.height,mode.fps.toDouble())
+    }.getOrDefault(false)
+    fun answer(request:JSONObject,decoders:List<MediaCodecInfo>):JSONObject {
+        val modes=request.optJSONArray("modes")
+        val accepted=JSONArray()
+        if(modes!=null)for(index in 0 until minOf(modes.length(),48)) {
+            val mode=VideoMode.from(modes.optJSONArray(index)) ?: continue
+            if(decoders.any { supports(it,mode) })accepted.put(index)
+        }
+        return JSONObject().put("wire",Wire.VERSION).put("capSchema",SCHEMA)
+            .put("nonce",request.optString("nonce")).put("accepted",accepted)
+    }
+}

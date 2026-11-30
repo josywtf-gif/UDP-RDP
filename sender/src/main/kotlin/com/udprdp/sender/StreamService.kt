@@ -27,6 +27,7 @@ class StreamService:Service() {
         @Volatile var running=false; private set
         @Volatile var targetAddress: String? = null; private set
         @Volatile var connected=false; private set
+        @Volatile var reconnecting=false; private set
     }
     private val active=AtomicBoolean(false)
     private val handler=Handler(Looper.getMainLooper())
@@ -90,12 +91,98 @@ class StreamService:Service() {
     private val ageWindow=SourceAgeWindow()
     @Volatile private var lastSourceRecoveryMs:Long?=null
     private var sourceW=0; private var sourceH=0
+    private var wantedW=0; private var wantedH=0
+    private var configurationSerial=0
+    private var networkReady=false
+    private var controlStarted=false
+    private data class EncoderChoice(val info:MediaCodecInfo,val mode:VideoMode)
+    private var selectedEncoder:EncoderChoice?=null
+    private val videoSequence=java.util.concurrent.atomic.AtomicLong()
+    private fun offers(w:Int,h:Int):List<EncoderChoice> {
+        val i=requireNotNull(options)
+        val requested=i.getStringExtra("codec") ?: "video/avc"
+        val cap=i.getIntExtra("cap",1080)
+        val fps=i.getIntExtra("fps",60)
+        val codecs=listOf(requested,if(requested=="video/avc") "video/hevc" else "video/avc")
+        val resolutions=listOf(cap,1080,720,480).filter { it<=cap }.distinct()
+        val rates=listOf(fps,90,60,30).filter { it<=fps }.distinct().sortedDescending()
+        val encoders=CodecNegotiation.hardware(true)
+        val result=ArrayList<EncoderChoice>()
+        for(limit in resolutions) for(rate in rates) for(mime in codecs) {
+            val scale=min(1.0,limit.toDouble()/max(w,h))
+            for(info in encoders) {
+                if(!info.supportedTypes.any { it.equals(mime,true) })continue
+                val choice=runCatching {
+                    val vc=info.getCapabilitiesForType(mime).videoCapabilities
+                    fun align(value:Double,a:Int)=max(a,(value.toInt()/a)*a)
+                    val mode=VideoMode(mime,align(w*scale,vc.widthAlignment),align(h*scale,vc.heightAlignment),rate)
+                    EncoderChoice(info,mode).takeIf { CodecNegotiation.supports(info,mode) }
+                }.getOrNull() ?: continue
+                if(result.none { it.mode==choice.mode })result.add(choice)
+                // Include other aligned dimensions, but avoid duplicate codec aliases.
+                if(result.size>=48)return result
+            }
+        }
+        return result
+    }
+    private fun negotiate(w:Int,h:Int):Pair<EncoderChoice,String> {
+        val available=offers(w,h)
+        check(available.isNotEmpty()) { "Нет совместимого аппаратного кодера" }
+        val target=requireNotNull(host)
+        val nonce=UUID.randomUUID().toString()
+        val modes=org.json.JSONArray()
+        available.forEach { modes.put(it.mode.json()) }
+        val query=Wire.control("capabilities",session,org.json.JSONObject().put("wire",Wire.VERSION)
+            .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("modes",modes))
+        Wire.socket().use { socket ->
+            socket.soTimeout=120
+            val buffer=ByteArray(2048)
+            val deadline=SystemClock.elapsedRealtime()+1200
+            var lastSend=0L
+            while(active.get() && SystemClock.elapsedRealtime()<deadline) {
+                val now=SystemClock.elapsedRealtime()
+                if(now-lastSend>=250) { runCatching { Wire.send(socket,target,Wire.CONTROL,query) };lastSend=now }
+                val packet=DatagramPacket(buffer,buffer.size)
+                try { socket.receive(packet) } catch(_:SocketTimeoutException) { continue } catch(_:java.io.IOException) { continue }
+                if(packet.address!=target || packet.port!=Wire.CONTROL)continue
+                val reply=Wire.parse(buffer,packet.length) ?: continue
+                if(reply.optString("session")!=session || reply.optString("type")!="capabilitiesAck" ||
+                    reply.optString("nonce")!=nonce || reply.optInt("wire")!=Wire.VERSION ||
+                    reply.optInt("capSchema")!=CodecNegotiation.SCHEMA)continue
+                val accepted=reply.optJSONArray("accepted") ?: continue
+                val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
+                val choice=available.indices.firstOrNull { it in indices }
+                    ?: error("Устройства не имеют общего аппаратного режима видео")
+                return available[choice] to "confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice"
+            }
+        }
+        // Old receivers do not implement capability queries. Preserve v4 interoperability.
+        return available.first() to "no capability reply; local hardware fallback"
+    }
+    private fun scheduleConfiguration(w:Int,h:Int) {
+        if(!active.get() || w<=0 || h<=0)return
+        wantedW=w;wantedH=h
+        if(!networkReady)return
+        val serial=++configurationSerial
+        thread(name="codec-negotiation") {
+            val result=runCatching { negotiate(w,h) }
+            handler.post {
+                if(!active.get()||serial!=configurationSerial)return@post
+                result.onSuccess { (choice,detail) ->
+                    selectedEncoder=choice
+                    sessionReport?.noteEncoder("Negotiation $detail; ${choice.mode}; requested=${options?.getStringExtra("codec")}/${options?.getIntExtra("cap",1080)}/${options?.getIntExtra("fps",60)}",generation+1)
+                    runCatching {
+                        reconfigure(w,h,"negotiated")
+                        if(!controlStarted) { controlStarted=true;startControl();restartAudio() }
+                    }.onFailure { fail(it) }
+                }.onFailure { fail(it) }
+            }
+        }
+    }
     private val callback=object:MediaProjection.Callback() {
         override fun onStop() { endReason="Захват экрана остановлен системой или пользователем";stopSelf() }
         override fun onCapturedContentResize(width:Int,height:Int) {
-            if(active.get() && (sourceW!=width || sourceH!=height)) {
-                runCatching { reconfigure(width,height) }.onFailure { fail(it) }
-            }
+            if(active.get() && (wantedW!=width || wantedH!=height)) scheduleConfiguration(width,height)
         }
     }
     override fun onBind(i:Intent?)=null
@@ -132,7 +219,8 @@ class StreamService:Service() {
                             control=Wire.socket().apply { soTimeout=10 }; video=Wire.socket().apply { sendBufferSize=512*1024 }; audioSocket=Wire.socket()
                             handler.post {
                                 if(!active.get()) { control?.close(); video?.close(); audioSocket?.close(); return@post }
-                                try { reconfigure(bounds.width(),bounds.height()); startControl(); restartAudio() } catch(e:Exception) { fail(e) }
+                                networkReady=true
+                                scheduleConfiguration(if(wantedW>0)wantedW else bounds.width(),if(wantedH>0)wantedH else bounds.height())
                             }
                         } catch(e:Exception) { handler.post { fail(e) } }
                     }
@@ -161,28 +249,26 @@ class StreamService:Service() {
         if(!active.get() || w<=0 || h<=0) return
         val reconfigureStart=System.nanoTime()
         sourceW=w; sourceH=h
-        val i=options!!; val mime=i.getStringExtra("codec")!!
-        val cap=i.getIntExtra("cap",1080)
-        val scale=min(1.0,cap.toDouble()/max(w,h))
-        fun align(v:Double,a:Int)=max(a,(v.toInt()/a)*a)
-        val fps=i.getIntExtra("fps",60)
-        val candidate=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.asSequence()
-            .filter { it.isEncoder && it.isHardwareAccelerated && !it.isSoftwareOnly && it.supportedTypes.any { t->t.equals(mime,true) } }
-            .mapNotNull { info -> runCatching {
-                val caps=info.getCapabilitiesForType(mime).videoCapabilities
-                val width=align(w*scale,caps.widthAlignment); val height=align(h*scale,caps.heightAlignment)
-                Triple(info,width,height).takeIf { caps.areSizeAndRateSupported(width,height,fps.toDouble()) }
-            }.getOrNull() }
-            .firstOrNull() ?: error("Нет аппаратного энкодера для выбранного разрешения / $fps FPS")
-        val (info,width,height)=candidate
+        val i=options!!
+        val choice=requireNotNull(selectedEncoder) { "Не согласована конфигурация кодера" }
+        val info=choice.info
+        val (mime,width,height,fps)=choice.mode
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
         nativeTxStats="—"
+        videoSequence.set(0)
         encoderToken++; acknowledged=false; connected=false; requestSync.set(false); networkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         encodeThread?.join(500)
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
         encoder=null; surface=null
-        val targetBitrate=i.getIntExtra("bitrate",12000000).coerceIn(vc.bitrateRange.lower,vc.bitrateRange.upper)
+        val requestedBitrate=i.getIntExtra("bitrate",12000000)
+        val requestedCap=i.getIntExtra("cap",1080).coerceAtLeast(1)
+        val requestedFps=i.getIntExtra("fps",60).coerceAtLeast(1)
+        val requestedLong=minOf(requestedCap,max(w,h)).coerceAtLeast(1)
+        val ratio=if(max(width,height)>=requestedLong-32) 1.0 else max(width,height).toDouble()/requestedLong
+        val fpsRatio=min(1.0,fps.toDouble()/requestedFps)
+        val targetBitrate=(requestedBitrate*ratio*ratio*fpsRatio).toInt().coerceAtLeast(minOf(2_000_000,requestedBitrate))
+            .coerceIn(vc.bitrateRange.lower,vc.bitrateRange.upper)
         actualBitrate=targetBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
         // Operating rate is a resource/performance hint, not the capture frame rate.
         // Opt-in only: some codecs advertise high-rate support but reject the hint.
@@ -298,8 +384,10 @@ class StreamService:Service() {
                     maxQueueMs=maxOf(maxQueueMs,(start-unit.queuedNs)/1_000_000L)
                     maxCounter(sendQueueMaxUs,((start-unit.queuedNs)/1000).toInt())
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
-                    val sent=if(native!=null) native.send(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.bytes,unit.bitrate,fecLevel)
-                    else { sendFrame(id,unit.bytes,unit.flags,unit.bitrate,token); true }
+                    val sent=try {
+                        if(native!=null) native.send(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.bytes,unit.bitrate,fecLevel)
+                        else { sendFrame(id,unit.bytes,unit.flags,unit.bitrate,token); true }
+                    } catch(_:java.io.IOException) { false }
                     val end=System.nanoTime()
                     maxCounter(sendMaxUs,((end-start)/1000).toInt())
                     if(!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.bytes.size,key,sent)))txTraceLost.incrementAndGet()
@@ -310,6 +398,7 @@ class StreamService:Service() {
                     }
                     if(key) { workerNeedsKey=false;sentKeys.incrementAndGet() }
                     sentFrames.incrementAndGet()
+                    if(token==encoderToken)videoSequence.incrementAndGet()
                     maxSendMs=maxOf(maxSendMs,(System.nanoTime()-start)/1_000_000L)
                     frames++
                     if(unit.flags and Wire.KEY!=0) { keys++; maxKeyBytes=maxOf(maxKeyBytes,unit.bytes.size) }
@@ -341,7 +430,10 @@ class StreamService:Service() {
             while(active.get() && token==encoderToken) {
                 if(sendFailed.getAndSet(false)) { needsKey=true; syncOutstanding=false;sourceDrops.addAndGet(sendQueue.size);sendQueue.clear(); requestSync.set(true) }
                 val probeOnly=SystemClock.elapsedRealtime()<probeOnlyUntil
-                if(acknowledged && !wasAck) { needsKey=true; requestSync.set(true) }
+                if(!acknowledged && wasAck) {
+                    sendEpoch.incrementAndGet();sendQueue.clear();needsKey=true;syncOutstanding=false
+                }
+                if(acknowledged && !wasAck) { needsKey=true;syncOutstanding=false;requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
                 if(acknowledged && !probeOnly) {
@@ -397,7 +489,7 @@ class StreamService:Service() {
                         handler.post {
                             val at=SystemClock.elapsedRealtime()
                             val cooldown=if(ageMs>=250) 8000L else 12000L
-                            if(active.get() && token==encoderToken && lastSourceRecoveryMs?.let { at-it<cooldown }!=true) {
+                            if(active.get() && token==encoderToken && wantedW==sourceW && wantedH==sourceH && lastSourceRecoveryMs?.let { at-it<cooldown }!=true) {
                                 lastSourceRecoveryMs=at
                                 sessionReport?.noteEncoder("SourceRecovery ageMs=$ageMs; cooldownMs=$cooldown",currentSpec.generation)
                                 android.util.Log.w("UDP-RDP","Persistent stale source ($ageMs ms): recreate encoder")
@@ -457,6 +549,9 @@ class StreamService:Service() {
             val data=ByteArray(2048)
             try {
                 var lastStart=0L
+                var controlGeneration=-1
+                var highRttCount=0
+                var remoteRecovering=false
                 var lastProbe=0L
                 var probeId=0L
                 val probeSent=ArrayList<String>()
@@ -467,6 +562,17 @@ class StreamService:Service() {
                 while(active.get()) {
                     val current=spec ?: break
                     val now=SystemClock.elapsedRealtime()
+                    if(controlGeneration!=current.generation) {
+                        controlGeneration=current.generation;lastAck=now;highRttCount=0;remoteRecovering=false
+                    }
+                    val silence=now-lastAck
+                    if(silence>=RecoveryWatch.TIMEOUT_MS) {
+                        handler.post { fail(IllegalStateException("Связь с приёмником не восстановлена за 15 секунд")) };break
+                    }
+                    if(silence>=RecoveryWatch.SHOW_MS) {
+                        if(!reconnecting)sessionReport?.noteEncoder("Reconnect: control timeout; silenceMs=$silence",current.generation)
+                        reconnecting=true;connected=false;acknowledged=false
+                    }
                     if(now-lastStats>=1000) {
                         val dt=(now-lastStats).coerceAtLeast(1)
                         stats=org.json.JSONArray().put(encodedFrames.getAndSet(0)*1000.0/dt)
@@ -493,8 +599,9 @@ class StreamService:Service() {
                     }
                     if(now-lastStart>=250) {
                         val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
+                            .put("videoSeq",videoSequence.get()).put("probeOnly",now<probeOnlyUntil)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
-                        Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg))
+                        runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
                         lastStart=now
                     }
                     if(acknowledged && now-lastProbe>=40) {
@@ -522,11 +629,22 @@ class StreamService:Service() {
                                         sessionReport?.noteEncoder("Probe-only startUs=${System.nanoTime()/1000}; durationMs=8000; no video/audio",current.generation)
                                     }
                                     sessionReport?.accept(j)
-                                    acknowledged=true; connected=true; lastAck=SystemClock.elapsedRealtime()
+                                    val recovered=!acknowledged && reconnecting
+                                    remoteRecovering=j.optBoolean("recovering",false)
+                                    if(recovered) {
+                                        requestSync.set(true)
+                                        sessionReport?.noteEncoder("Reconnect: control restored",current.generation)
+                                    }
+                                    acknowledged=true;reconnecting=remoteRecovering;connected=!remoteRecovering;lastAck=SystemClock.elapsedRealtime()
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
                                     if(t0>0 && t1>0 && t2>=t1 && rtt in 0..250_000L) {
                                         clockRttUs=rtt
+                                        val baseline=bestClockRttUs
+                                        if(baseline!=Long.MAX_VALUE && rtt>=maxOf(35_000L,baseline*3)) {
+                                            highRttCount++
+                                            if(highRttCount>=3)networkPressure.set(true)
+                                        } else highRttCount=0
                                         if(rtt<bestClockRttUs) {
                                             bestClockRttUs=rtt;clockOffsetUs=((t1-t0)+(t2-t3))/2
                                         }
@@ -541,8 +659,7 @@ class StreamService:Service() {
                             }
                             if(j.optString("type")=="telemetry" && j.optInt("wire")==Wire.VERSION) sessionReport?.accept(j)
                         }
-                    } catch(_:SocketTimeoutException) {}
-                    if(SystemClock.elapsedRealtime()-lastAck>10000) { handler.post { fail(IllegalStateException("Нет ответа от телевизора")) }; break }
+                    } catch(_:SocketTimeoutException) {} catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50) }
                 }
             } catch(e:Exception) { if(active.get()) handler.post { fail(e) } }
         }
@@ -566,7 +683,7 @@ class StreamService:Service() {
                     if(n<=0) continue
                     if(acknowledged && n%4==0) {
                         val bytes=ByteBuffer.allocate(16+n).putInt(Wire.MAGIC).putInt(audioId.incrementAndGet()).putLong(SystemClock.elapsedRealtimeNanos()).put(pcm,0,n).array()
-                        Wire.send(audioSocket!!,host!!,Wire.AUDIO,bytes)
+                        runCatching { Wire.send(audioSocket!!,host!!,Wire.AUDIO,bytes) }
                     }
                 }
             } catch(e:Exception) { android.util.Log.w("UDP-RDP","Audio capture unavailable",e) }
@@ -577,11 +694,11 @@ class StreamService:Service() {
         super.onConfigurationChanged(c)
         if(Build.VERSION.SDK_INT<34 && active.get()) {
             val m=resources.displayMetrics
-            if(m.widthPixels!=sourceW || m.heightPixels!=sourceH) runCatching { reconfigure(m.widthPixels,m.heightPixels) }.onFailure { fail(it) }
+            if(m.widthPixels!=wantedW || m.heightPixels!=wantedH) scheduleConfiguration(m.widthPixels,m.heightPixels)
         }
     }
     override fun onDestroy() {
-        active.set(false); running=false; connected=false; targetAddress=null; encoderToken++; audioToken++
+        active.set(false); running=false; connected=false; reconnecting=false; targetAddress=null; encoderToken++; audioToken++
         runCatching { wifiLock?.release() };wifiLock=null
         runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
         video?.close(); audioSocket?.close()

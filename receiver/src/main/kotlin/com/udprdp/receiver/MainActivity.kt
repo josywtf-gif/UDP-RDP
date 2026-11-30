@@ -2,6 +2,7 @@ package com.udprdp.receiver
 
 import android.app.*
 import android.content.*
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.os.*
@@ -52,13 +53,49 @@ class MainActivity:Activity() {
     @Suppress("DEPRECATION") private fun wifiLockMode():Int = if(Build.VERSION.SDK_INT<34 && receiverOptions.wifiHigh) android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF else android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
     private var output:Surface?=null
     private var ownsOutput=false
-    private var lastPacket=0L
+    private val recovery=RecoveryWatch()
+    private var loading:LinearLayout?=null
+    private var loadingText:TextView?=null
+    private var recoveryVisible=false
+    private var videoStallVisible=false
+    private var lastRecoveryRequest=0L
+    private var probeOnly=false
+    private var cachedDecoder=""
+    private val decoderPrefs by lazy { getSharedPreferences("decoder_compatibility",MODE_PRIVATE) }
+    private fun decoderKey(s:StreamSpec) = "${Build.FINGERPRINT}|${s.codec}|${s.width}x${s.height}|${s.fps}|${receiverOptions.low}|${receiverOptions.surface}"
+    private fun updateRecovery() {
+        if(session==null)return
+        val now=SystemClock.elapsedRealtime()
+        val player=playback
+        val rendered=player?.lastFrameReleasedMs ?: 0L
+        val state=recovery.status(now,rendered)
+        if(state.expired) {
+            receiverError="Связь не восстановлена за 15 секунд"
+            stopSession(true);return
+        }
+        if(state.videoStalled && !videoStallVisible)player?.requestRecovery()
+        videoStallVisible=state.videoStalled
+        if(state.recovering && (!recoveryVisible || now-lastRecoveryRequest>=1000)) {
+            val current=spec
+            if(current!=null)reply("idr",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation)
+                .put("requestIdr",true).put("networkLoss",false).put("overload",false).put("fecPressure",false))
+            lastRecoveryRequest=now
+        }
+        recoveryVisible=state.recovering
+        loading?.visibility=if(state.recovering || rendered==0L) View.VISIBLE else View.GONE
+        loadingText?.text=if(probeOnly&&!state.recovering) "Диагностика сети…" else "Попытка подключения"
+        val current=spec
+        val working=player?.workingDecoder.orEmpty()
+        if(rendered>0 && current!=null && working.isNotBlank() && working!=cachedDecoder) {
+            cachedDecoder=working;decoderPrefs.edit().putString(decoderKey(current),working).apply()
+        }
+    }
     private var dialog:AlertDialog?=null
     private val handler=Handler(Looper.getMainLooper())
     private val watchdog=object:Runnable {
         override fun run() {
-            if(session!=null && SystemClock.elapsedRealtime()-lastPacket>8000) stopSession(false)
-            handler.postDelayed(this,1000)
+            updateRecovery()
+            handler.postDelayed(this,250)
         }
     }
     override fun onCreate(state:Bundle?) {
@@ -105,13 +142,23 @@ class MainActivity:Activity() {
             try {
                 val s=Wire.socket(Wire.CONTROL)
                 control=s
-                val b=ByteArray(2048)
+                val b=ByteArray(4096)
+                val decoders=runCatching { CodecNegotiation.hardware(false) }.getOrDefault(emptyList())
                 while(active.get() && !s.isClosed) {
                     val p=DatagramPacket(b,b.size)
-                    try { s.receive(p) } catch(_:SocketTimeoutException) { continue }
+                    try { s.receive(p) } catch(_:SocketTimeoutException) { continue } catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50);continue }
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
                     val arrivedUs=System.nanoTime()/1000
+                    if(j.optString("type")=="capabilities") {
+                        val id=j.optString("session")
+                        if(id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
+                            (session==null || (session==id && peer?.address==from.address))) {
+                            val answer=CodecNegotiation.answer(j,decoders)
+                            runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
+                        }
+                        continue
+                    }
                     if(j.optString("type")=="probe") {
                         val id=session; val current=spec
                         if(id!=null && peer==from && j.optString("session")==id && j.optInt("wire")==Wire.VERSION && current!=null && j.optInt("generation")==current.generation) {
@@ -143,11 +190,11 @@ class MainActivity:Activity() {
         if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
         if(j.optString("type")!="start") return
         val next=StreamSpec.from(j) ?: return
-        lastPacket=SystemClock.elapsedRealtime()
+        val now=SystemClock.elapsedRealtime()
         if(session==null) {
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
-            compatibilityAttempt=false;decoderHistory="";receiverError=""
+            compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
@@ -156,13 +203,18 @@ class MainActivity:Activity() {
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
                 spec=next; fit?.setSize(next.width,next.height)
-                compatibilityAttempt=false;decoderHistory="";receiverError=""
+                compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
                 restartPlayback()
             } else {
                 spec=next
                 playback?.audioWanted=next.audio && !receiverOptions.mute
             }
         }
+        probeOnly=j.optBoolean("probeOnly",false)
+        val player=playback
+        recovery.heartbeat(now,if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly)
+        updateRecovery()
+        if(session!=id)return
         playback?.let { p ->
             p.actualBitrate=j.optInt("actualBitrate",0);p.sourceDrops=j.optInt("sourceDrops",0)
             p.senderStats=List(8){ index -> j.optJSONArray("senderStats")?.optDouble(index,Double.NaN)?.takeIf { it.isFinite()&&it>=0 } }
@@ -170,6 +222,7 @@ class MainActivity:Activity() {
             if(p.ready) {
                 reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
                     .put("decoderInfo",(decoderHistory+" "+p.decoderInfo).trim().takeLast(480))
+                    .put("recovering",recoveryVisible)
                     .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
                 val now=SystemClock.elapsedRealtime()
                 if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){
@@ -188,7 +241,7 @@ class MainActivity:Activity() {
             view.holder.addCallback(object:SurfaceHolder.Callback {
                 override fun surfaceCreated(h:SurfaceHolder) { output=h.surface; ownsOutput=false; restartPlayback() }
                 override fun surfaceChanged(h:SurfaceHolder,format:Int,w:Int,hgt:Int) {}
-                override fun surfaceDestroyed(h:SurfaceHolder) { playback?.close(); playback=null; output=null }
+                override fun surfaceDestroyed(h:SurfaceHolder) { playbackToken++;playback?.close(); playback=null; output=null }
             })
             frame.addView(view)
         } else {
@@ -197,7 +250,7 @@ class MainActivity:Activity() {
                 override fun onSurfaceTextureAvailable(t:SurfaceTexture,w:Int,h:Int) { output=Surface(t); ownsOutput=true; restartPlayback() }
                 override fun onSurfaceTextureSizeChanged(t:SurfaceTexture,w:Int,h:Int) {}
                 override fun onSurfaceTextureUpdated(t:SurfaceTexture) {}
-                override fun onSurfaceTextureDestroyed(t:SurfaceTexture):Boolean { playback?.close(); playback=null; output?.release(); output=null; ownsOutput=false; return true }
+                override fun onSurfaceTextureDestroyed(t:SurfaceTexture):Boolean { playbackToken++;playback?.close(); playback=null; output?.release(); output=null; ownsOutput=false; return true }
             }
             frame.addView(view)
         }
@@ -214,6 +267,17 @@ class MainActivity:Activity() {
             }
             container.addView(diagnostic!!,lp)
         }
+        val indicator=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
+            background=Ui.shape(this@MainActivity,0xE619222D.toInt(),20,Ui.outline)
+            setPadding(Ui.dp(this@MainActivity,28),Ui.dp(this@MainActivity,20),Ui.dp(this@MainActivity,28),Ui.dp(this@MainActivity,20))
+        }
+        val progress=ProgressBar(this).apply { isIndeterminate=true;indeterminateTintList=ColorStateList.valueOf(Ui.mint) }
+        indicator.addView(progress,LinearLayout.LayoutParams(Ui.dp(this,44),Ui.dp(this,44)))
+        loadingText=Ui.text(this,"Попытка подключения",18f).apply { gravity=Gravity.CENTER }
+        indicator.addView(loadingText,LinearLayout.LayoutParams(-2,-2).apply { topMargin=Ui.dp(this@MainActivity,10) })
+        loading=indicator
+        container.addView(indicator,FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
         setContentView(container)
     }
     private fun restartPlayback() {
@@ -246,7 +310,7 @@ class MainActivity:Activity() {
                     while(telemetry.size>3) telemetry.removeFirst()
                 }
             }
-        },compatibilityAttempt) { e ->
+        },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null)) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
                     val info=playback?.decoderInfo.orEmpty()
@@ -292,7 +356,7 @@ class MainActivity:Activity() {
         dialog?.dismiss(); dialog=null
         playback?.close(); playback=null
         if(ownsOutput) output?.release()
-        output=null; ownsOutput=false; fit=null; diagnostic=null; session=null; peer=null; spec=null
+        output=null; ownsOutput=false; fit=null; diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null; peer=null; spec=null
         showHome()
     }
     @Deprecated("Legacy Back callback for TV remotes")

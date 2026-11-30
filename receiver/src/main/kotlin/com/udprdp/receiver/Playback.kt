@@ -20,11 +20,17 @@ import kotlin.math.abs
 class Playback(private val spec:StreamSpec,private val surface:Surface,private val host:InetAddress,
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
-    private val compatibility:Boolean=false,private val error:(Throwable)->Unit) {
+    private val compatibility:Boolean=false,private val preferredDecoder:String?=null,private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     @Volatile var ready=false; private set
     @Volatile var decoderInfo=""; private set
     @Volatile private var firstFrameReleased=false
+    @Volatile var lastFrameReleasedMs=0L;private set
+    @Volatile var receivedSequence=0L;private set
+    @Volatile var workingDecoder="";private set
+    private var configuredDecoder=""
+    private val recoveryRequested=AtomicBoolean(false)
+    fun requestRecovery() { recoveryRequested.set(true) }
     class DecoderFailure(val stage:String,val rendered:Boolean,cause:Throwable):
         IllegalStateException("$stage: "+describe(cause),cause)
     companion object {
@@ -42,9 +48,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 info.supportedTypes.any { it.equals(spec.codec,true) } &&
                 runCatching { info.getCapabilitiesForType(spec.codec).videoCapabilities.isSizeSupported(spec.width,spec.height) }.getOrDefault(false)
         }.distinctBy { it.canonicalName }
-        val candidates=supported.take(1)+supported.drop(1).sortedByDescending { info ->
+        val ordered=supported.take(1)+supported.drop(1).sortedByDescending { info ->
             runCatching { info.getCapabilitiesForType(spec.codec).videoCapabilities.areSizeAndRateSupported(spec.width,spec.height,spec.fps.toDouble()) }.getOrDefault(false)
         }
+        val candidates=ordered.sortedByDescending { it.name==preferredDecoder?.substringBefore("|") }
         check(candidates.isNotEmpty()) { "Нет аппаратного декодера ${spec.codec} ${spec.width}×${spec.height}" }
         val full=DecoderHints("low-latency",true,true,Build.VERSION.SDK_INT>=30&&low,true)
         val conservative=DecoderHints("compatible",false,false,false,true)
@@ -53,7 +60,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val failures=ArrayList<String>()
         var cause:Exception?=null
         for(info in candidates) {
-            for(hints in modes.distinctBy { listOf(it.priority,it.rate,it.lowLatency,it.inputSize) }) {
+            val orderedModes=modes.sortedByDescending { "${info.name}|${it.name}"==preferredDecoder }
+            for(hints in orderedModes.distinctBy { listOf(it.priority,it.rate,it.lowLatency,it.inputSize) }) {
                 check(active.get() && surface.isValid) { "Поверхность декодера недоступна" }
                 val format=MediaFormat.createVideoFormat(spec.codec,spec.width,spec.height).apply {
                     if(hints.priority) setInteger(MediaFormat.KEY_PRIORITY,0)
@@ -71,6 +79,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     codec=instance
                     stage="configure";instance.configure(format,surface,null,0)
                     stage="start";instance.start()
+                    configuredDecoder="${info.name}|${hints.name}"
                     decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$compatibility"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
@@ -202,6 +211,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val target=pacer.target(now,if(m.sourcePtsUs>0) m.sourcePtsUs else pts,vsync.get(),balanced)
                                     if(balanced) d.releaseOutputBuffer(latest,target) else d.releaseOutputBuffer(latest,true)
                                     firstFrameReleased=true
+                                    lastFrameReleasedMs=SystemClock.elapsedRealtime()
+                                    workingDecoder=configuredDecoder
                                     released.incrementAndGet()
                                     receiveToReleaseUs.addAndGet(((target-m.arrivalNs)/1000).coerceAtLeast(0))
                                     inputNs?.let { decodeTimeUs.addAndGet(((now-it)/1000).coerceAtLeast(0)) }
@@ -320,6 +331,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             fun accept(frame:Frame?) {
                 if(frame==null) return
                 received.incrementAndGet()
+                receivedSequence++
                 val now=System.nanoTime()
                 if(frame.ptsUs>previousSourceUs && previousSourceUs>0) {
                     maxArrivalGapUs=maxOf(maxArrivalGapUs,now/1000-previousArrivalUs)
@@ -351,6 +363,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 repairs.addAndGet(n);repairedWindow+=n
             }
             while(active.get() && workers.get()) {
+                if(recoveryRequested.getAndSet(false))recover()
                 if(reset.getAndSet(false)) { recover(); pressure=true }
                 val now=SystemClock.elapsedRealtime()
                 val ask=waitingKey && (firstRecovery || now-lastRequest>=300)

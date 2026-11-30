@@ -471,6 +471,7 @@ class MainActivity: Activity() {
         if(address!=null) ensureDeviceRow(address,prefs.getString("last_tv_name","Телевизор") ?: "Телевизор")
         val title=when {
             stopping -> "Остановка…"
+            running&&StreamService.reconnecting -> "Попытка подключения"
             running&&StreamService.connected -> "Трансляция активна"
             running||pending -> "Подключение…"
             found.isEmpty() -> "Поиск телевизоров…"
@@ -502,6 +503,7 @@ class MainActivity: Activity() {
             val duplicate=name!=null&&found.values.count { it.tv.name==name }>1
             val secondary=when {
                 current&&stopping -> "Остановка…"
+                current&&running&&StreamService.reconnecting -> "Попытка подключения"
                 current&&running&&StreamService.connected -> "Трансляция активна"
                 current&&(running||pending) -> "Подключение…"
                 duplicate -> host
