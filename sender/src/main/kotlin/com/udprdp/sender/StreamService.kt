@@ -73,6 +73,7 @@ class StreamService:Service() {
     @Volatile private var clockRttUs=Long.MAX_VALUE
     @Volatile private var bestClockRttUs=Long.MAX_VALUE
     private val ageWindow=SourceAgeWindow()
+    @Volatile private var lastSourceRecoveryMs:Long?=null
     private var sourceW=0; private var sourceH=0
     private val callback=object:MediaProjection.Callback() {
         override fun onStop() { endReason="Захват экрана остановлен системой или пользователем";stopSelf() }
@@ -166,7 +167,10 @@ class StreamService:Service() {
             setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE,fps); setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
             setFloat("max-fps-to-encoder",fps.toFloat())
-            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
+            // Native streaming does not need synthetic repeats of a static screen.
+            // Avoid feeding potentially old timestamps back through the source age guard.
+            if(i.getStringExtra("transport") != "native" && i.hasExtra("transport"))
+                setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
             setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,i.getFloatExtra("key",10f))
             val mode=if(i.getBooleanExtra("cbr",true)) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
             if(info.getCapabilitiesForType(mime).encoderCapabilities.isBitrateModeSupported(mode)) setInteger(MediaFormat.KEY_BITRATE_MODE,mode)
@@ -203,6 +207,10 @@ class StreamService:Service() {
         val legacy=currentSpec.transport=="legacy"
         val ageGuard=SourceAgeGuard(currentSpec.fps)
         val guardEnabled=currentSpec.transport=="native"
+        var staleSinceMs:Long?=null
+        var lastStaleMs:Long?=null
+        var staleCount=0
+        var lastRecoveryRequestMs:Long?=null
         val fecPolicy=FecPolicy()
         val ratePolicy=GameRatePolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true)
         val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
@@ -280,12 +288,15 @@ class StreamService:Service() {
                     val network=networkPressure.getAndSet(false)
                     val local=localPressure.getAndSet(false)
                     fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false)||network)
-                    val next=ratePolicy.update(now,network,local)
-                    if(next!=bitrate) changeRate(next)
+                    // No video traffic while waiting for fresh output is not a clean-link sample.
+                    if(!guardEnabled || !ageGuard.waitingFresh) {
+                        val next=ratePolicy.update(now,network,local)
+                        if(next!=bitrate) changeRate(next)
+                    }
                 }
                 // Send the first request promptly, then allow the encoder time to produce
                 // a keyframe instead of creating an IDR storm on every repeated UDP request.
-                if(acknowledged && !(guardEnabled && ageGuard.waitingFresh) && requestSync.get() && now-lastSync>=(if(syncOutstanding) 300L else 60L)) {
+                if(acknowledged && !(guardEnabled && ageGuard.waitingFresh) && (requestSync.get() || needsKey) && now-lastSync>=(if(syncOutstanding) 500L else 60L)) {
                     requestSync.set(false)
                     syncOutstanding=runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }.isSuccess
                     lastSync=now
@@ -297,6 +308,7 @@ class StreamService:Service() {
                     config=(0..2).mapNotNull { n-> f.getByteBuffer("csd-$n")?.duplicate()?.let { b->ByteArray(b.remaining()).also{b.get(it)} } }.fold(ByteArray(0)){a,b->a+b}
                 } else if(index>=0) {
                     val flags=info.flags
+                    val outputNs=System.nanoTime()
                     val bytes=try {
                         val b=codec.getOutputBuffer(index) ?: continue
                         b.position(info.offset); b.limit(info.offset+info.size)
@@ -307,11 +319,32 @@ class StreamService:Service() {
                     encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,bytes.size)
                     val key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
                     val queuedNs=System.nanoTime()
-                    val deltaUs=queuedNs/1000-info.presentationTimeUs
+                    val deltaUs=outputNs/1000-info.presentationTimeUs
                     val validAge=info.presentationTimeUs>0 && deltaUs in 0..10_000_000L
                     val encUs=if(validAge && deltaUs<=1_000_000L) deltaUs.toInt() else -1
                     val action=if(guardEnabled) ageGuard.observe(if(validAge) deltaUs else null) else SourceAgeGuard.Action.PASS
                     ageWindow.add(if(validAge) deltaUs else null,action==SourceAgeGuard.Action.RESET || action==SourceAgeGuard.Action.DROP)
+                    if(guardEnabled && ageGuard.waitingFresh && validAge) {
+                        val observed=SystemClock.elapsedRealtime()
+                        // Require a continuous run of actually produced stale frames. A static
+                        // screen with no encoder output is not a reason to restart capture.
+                        if(lastStaleMs?.let { observed-it>250 }!=false) { staleSinceMs=observed;staleCount=0 }
+                        lastStaleMs=observed;staleCount++
+                        if(staleCount>=8 && observed-(staleSinceMs ?: observed)>=750 &&
+                            lastRecoveryRequestMs?.let { observed-it<1000 }!=true &&
+                            lastSourceRecoveryMs?.let { observed-it<5000 }!=true) {
+                            lastRecoveryRequestMs=observed
+                            val ageMs=deltaUs/1000
+                            handler.post {
+                                val at=SystemClock.elapsedRealtime()
+                                if(active.get() && token==encoderToken && lastSourceRecoveryMs?.let { at-it<5000 }!=true) {
+                                    lastSourceRecoveryMs=at
+                                    android.util.Log.w("UDP-RDP","Persistent stale source ($ageMs ms): recreate encoder and reattach existing VirtualDisplay")
+                                    runCatching { reconfigure(sourceW,sourceH) }.onFailure { fail(it) }
+                                }
+                            }
+                        }
+                    } else { staleSinceMs=null;lastStaleMs=null;staleCount=0 }
                     if(action==SourceAgeGuard.Action.RESET) {
                         // Never skip an encoded reference and forward its dependent P frames.
                         sourceDrops.addAndGet(1+sendQueue.size)
