@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
 import android.os.Process
 import kotlin.concurrent.thread
 
-class Playback(private val spec:StreamSpec,private val surface:Surface,private val host:InetAddress,private val low:Boolean,allowAudio:Boolean,private val requestKey:(Boolean)->Unit,private val error:(Throwable)->Unit) {
+class Playback(private val spec:StreamSpec,private val surface:Surface,private val host:InetAddress,private val low:Boolean,allowAudio:Boolean,private val requestKey:(Boolean,Boolean)->Unit,private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     @Volatile var ready=false; private set
     @Volatile var audioWanted=spec.audio && allowAudio
@@ -38,7 +38,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val workers=AtomicBoolean(true)
         val reset=AtomicBoolean(false)
         val epoch=AtomicInteger()
-        val queue=ArrayBlockingQueue<DecodeUnit>(5)
+        val queue=ArrayBlockingQueue<DecodeUnit>(3)
+        val maxQueueAgeNs=(2_000_000_000L/spec.fps).coerceIn(25_000_000L,55_000_000L)
         val losses=AtomicInteger()
         val repairs=AtomicInteger()
         val overload=AtomicInteger()
@@ -80,7 +81,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(latest<0) continue
                         var pts=out.presentationTimeUs
                         decoded.incrementAndGet()
-                        while(active.get() && workers.get() && System.nanoTime()/1000-pts>35_000) {
+                        while(active.get() && workers.get() && (low || System.nanoTime()/1000-pts>35_000)) {
                             val next=d.dequeueOutputBuffer(out,0)
                             if(next==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED || next==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) continue
                             if(next<0) break
@@ -128,7 +129,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(unit.epoch!=currentEpoch) { currentEpoch=unit.epoch; needKey=true }
                         val key=unit.frame.flags and Wire.KEY!=0
                         if(needKey && !key) continue
-                        if(System.nanoTime()-unit.arrivalNs>60_000_000L) { recover(); continue }
+                        if(System.nanoTime()-unit.arrivalNs>maxQueueAgeNs) { recover(); continue }
                         val pts=unit.arrivalNs/1000
                         if(key && unit.config.isNotEmpty() && !installedConfig.contentEquals(unit.config)) {
                             if(!submit(unit.config,MediaCodec.BUFFER_FLAG_CODEC_CONFIG,pts)) { recover(); continue }
@@ -177,8 +178,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             while(active.get() && workers.get()) {
                 if(reset.getAndSet(false)) recover()
                 val now=SystemClock.elapsedRealtime()
-                if((waitingKey || networkLoss) && now-lastRequest>=250) {
-                    requestKey(networkLoss); networkLoss=false; lastRequest=now
+                if((waitingKey || networkLoss) && now-lastRequest>=150) {
+                    requestKey(networkLoss,waitingKey); networkLoss=false; lastRequest=now
                 }
                 if(now-lastLog>=5000) {
                     val r=rendered.getAndSet(0)
