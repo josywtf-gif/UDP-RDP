@@ -248,6 +248,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var socketDrops:Long?=null
             var socketBuffer:Long?=null
             var fullBatches=0L
+            val nativeTiming=LongArray(16){-1L}
+            var maxArrivalGapUs=0L;var maxPtsGapUs=0L;var rxKeys=0;var idrRequests=0
             var lastRepaired=0
             var previousArrivalUs=0L
             var previousSourceUs=-1L
@@ -262,11 +264,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 received.incrementAndGet()
                 val now=System.nanoTime()
                 if(frame.ptsUs>previousSourceUs && previousSourceUs>0) {
+                    maxArrivalGapUs=maxOf(maxArrivalGapUs,now/1000-previousArrivalUs)
+                    maxPtsGapUs=maxOf(maxPtsGapUs,frame.ptsUs-previousSourceUs)
                     val d=abs((now/1000-previousArrivalUs)-(frame.ptsUs-previousSourceUs)).coerceAtMost(1_000_000L)
                     jitterUs+=(d-jitterUs)/16.0
                 }
                 previousArrivalUs=now/1000;previousSourceUs=frame.ptsUs
                 val key=frame.flags and Wire.KEY!=0
+                if(key)rxKeys++
                 val payload=if(key && frame.flags and Wire.CONFIG!=0) {
                     val split=Wire.splitKeyUnit(frame.bytes)
                     if(split==null) { recover(); return }
@@ -296,7 +301,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     // Recovery and parity feedback are immediate. An isolated lost
                     // frame is not sufficient evidence of sustained congestion.
                     requestKey(false,ask,pressure,fecAlert||networkLoss)
-                    if(ask){firstRecovery=false;lastRequest=now}
+                    if(ask){firstRecovery=false;lastRequest=now;idrRequests++}
                     if(fecAlert){lastFecReport=now;repairedWindow=0}
                     networkLoss=false;pressure=false
                 }
@@ -324,6 +329,13 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         (if(spec.transport=="native") listOf(socketDrops?.toDouble(),socketBuffer?.toDouble(),fullBatches.toDouble()) else listOf(null,null,null))
                     socketDrops=socketDrops?.let { 0L };fullBatches=0L
                     nativeLossReasons.fill(0)
+                    val timing=List<Double?>(nativeTiming.size){ i ->
+                        nativeTiming[i].takeIf { spec.transport=="native"&&it>=0 }?.let {
+                            when(i){0,1,2,8 -> it/1000.0;15 -> it*8.0/(elapsed*1000.0);else -> it.toDouble()}
+                        }
+                    }
+                    val frameTiming=listOf(maxArrivalGapUs/1000.0,if(legacy)null else maxPtsGapUs/1000.0,rxKeys.toDouble(),idrRequests.toDouble())
+                    nativeTiming.fill(-1);maxArrivalGapUs=0;maxPtsGapUs=0;rxKeys=0;idrRequests=0
                     android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=$packetCount invalid=$invalidCount")
                     fun value(sum:Long,n:Int):Double?=if(n>0) sum.toDouble()/n/1000.0 else null
                     report(text,elapsed,listOf(
@@ -333,7 +345,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         lost.toDouble(),fix.toDouble(),drop.toDouble(),over.toDouble(),if(legacy) null else jitterUs/1000.0,
                         actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
                         dec*1000.0/elapsed,if(legacy) null else packetCount.toDouble(),if(legacy) null else invalidCount.toDouble()
-                    )+senderStats+reasons)
+                    )+senderStats+reasons+timing+frameTiming)
                     lastLog=now
                 }
                 val n=native
@@ -347,6 +359,15 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     stat.getOrNull(8)?.takeIf { it>=0 }?.let { socketDrops=(socketDrops ?: 0L)+it }
                     stat.getOrNull(9)?.takeIf { it>0 }?.let { socketBuffer=it }
                     fullBatches+=stat.getOrElse(10){0L}
+                    for(i in nativeTiming.indices){
+                        val v=stat.getOrNull(i+11)?.takeIf { it>=0 } ?: continue
+                        nativeTiming[i]=when(i){
+                            3,4,5,6,9,15 -> maxOf(0L,nativeTiming[i])+v
+                            11,13 -> if(nativeTiming[i]<0)v else nativeTiming[i]
+                            12,14 -> v
+                            else -> maxOf(nativeTiming[i],v)
+                        }
+                    }
                     accept(frame)
                 } else {
                     val a=assembler ?: break
