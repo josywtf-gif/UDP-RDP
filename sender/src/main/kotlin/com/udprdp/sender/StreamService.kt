@@ -61,12 +61,21 @@ class StreamService:Service() {
     private val sendMaxUs=AtomicInteger()
     private val sendQueueMaxUs=AtomicInteger()
     private val maxFrameBytes=AtomicInteger()
+    private data class TxTrace(val gen:Int,val id:Int,val ptsUs:Long,val queuedUs:Long,val startUs:Long,val endUs:Long,val bytes:Int,val key:Boolean,val ok:Boolean){
+        fun line()="$gen;${id.toUInt()};$ptsUs;$queuedUs;$startUs;$endUs;$bytes;${if(key)1 else 0};${if(ok)1 else 0}"
+    }
+    // Never block codec/network workers on storage. Overflow is explicitly logged.
+    private val txTrace=ArrayBlockingQueue<TxTrace>(256)
+    private val txTraceLost=AtomicInteger()
+    private val idrRx=AtomicInteger()
+    private val idrCodec=AtomicInteger()
+    private val rateChanges=AtomicInteger()
     private val fecPressure=AtomicBoolean(false)
     @Volatile private var fecLevel=3
     private fun maxCounter(counter:AtomicInteger,value:Int) {
         while(true){val old=counter.get();if(value<=old||counter.compareAndSet(old,value))return}
     }
-    private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
+    @Volatile private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
     private val networkPressure=AtomicBoolean(false)
     private val localPressure=AtomicBoolean(false)
     @Volatile private var clockOffsetUs:Long?=null
@@ -244,7 +253,9 @@ class StreamService:Service() {
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
                     val sent=if(native!=null) native.send(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.bytes,unit.bitrate,fecLevel)
                     else { sendFrame(id,unit.bytes,unit.flags,unit.bitrate,token); true }
-                    maxCounter(sendMaxUs,((System.nanoTime()-start)/1000).toInt())
+                    val end=System.nanoTime()
+                    maxCounter(sendMaxUs,((end-start)/1000).toInt())
+                    if(!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.bytes.size,key,sent)))txTraceLost.incrementAndGet()
                     if(!sent) {
                         sendFailures.incrementAndGet()
                         sourceDrops.addAndGet(1+sendQueue.size);sendEpoch.incrementAndGet(); sendQueue.clear(); sendFailed.set(true); localPressure.set(true); requestSync.set(true)
@@ -274,7 +285,7 @@ class StreamService:Service() {
         fun changeRate(next:Int) {
             if(next==bitrate) return
             if(runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,next) }) }.isSuccess) {
-                bitrate=next;actualBitrate=next
+                bitrate=next;actualBitrate=next;rateChanges.incrementAndGet()
                 android.util.Log.i("UDP-RDP","Adaptive video bitrate: $bitrate")
             }
         }
@@ -304,7 +315,7 @@ class StreamService:Service() {
                     now-lastSync>=(if(syncOutstanding) 500L else 60L)) {
                     requestSync.set(false)
                     syncOutstanding=runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }.isSuccess
-                    lastSync=now
+                    idrCodec.incrementAndGet();lastSync=now
                     if(!syncOutstanding)requestSync.set(true)
                 }
                 val index=codec.dequeueOutputBuffer(info,5000)
@@ -412,6 +423,14 @@ class StreamService:Service() {
                             .put(sendQueueMaxUs.getAndSet(0)/1000.0).put(maxFrameBytes.getAndSet(0)/1024.0)
                             .put(if(current.transport=="native") fecLevel else 0)
                         sessionReport?.noteSender(current.generation,ageWindow.snapshot(),clockRttUs.takeIf { it!=Long.MAX_VALUE },getSystemService(PowerManager::class.java)?.currentThermalStatus)
+                        val trace=ArrayList<TxTrace>();txTrace.drainTo(trace)
+                        @Suppress("DEPRECATION")
+                        val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
+                        val txMbps=if(Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
+                        val payloadMbps=trace.filter { it.ok }.sumOf { it.bytes.toLong() }*8.0/(dt*1000.0)
+                        sessionReport?.noteNetwork(current.generation,
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs",
+                            trace.map { it.line() })
                         lastStats=now
                     }
                     if(now-lastStart>=250) {
@@ -440,7 +459,7 @@ class StreamService:Service() {
                                     }
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
-                                    if(j.optBoolean("requestIdr",true)) requestSync.set(true)
+                                    if(j.optBoolean("requestIdr",true)) { idrRx.incrementAndGet();requestSync.set(true) }
                                     if(j.optBoolean("networkLoss")) { networkPressure.set(true);fecPressure.set(true) }
                                     if(j.optBoolean("fecPressure")) fecPressure.set(true)
                                     // Receiver-only decode queue pressure is not sender congestion.
