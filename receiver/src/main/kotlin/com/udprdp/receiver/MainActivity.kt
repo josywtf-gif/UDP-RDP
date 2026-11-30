@@ -87,12 +87,10 @@ class MainActivity:Activity() {
         }
         center.addView(Ui.text(this,"UDP-RDP",34f).apply { gravity=Gravity.CENTER })
         center.addView(Ui.text(this,"●  Готово к подключению",28f).apply { gravity=Gravity.CENTER;setTextColor(Ui.mint) })
-        center.addView(Ui.text(this,Build.MODEL+"  ·  "+Discovery.ip(),18f).apply { gravity=Gravity.CENTER;setTextColor(0xFFA4B4C1.toInt()) })
-        center.addView(Ui.text(this,"Маяк обнаружения активен",16f).apply { gravity=Gravity.CENTER;setTextColor(0xFFA4B4C1.toInt()) })
+        center.addView(Ui.text(this,Build.MODEL+"  ·  "+Discovery.ip(),18f).apply { gravity=Gravity.CENTER;setTextColor(Ui.muted) })
+        center.addView(Ui.text(this,"Маяк обнаружения активен",16f).apply { gravity=Gravity.CENTER;setTextColor(Ui.muted) })
         root.addView(center,FrameLayout.LayoutParams(-1,-1))
-        val update=Ui.button(this,"↻") { updater.check() }.apply {
-            textSize=26f; contentDescription="Проверить обновления";minWidth=0;minimumWidth=0
-        }
+        val update=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_refresh,"Проверить обновления") { updater.check() }
         root.addView(update,FrameLayout.LayoutParams(Ui.dp(this,60),Ui.dp(this,56),Gravity.TOP or Gravity.RIGHT).apply {
             topMargin=Ui.dp(this@MainActivity,24);rightMargin=Ui.dp(this@MainActivity,32)
         })
@@ -278,8 +276,7 @@ class MainActivity:Activity() {
             dialog=AlertDialog.Builder(this).setTitle("Завершить трансляцию?")
                 .setNegativeButton("Продолжить просмотр") { _,_-> dialog=null }
                 .setPositiveButton("Да, выйти") { _,_-> stopSession(true) }.create()
-            dialog!!.show()
-            dialog!!.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
+            Ui.showDialog(this,dialog!!)
         } else super.onBackPressed()
     }
 }

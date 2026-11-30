@@ -26,6 +26,7 @@ class StreamService:Service() {
         const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"
         @Volatile var running=false; private set
         @Volatile var targetAddress: String? = null; private set
+        @Volatile var connected=false; private set
     }
     private val active=AtomicBoolean(false)
     private val handler=Handler(Looper.getMainLooper())
@@ -176,7 +177,7 @@ class StreamService:Service() {
         val (info,width,height)=candidate
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
         nativeTxStats="—"
-        encoderToken++; acknowledged=false; requestSync.set(false); networkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
+        encoderToken++; acknowledged=false; connected=false; requestSync.set(false); networkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         encodeThread?.join(500)
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
@@ -520,7 +521,7 @@ class StreamService:Service() {
                                         probeBaselineStarted=true
                                         sessionReport?.noteEncoder("Probe-only startUs=${System.nanoTime()/1000}; durationMs=8000; no video/audio",current.generation)
                                     }
-                                    acknowledged=true; lastAck=SystemClock.elapsedRealtime()
+                                    acknowledged=true; connected=true; lastAck=SystemClock.elapsedRealtime()
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
                                     if(t0>0 && t1>0 && t2>=t1 && rtt in 0..250_000L) {
@@ -579,7 +580,7 @@ class StreamService:Service() {
         }
     }
     override fun onDestroy() {
-        active.set(false); running=false; targetAddress=null; encoderToken++; audioToken++
+        active.set(false); running=false; connected=false; targetAddress=null; encoderToken++; audioToken++
         runCatching { wifiLock?.release() };wifiLock=null
         runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
         video?.close(); audioSocket?.close()

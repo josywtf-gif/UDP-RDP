@@ -15,10 +15,6 @@ import android.os.SystemClock
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.RippleDrawable
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.WindowInsets
@@ -29,7 +25,6 @@ import com.udprdp.common.*
 class MainActivity: Activity() {
     private lateinit var discovery: Discovery
     private lateinit var updater: Updater
-    private lateinit var ip: EditText
     private lateinit var codec: Spinner
     private lateinit var transport: Spinner
     private lateinit var resolution: Spinner
@@ -48,7 +43,14 @@ class MainActivity: Activity() {
     private lateinit var probeBaseline: Switch
     private lateinit var status: TextView
     private lateinit var devices: LinearLayout
-    private val found = mutableSetOf<String>()
+    private data class Seen(val tv: Tv, var seenAt: Long)
+    private val found = linkedMapOf<String, Seen>()
+    private val deviceRows = linkedMapOf<String, LinearLayout>()
+    private val deviceNames = linkedMapOf<String, TextView>()
+    private val deviceDetails = linkedMapOf<String, TextView>()
+    private lateinit var searchProgress: ProgressBar
+    private var wasRunning = false
+    private val availableForMs = 4500L
     private val prefs by lazy { getSharedPreferences("settings",MODE_PRIVATE) }
     private val projection by lazy { getSystemService(MediaProjectionManager::class.java) }
     private val supported by lazy {
@@ -56,20 +58,16 @@ class MainActivity: Activity() {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t -> t.equals(mime,true) } }
         }
     }
-    private val backgroundColor = Color.rgb(16, 21, 29)
-    private val panelColor = Color.rgb(25, 34, 45)
-    private val borderColor = Color.rgb(46, 60, 73)
-    private val mutedColor = Color.rgb(164, 180, 193)
+    private val backgroundColor = Ui.ink
+    private val panelColor = Ui.panel
+    private val borderColor = Ui.outline
+    private val mutedColor = Ui.muted
     private val accentColor = Ui.mint
-    private val dangerColor = Color.rgb(255, 164, 164)
     private lateinit var screen: LinearLayout
     private lateinit var home: LinearLayout
     private lateinit var settings: LinearLayout
     private lateinit var summary: TextView
     private lateinit var appSettings: LinearLayout
-    private lateinit var manualRow: LinearLayout
-    private lateinit var manualAction: Button
-    private lateinit var manualAddress: TextView
     private lateinit var tvLow: Switch
     private lateinit var tvSurface: Switch
     private lateinit var tvWifi: Switch
@@ -81,8 +79,6 @@ class MainActivity: Activity() {
     private val presetButtons = mutableListOf<Button>()
     private var pendingAddress: String? = null
     private var captureRequested = false
-    private lateinit var manual: LinearLayout
-    private lateinit var manualButton: Button
     private lateinit var connectionTitle: TextView
     private lateinit var settingsNotice: TextView
     private var page = 0
@@ -104,11 +100,7 @@ class MainActivity: Activity() {
         gravity = Gravity.CENTER_VERTICAL
     }
     private fun shape(color: Int, radius: Int = 18, stroke: Int? = null) =
-        GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(radius).toFloat()
-            if (stroke != null) setStroke(dp(1), stroke)
-        }
+        Ui.shape(this,color,radius,stroke)
     private fun label(value: String, size: Float = 14f, color: Int = Color.WHITE, bold: Boolean = false) =
         TextView(this).apply {
             text = value
@@ -151,20 +143,58 @@ class MainActivity: Activity() {
             setButtonStyle(this, primary)
             setOnClickListener { callback() }
         }
-    private fun setButtonStyle(button: Button, primary: Boolean, danger: Boolean = false) {
-        val fill = if (danger) Color.rgb(89, 39, 49) else if (primary) accentColor else Color.rgb(37, 50, 64)
-        button.background = RippleDrawable(
-            ColorStateList.valueOf(if (primary && !danger) 0x33000000 else 0x33FFFFFF),
-            shape(fill, 14), null
-        )
-        button.setTextColor(if (danger) dangerColor else if (primary) backgroundColor else Color.WHITE)
+    private fun setButtonStyle(button: Button, primary: Boolean, danger: Boolean = false) =
+        Ui.styleButton(this,button,primary,danger)
+    private fun section(parent: LinearLayout, title: String, description: String, expanded: Boolean = false): LinearLayout {
+        val outer = stack().apply {
+            background = shape(panelColor,20,borderColor)
+            setPadding(dp(16),dp(8),dp(16),dp(10))
+        }
+        val heading = line()
+        val words = stack().apply {
+            full(label(title,17f,Color.WHITE,true))
+            space(3);full(label(description,12f,mutedColor))
+        }
+        heading.addView(words,LinearLayout.LayoutParams(0,-2,1f))
+        val body = stack().apply { visibility=if(expanded) View.VISIBLE else View.GONE }
+        val arrow = Ui.iconButton(this,com.udprdp.common.R.drawable.ui_chevron,"Раскрыть раздел $title") {
+            body.visibility=if(body.visibility==View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        fun syncArrow() {
+            arrow.rotation=if(body.visibility==View.VISIBLE) 180f else 0f
+            arrow.contentDescription=if(body.visibility==View.VISIBLE) "Свернуть раздел $title" else "Раскрыть раздел $title"
+        }
+        heading.addView(arrow,LinearLayout.LayoutParams(dp(48),dp(48)))
+        heading.setOnClickListener { arrow.performClick();syncArrow() }
+        arrow.setOnClickListener {
+            body.visibility=if(body.visibility==View.VISIBLE) View.GONE else View.VISIBLE
+            syncArrow()
+        }
+        outer.full(heading)
+        body.space(10)
+        outer.full(body)
+        syncArrow()
+        parent.full(outer);parent.space(12)
+        return body
     }
     private fun spinner(root: LinearLayout, title: String, values: List<String>, id: String, default: Int = 0): Spinner {
         root.full(label(title, 13f, mutedColor))
-        val field = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_item, values).also {
-                it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        val field = Spinner(this).apply spinnerField@{
+            adapter = object : ArrayAdapter<String>(this@MainActivity, android.R.layout.simple_spinner_item, values) {
+                override fun getView(position:Int,convertView:View?,parent:android.view.ViewGroup):View =
+                    label(getItem(position).orEmpty(),15f).apply {
+                        gravity=Gravity.CENTER_VERTICAL;minHeight=dp(48)
+                    }
+                override fun getDropDownView(position:Int,convertView:View?,parent:android.view.ViewGroup):View =
+                    label(getItem(position).orEmpty(),15f,if(position==this@spinnerField.selectedItemPosition) accentColor else Color.WHITE).apply {
+                        gravity=Gravity.CENTER_VERTICAL;minHeight=dp(52)
+                        setPadding(dp(16),dp(9),dp(16),dp(9))
+                        if(position==this@spinnerField.selectedItemPosition) background=shape(Ui.field,12)
+                    }
             }
+            backgroundTintList=ColorStateList.valueOf(mutedColor)
+            setPopupBackgroundDrawable(shape(panelColor,16,borderColor))
+            setPadding(dp(10),0,dp(8),0)
             if (values.isNotEmpty()) setSelection(prefs.getInt(id, default).coerceIn(0, values.lastIndex))
             minimumHeight = dp(48)
             contentDescription = title
@@ -186,6 +216,9 @@ class MainActivity: Activity() {
         minHeight = dp(52)
         setPadding(0, dp(7), 0, dp(7))
         isChecked = prefs.getBoolean(id, default)
+        switchMinWidth=dp(44)
+        thumbTintList=ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),intArrayOf(accentColor,mutedColor))
+        trackTintList=ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),intArrayOf(Color.rgb(44,100,92),Ui.field))
         root.full(this)
     }
     private fun scrolling(parent: LinearLayout): LinearLayout {
@@ -200,25 +233,18 @@ class MainActivity: Activity() {
     }
     private fun header(parent: LinearLayout, title: String, subtitle: String, buttonText: String, callback: () -> Unit) {
         val bar = line().apply { setPadding(dp(18), dp(12), dp(18), dp(12)) }
+        if(buttonText!="⚙") {
+            val back=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_back,"Назад",callback)
+            bar.addView(back,LinearLayout.LayoutParams(dp(48),dp(48)).apply { rightMargin=dp(12) })
+        }
         val titles = stack().apply {
-            full(label(title, 25f, Color.WHITE, true))
-            space(3)
-            full(label(subtitle, 12f, mutedColor))
+            full(label(title,25f,Color.WHITE,true))
+            space(3);full(label(subtitle,12f,mutedColor))
         }
-        bar.addView(titles, LinearLayout.LayoutParams(0, -2, 1f))
-        val navigation = button(buttonText, callback = callback)
-        if (buttonText == "⚙") {
-            navigation.contentDescription = "Настройки приложения"
-            navigation.textSize = 25f
-            bar.addView(navigation, LinearLayout.LayoutParams(dp(48), dp(48)))
-        } else bar.addView(navigation, LinearLayout.LayoutParams(-2, -2))
-        parent.full(bar)
-    }
-    private fun footer(parent: LinearLayout, view: View) {
-        val bar = stack().apply {
-            setPadding(dp(18), dp(8), dp(18), dp(12))
-            full(view)
-        }
+        bar.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
+        if(buttonText=="⚙") bar.addView(
+            Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки приложения",callback),
+            LinearLayout.LayoutParams(dp(48),dp(48)))
         parent.full(bar)
     }
 
@@ -249,47 +275,16 @@ class MainActivity: Activity() {
         header(home, "UDP-RDP", "Локальная трансляция экрана", "⚙") { showPage(2) }
         val main = scrolling(home)
         val connection = card(main, "Подключение")
-        connectionTitle = label("Готово к трансляции", 16f, accentColor, true)
-        connection.full(connectionTitle)
-        connection.space(4)
-        status = label("Поиск телевизоров…", 13f, mutedColor)
+        connectionTitle = label("Поиск телевизоров…",16f,accentColor,true)
+        val stateRow=line()
+        searchProgress=ProgressBar(this).apply { isIndeterminate=true;indeterminateTintList=ColorStateList.valueOf(accentColor) }
+        stateRow.addView(searchProgress,LinearLayout.LayoutParams(dp(22),dp(22)).apply { rightMargin=dp(10) })
+        stateRow.addView(connectionTitle,LinearLayout.LayoutParams(0,-2,1f))
+        connection.full(stateRow);connection.space(5)
+        status=label("Откройте UDP-RDP на телевизоре в той же сети.",13f,mutedColor)
         connection.full(status)
-        connection.space(6)
-        connection.space(8)
-        devices = stack()
+        devices=stack()
         connection.full(devices)
-        manualRow = line()
-        manualAddress = label("", 13f, mutedColor)
-        manualRow.addView(manualAddress, LinearLayout.LayoutParams(0, -2, 1f))
-        manualAction = button("Старт", true) { deviceAction(StreamService.targetAddress ?: pendingAddress ?: ip.text.toString().trim()) }
-        manualRow.addView(manualAction, LinearLayout.LayoutParams(dp(80), -2))
-        connection.full(manualRow)
-        connection.space(8)
-        manualButton = button("Указать IP вручную") {
-            val opening = manual.visibility != View.VISIBLE
-            manual.visibility = if (opening) View.VISIBLE else View.GONE
-            manualButton.text = if (opening) "Скрыть ручной ввод" else "Указать IP вручную"
-        }
-        connection.full(manualButton)
-        manual = stack().apply { visibility = View.GONE }
-        manual.space(8)
-        ip = EditText(this).apply {
-            hint = "IP телевизора"
-            setSingleLine()
-            setText(prefs.getString("ip", ""))
-            inputType = android.text.InputType.TYPE_CLASS_TEXT
-            textSize = 16f
-            addTextChangedListener(object : TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                    refreshTarget()
-                }
-                override fun afterTextChanged(s: Editable?) {}
-            })
-        }
-        manual.full(ip)
-        manual.full(label("Оба устройства должны быть в одной локальной сети.", 12f, mutedColor))
-        connection.full(manual)
 
         val profile = card(main, "Качество трансляции")
         summary = label("", 18f, Color.WHITE, true)
@@ -312,7 +307,10 @@ class MainActivity: Activity() {
         }
         profile.full(profiles)
         profile.space(8)
-        profile.full(button("Параметры видео и сети") { showPage(1) })
+        profile.full(button("Параметры видео и сети") { showPage(1) }.apply {
+            gravity=Gravity.CENTER_VERTICAL or Gravity.START
+            setCompoundDrawablesWithIntrinsicBounds(0,0,com.udprdp.common.R.drawable.ui_next,0)
+        })
         val sound = card(main, "Звук")
         audio = toggle(sound, "Передавать звук игры", "audio", true)
         audio.setOnCheckedChangeListener { _, checked ->
@@ -328,7 +326,7 @@ class MainActivity: Activity() {
         settingsNotice = label("", 13f, accentColor)
         options.full(settingsNotice)
         options.space(10)
-        val video = card(options, "Видео", "Разрешение и аппаратное кодирование")
+        val video = section(options, "Видео", "Кодек, разрешение, FPS и битрейт", true)
         codec = spinner(video, "Аппаратный кодек", supported.map { if (it == "video/avc") "H.264 / AVC" else "H.265 / HEVC" }, "codec")
         resolution = spinner(video, "Разрешение (длинная сторона)", listOf("Оригинал ≤ 1440", "1080", "720"), "resolution", 1)
         fps = spinner(video, "Частота кадров", listOf("30", "60", "90", "120"), "fps", 1)
@@ -351,11 +349,11 @@ class MainActivity: Activity() {
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
         adaptive = toggle(video, "Автобитрейт при потерях и перегрузке", "adaptive_native_v3", true)
 
-        val network = card(options, "Сеть", "Выбор транспорта и приоритета пакетов")
+        val network = section(options, "Сеть", "Транспорт и приоритет пакетов")
         transport = spinner(network, "Видеотранспорт", listOf("Native RTP/UDP + RS FEC (игровой)", "TCP (диагностика)", "UDP XOR (прежний)", "RTP Smooth · Wi-Fi (новый)"), "transport_v3")
         videoQos = toggle(network, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
 
-        val latency = card(options, "Задержка и кодер", "Расширенные параметры производительности")
+        val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
         key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с (игровой)", "20 с", "30 с", "60 с"), "key_interval_v4", 4)
         low = toggle(latency, "Режим низкой задержки (Low Latency)", "low", true)
         noB = toggle(latency, "Отключить B-кадры", "noB", true)
@@ -363,44 +361,32 @@ class MainActivity: Activity() {
         encoderHeadroom = toggle(latency, "Резерв производительности кодера ×2 (эксперимент)", "encoder_headroom", false)
         qpGuard = toggle(latency, "Ограничивать тяжёлые I-кадры (если поддерживается)", "qp_guard", true)
 
-        val receiver = card(options, "Воспроизведение на ТВ", "Применяется при новом подключении")
+        val receiver = section(options, "Воспроизведение на ТВ", "Декодер, вывод, Wi-Fi и звук")
         tvLow = toggle(receiver, "Низкая задержка декодера", "tv_low", true)
         tvSurface = toggle(receiver, "SurfaceView (выкл. — TextureView)", "tv_surface", true)
         tvBalanced = toggle(receiver, "Плавность VSync", "tv_balanced", false)
         tvWifi = toggle(receiver, "Wi-Fi High Performance (ТВ с Android до 14)", "tv_wifi_high", false)
         tvMute = toggle(receiver, "Отключить звук на ТВ", "tv_mute", false)
-        footer(settings, button("Сохранить", true) { showPage(0) })
 
         header(appSettings, "Настройки", "Диагностика и приложение", "Назад") { showPage(0) }
         val appOptions = scrolling(appSettings)
-        val diagnostic = card(appOptions, "Диагностика", "Настройки следующей сессии")
+        val diagnostic = section(appOptions, "Диагностика", "Показ, отчёт и тест сети", true)
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         probeBaseline = toggle(diagnostic, "Тест сети без видео 8 с (только без звука)", "probe_baseline", false)
-        val app = card(appOptions, "Приложение", "Версия " + Ui.version(this))
+        val app = section(appOptions, "Приложение", "Версия " + Ui.version(this), true)
         app.full(button("Проверить обновления") { updater.check() })
-        footer(appSettings, button("Сохранить", true) { showPage(0) })
 
         setContentView(screen)
         screen.requestApplyInsets()
         screen.requestFocus()
-        refreshTarget()
+        pendingAddress=savedInstanceState?.getString("pendingAddress")
+        captureRequested=savedInstanceState?.getBoolean("captureRequested") ?: false
         refreshSummary()
         refreshConnection()
         discovery = Discovery(this, false) { tv -> runOnUiThread {
-            if (!isDestroyed && found.add(tv.ip)) {
-                val row = line()
-                val info = stack().apply {
-                    full(label(tv.name, 14f, Color.WHITE, true))
-                    full(label(tv.ip, 12f, mutedColor))
-                }
-                row.addView(info, LinearLayout.LayoutParams(0, -2, 1f))
-                val connect = button("Старт", true) { deviceAction(tv.ip) }
-                row.addView(connect, LinearLayout.LayoutParams(dp(80), -2))
-                deviceButtons[tv.ip] = connect
-                devices.full(row)
-                devices.space(8)
-                refreshTarget()
+            if (!isDestroyed && tv.ip.isNotBlank()) {
+                found[tv.ip]=Seen(tv,SystemClock.elapsedRealtime())
                 refreshConnection()
             }
         } }
@@ -418,23 +404,36 @@ class MainActivity: Activity() {
         refreshSummary()
         refreshConnection()
     }
-    private fun refreshTarget() {
-        if (!::manualAddress.isInitialized || !::ip.isInitialized) return
-        val address = ip.text.toString().trim()
-        val activeAddress = StreamService.targetAddress ?: pendingAddress
-        val fallback = activeAddress ?: address
-        manualAddress.text = if (fallback.isEmpty()) "" else "Ручной IP\n" + fallback
-        manualRow.visibility = if (fallback.isNotEmpty() && fallback !in found) View.VISIBLE else View.GONE
+    private fun ensureDeviceRow(address:String,name:String) {
+        if(address in deviceRows)return
+        val row=line().apply {
+            background=shape(Ui.field,14)
+            setPadding(dp(12),dp(8),dp(8),dp(8))
+        }
+        val nameView=label(name,14f,Color.WHITE,true)
+        val detail=label("Доступен",12f,mutedColor)
+        val info=stack().apply { full(nameView);space(3);full(detail) }
+        row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
+        val connect=button("Старт",true) { deviceAction(address) }.apply {
+            minWidth=0;minimumWidth=0;setPadding(dp(8),dp(8),dp(8),dp(8))
+        }
+        row.addView(connect,LinearLayout.LayoutParams(dp(82),-2).apply { leftMargin=dp(8) })
+        deviceRows[address]=row;deviceButtons[address]=connect
+        deviceNames[address]=nameView;deviceDetails[address]=detail
+        devices.addView(row,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(10) })
+    }
+    private fun removeDeviceRow(address:String) {
+        deviceRows.remove(address)?.let { devices.removeView(it) }
+        deviceButtons.remove(address);deviceNames.remove(address);deviceDetails.remove(address)
     }
     private fun deviceAction(address: String) {
         if (StreamService.running) {
-            if (address != StreamService.targetAddress) return
+            if (address != StreamService.targetAddress || stoppingUntil>SystemClock.elapsedRealtime()) return
             stoppingUntil = SystemClock.elapsedRealtime() + 5000L
             startService(Intent(this, StreamService::class.java).setAction(StreamService.STOP))
             refreshConnection()
         } else if (!captureRequested && pendingUntil <= SystemClock.elapsedRealtime()) {
-            ip.setText(address)
-            begin()
+            begin(address)
         }
     }
     private fun refreshSummary() {
@@ -455,49 +454,72 @@ class MainActivity: Activity() {
         presetButtons.forEachIndexed { index, choice -> setButtonStyle(choice, chosen == index) }
     }
     private fun refreshConnection() {
-        if (!::manualAction.isInitialized || !::settingsNotice.isInitialized) return
-        val running = StreamService.running
-        val now = SystemClock.elapsedRealtime()
-        if (running) { pendingUntil = 0L; pendingAddress = null }
-        if (!running) stoppingUntil = 0L
-        if (!running && !captureRequested && pendingUntil <= now) pendingAddress = null
-        val pending = !running && (captureRequested || pendingUntil > now)
-        val stopping = running && stoppingUntil > now
-        val address = StreamService.targetAddress ?: pendingAddress
-        val title = when {
+        if (!::devices.isInitialized || !::settingsNotice.isInitialized) return
+        val running=StreamService.running
+        val now=SystemClock.elapsedRealtime()
+        if(running) { pendingUntil=0L;pendingAddress=null }
+        if(!running) stoppingUntil=0L
+        if(!running&&!captureRequested&&pendingUntil<=now) pendingAddress=null
+        val pending=!running&&(captureRequested||pendingUntil>now)
+        val stopping=running&&stoppingUntil>now
+        val address=if(running) StreamService.targetAddress else pendingAddress
+        if(wasRunning&&!running) found.clear()
+        wasRunning=running
+        found.entries.removeAll { now-it.value.seenAt>availableForMs }
+        deviceRows.keys.toList().filter { it !in found && it!=address }.forEach { removeDeviceRow(it) }
+        found.forEach { (host,seen) -> ensureDeviceRow(host,seen.tv.name.ifBlank { "UDP-RDP · "+seen.tv.model }) }
+        if(address!=null) ensureDeviceRow(address,prefs.getString("last_tv_name","Телевизор") ?: "Телевизор")
+        val title=when {
             stopping -> "Остановка…"
-            running -> "Трансляция активна"
-            pending -> "Подключение…"
-            else -> "Готово к трансляции"
+            running&&StreamService.connected -> "Трансляция активна"
+            running||pending -> "Подключение…"
+            found.isEmpty() -> "Поиск телевизоров…"
+            else -> "Выберите телевизор"
         }
-        if (connectionTitle.text.toString() != title) connectionTitle.text = title
-        val detail = when {
-            running || pending -> address ?: ip.text.toString().trim()
-            found.isNotEmpty() -> "Найдено устройств: " + found.size
-            else -> "Поиск устройств в локальной сети…"
+        if(connectionTitle.text.toString()!=title) connectionTitle.text=title
+        searchProgress.visibility=if(found.isEmpty()&&!running&&!pending) View.VISIBLE else View.GONE
+        val detail=when {
+            running||pending -> "Управление трансляцией"
+            found.isEmpty() -> "Откройте UDP-RDP на телевизоре в той же сети."
+            else -> "Доступно устройств: "+found.size
         }
-        if (status.text.toString() != detail) status.text = detail
-        fun update(button: Button, host: String) {
-            val current = address == host
-            val caption = if (current && stopping) "…" else if (current && running) "Стоп" else if (current && pending) "…" else "Старт"
-            if (button.text.toString() != caption) {
-                button.text = caption
-                setButtonStyle(button, true, current && running)
+        if(status.text.toString()!=detail) status.text=detail
+        deviceButtons.forEach { (host,button) ->
+            val current=address==host
+            val caption=when {
+                current&&stopping -> "…"
+                current&&running -> "Стоп"
+                current&&pending -> "…"
+                else -> "Старт"
             }
-            button.isEnabled = !pending && !stopping && (!running || current)
-            button.alpha = if (button.isEnabled) 1f else 0.5f
+            if(button.text.toString()!=caption) {
+                button.text=caption;setButtonStyle(button,true,current&&running)
+            }
+            button.isEnabled=if(running) current&&!stopping else !pending&&host in found
+            button.alpha=if(button.isEnabled) 1f else 0.5f
+            val name=found[host]?.tv?.name?.takeIf { it.isNotBlank() }
+            if(name!=null&&deviceNames[host]?.text?.toString()!=name)deviceNames[host]?.text=name
+            val duplicate=name!=null&&found.values.count { it.tv.name==name }>1
+            val secondary=when {
+                current&&stopping -> "Остановка…"
+                current&&running&&StreamService.connected -> "Трансляция активна"
+                current&&(running||pending) -> "Подключение…"
+                duplicate -> host
+                else -> "Доступен"
+            }
+            if(deviceDetails[host]?.text?.toString()!=secondary)deviceDetails[host]?.text=secondary
         }
-        deviceButtons.forEach { (host, button) -> update(button, host) }
-        update(manualAction, address ?: ip.text.toString().trim())
-        ip.isEnabled = !running && !pending
-        manualButton.isEnabled = !running && !pending
-        refreshTarget()
-        val notice = if (running) "Изменения применятся при следующем запуске." else "Параметры применяются при запуске трансляции."
-        if (settingsNotice.text.toString() != notice) settingsNotice.text = notice
+        val notice=if(running) "Изменения применятся при следующем запуске." else "Настройки сохраняются автоматически."
+        if(settingsNotice.text.toString()!=notice)settingsNotice.text=notice
     }
 
+    override fun onSaveInstanceState(outState:Bundle) {
+        outState.putString("pendingAddress",pendingAddress)
+        outState.putBoolean("captureRequested",captureRequested)
+        super.onSaveInstanceState(outState)
+    }
     override fun onStart() { super.onStart(); discovery.start(); handler.post(refreshTask) }
-    override fun onStop() { handler.removeCallbacks(refreshTask); discovery.stop(); super.onStop() }
+    override fun onStop() { handler.removeCallbacks(refreshTask); discovery.stop(); found.clear(); super.onStop() }
     override fun onPause() { save(); super.onPause() }
     override fun onResume() { super.onResume(); updater.resume(); refreshConnection() }
     @Suppress("DEPRECATION")
@@ -513,7 +535,7 @@ class MainActivity: Activity() {
         if(Build.VERSION.SDK_INT>=34) projection.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
         else projection.createScreenCaptureIntent()
     private fun save() {
-        prefs.edit().putString("ip",ip.text.toString().trim()).putInt("codec",codec.selectedItemPosition)
+        prefs.edit().remove("ip").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).putInt("transport_v3",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
             .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked)
@@ -522,12 +544,18 @@ class MainActivity: Activity() {
             .putBoolean("tv_mute",tvMute.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
             .putBoolean("save_report",saveReport.isChecked).apply()
     }
-    private fun begin() {
+    private fun begin(address:String) {
         if(StreamService.running || captureRequested || pendingUntil > SystemClock.elapsedRealtime()) { Toast.makeText(this,"Сначала завершите текущее подключение",Toast.LENGTH_SHORT).show(); return }
-        if(ip.text.isBlank() || supported.isEmpty()) { Toast.makeText(this,"Укажите IP и проверьте наличие аппаратного кодека",Toast.LENGTH_LONG).show(); return }
+        val seen=found[address]
+        if(seen==null||SystemClock.elapsedRealtime()-seen.seenAt>availableForMs) {
+            refreshConnection()
+            Toast.makeText(this,"Телевизор больше недоступен",Toast.LENGTH_SHORT).show();return
+        }
+        if(supported.isEmpty()) { Toast.makeText(this,"Аппаратный кодер не найден",Toast.LENGTH_LONG).show();return }
+        prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
         save()
         captureRequested = true
-        pendingAddress = ip.text.toString().trim()
+        pendingAddress = address
         refreshConnection()
         if(audio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),11)
         else startActivityForResult(captureIntent(),20)
@@ -545,8 +573,10 @@ class MainActivity: Activity() {
         if(requestCode!=20) return
         captureRequested = false
         if(resultCode!=RESULT_OK || data==null) { pendingAddress = null; refreshConnection(); return }
+        val address=pendingAddress ?: return
+        if(supported.isEmpty()) { pendingAddress=null;refreshConnection();return }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
-            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",ip.text.toString().trim())
+            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address)
             .putExtra("transport",listOf("native","tcp","legacy","native_smooth")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
@@ -555,6 +585,7 @@ class MainActivity: Activity() {
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
             .putExtra("tvMute",tvMute.isChecked).putExtra("tvOverlay",tvOverlay.isChecked)
             .putExtra("saveReport",saveReport.isChecked)
-        startForegroundService(i); pendingUntil = SystemClock.elapsedRealtime() + 15000L; refreshConnection()
+        pendingUntil = SystemClock.elapsedRealtime() + 15000L
+        startForegroundService(i); refreshConnection()
     }
 }

@@ -17,7 +17,9 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
     @Volatile var quietWhen: () -> Boolean = { false }
     private val nsd = context.getSystemService(NsdManager::class.java)
     private val multicast = context.applicationContext.getSystemService(WifiManager::class.java)?.createMulticastLock("udprdp")
-    private var socket: DatagramSocket? = null
+    @Volatile private var socket: DatagramSocket? = null
+    private val candidates=java.util.concurrent.ConcurrentHashMap<String,InetAddress>()
+    private val epoch=java.util.concurrent.atomic.AtomicInteger()
     private var registered = false
     private var browsing = false
     private val registration = object : NsdManager.RegistrationListener {
@@ -31,19 +33,21 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
         override fun onDiscoveryStopped(type: String) { browsing = false }
         override fun onStartDiscoveryFailed(type: String, error: Int) {}
         override fun onStopDiscoveryFailed(type: String, error: Int) {}
-        override fun onServiceLost(info: NsdServiceInfo) {}
+        override fun onServiceLost(info: NsdServiceInfo) { candidates.remove(info.serviceName) }
         override fun onServiceFound(info: NsdServiceInfo) {
             if (!active.get()) return
+            val generation=epoch.get()
             runCatching { nsd.resolveService(info, object : NsdManager.ResolveListener {
                 override fun onResolveFailed(info: NsdServiceInfo, error: Int) {}
                 override fun onServiceResolved(info: NsdServiceInfo) {
-                    if (active.get()) info.host?.hostAddress?.let { found(Tv(info.serviceName, info.attributes["model"]?.toString(Charsets.UTF_8) ?: "Android TV", it)) }
+                    if (active.get() && epoch.get()==generation) info.host?.let { candidates[info.serviceName]=it }
                 }
             }) }
         }
     }
     fun start() {
         if (!active.compareAndSet(false,true)) return
+        val generation=epoch.incrementAndGet()
         runCatching { multicast?.setReferenceCounted(false); multicast?.acquire() }
         runCatching {
             if (receiver) nsd.registerService(NsdServiceInfo().apply {
@@ -58,20 +62,26 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             var local:DatagramSocket?=null
             try {
                 val s = Wire.socket(Wire.DISCOVERY).apply { broadcast = true; soTimeout = 200 }
-                local=s; socket = s
-                if (!active.get()) { s.close(); return@thread }
+                local=s
+                if (!active.get() || epoch.get()!=generation) { s.close(); return@thread }
+                socket=s
                 val msg = Wire.control(if (receiver) "beacon" else "discover", "", JSONObject().put("name","UDP-RDP " + Build.MODEL).put("model",Build.MODEL))
                 var last = 0L
                 val data = ByteArray(2048)
-                while (active.get()) {
+                while (active.get() && epoch.get()==generation) {
                     val now = android.os.SystemClock.elapsedRealtime()
                     if (now - last >= 1000) {
                         last = now
-                        if(!quietWhen()) broadcasts().forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
+                        if(!quietWhen()) {
+                            broadcasts().forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
+                            if(!receiver) candidates.values.distinct().take(16).forEach {
+                                runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) }
+                            }
+                        }
                     }
                     val p = DatagramPacket(data,data.size)
                     try { s.receive(p) } catch (_: SocketTimeoutException) { continue }
-                    if(quietWhen()) continue
+                    if(!active.get() || epoch.get()!=generation || quietWhen()) continue
                     val j = Wire.parse(data,p.length) ?: continue
                     if (receiver && j.optString("type") == "discover") runCatching { Wire.send(s,p.address,Wire.DISCOVERY,msg) }
                     if (!receiver && j.optString("type") == "beacon") found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue))
@@ -80,7 +90,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
         }
     }
     fun stop() {
-        active.set(false); socket?.close()
+        active.set(false); epoch.incrementAndGet(); socket?.close(); candidates.clear()
         if (registered) runCatching { nsd.unregisterService(registration) }
         if (browsing) runCatching { nsd.stopServiceDiscovery(listener) }
         runCatching { if (multicast?.isHeld == true) multicast.release() }

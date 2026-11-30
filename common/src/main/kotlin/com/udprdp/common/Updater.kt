@@ -18,7 +18,7 @@ class Updater(private val activity: Activity, private val asset: String) {
     private val target get() = File(File(activity.cacheDir,"updates").apply { mkdirs() },asset)
     private var pending = false
     private fun ui(action:()->Unit) = activity.runOnUiThread { if (!activity.isFinishing && !activity.isDestroyed) action() }
-    private fun error(e: Exception) = ui { AlertDialog.Builder(activity).setTitle("Обновление").setMessage(e.message ?: "Ошибка").setPositiveButton("OK",null).show() }
+    private fun error(e: Exception) = ui { Ui.showDialog(activity,AlertDialog.Builder(activity).setTitle("Обновление").setMessage(e.message ?: "Ошибка").setPositiveButton("Закрыть",null).create(),AlertDialog.BUTTON_POSITIVE) }
     private fun connection(url:String) = (URL(url).openConnection() as HttpsURLConnection).apply {
         connectTimeout=15000; readTimeout=30000
         setRequestProperty("User-Agent","UDP-RDP")
@@ -38,18 +38,22 @@ class Updater(private val activity: Activity, private val asset: String) {
                 val a=(0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name")==asset } ?: error("APK не найден")
                 val url=a.getString("browser_download_url")
                 require(url.startsWith("https://github.com/$repo/releases/download/"))
-                ui { AlertDialog.Builder(activity).setTitle("Доступна версия $tag").setMessage("Скачать и установить обновление?")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Обновить") { _,_-> download(url,a.optLong("size")) }.show() }
+                ui { Ui.showDialog(activity,AlertDialog.Builder(activity).setTitle("Доступна версия $tag").setMessage("Скачать и установить обновление?")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Обновить") { _,_-> download(url,a.optLong("size")) }.create()) }
             } catch(e:Exception) { error(e) }
         }
     }
     private fun download(url:String,size:Long) {
         val bar=ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply { max=100; isIndeterminate=size<=0 }
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
-        val dialog=AlertDialog.Builder(activity).setTitle("Загрузка APK").setView(bar).setCancelable(false)
+        val content=LinearLayout(activity).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(Ui.dp(activity,24),Ui.dp(activity,12),Ui.dp(activity,24),Ui.dp(activity,12))
+            addView(bar,LinearLayout.LayoutParams(-1,-2))
+        }
+        val dialog=AlertDialog.Builder(activity).setTitle("Загрузка обновления").setView(content).setCancelable(false)
             .setNegativeButton("Отменить") { _,_-> cancelled.set(true) }.create()
-        dialog.show()
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
+        Ui.showDialog(activity,dialog)
         thread {
             val tmp=File(target.parentFile,asset+".part.apk")
             try {
