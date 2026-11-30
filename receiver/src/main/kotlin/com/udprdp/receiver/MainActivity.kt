@@ -163,7 +163,11 @@ class MainActivity:Activity() {
         playback?.close(); playback=null
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         val id=session
-        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false)) { e ->
+        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),{
+            handler.post {
+                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation))
+            }
+        }) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation) {
                     Toast.makeText(this,"Декодер: "+(e.message ?: "ошибка"),Toast.LENGTH_LONG).show()

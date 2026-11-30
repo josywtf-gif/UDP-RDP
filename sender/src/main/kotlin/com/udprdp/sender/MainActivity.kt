@@ -62,7 +62,7 @@ class MainActivity: Activity() {
         fps=spinner(root,"Частота кадров",listOf("30","60","90","120"),"fps",1)
         val rate=Ui.text(this,""); root.addView(rate)
         bitrate=SeekBar(this).apply {
-            max=48; progress=prefs.getInt("bitrate",15).coerceIn(2,50)-2
+            max=48; progress=prefs.getInt("bitrate",8).coerceIn(2,50)-2
             rate.text="Битрейт: "+(progress+2)+" Мбит/с"
             setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s:SeekBar,p:Int,fromUser:Boolean) { rate.text="Битрейт: "+(p+2)+" Мбит/с" }
@@ -84,9 +84,9 @@ class MainActivity: Activity() {
             }
         }
         root.addView(Ui.text(this,"Быстрые пресеты",20f))
-        root.addView(Ui.button(this,"Стабильный · 720 / 60 FPS") { preset(2,1,8) })
-        root.addView(Ui.button(this,"Игровой · 1080 / 60 FPS") { preset(1,1,15) })
-        root.addView(Ui.button(this,"Максимум · 1440 / 120 FPS") { preset(0,3,35) })
+        root.addView(Ui.button(this,"Стабильный · 720 / 60 FPS") { preset(2,1,5) })
+        root.addView(Ui.button(this,"Игровой · 1080 / 60 FPS") { preset(1,1,8) })
+        root.addView(Ui.button(this,"Максимум · 1440 / 120 FPS") { preset(0,3,20) })
         root.addView(Ui.button(this,"Подключиться / начать") { begin() })
         root.addView(Ui.button(this,"Остановить трансляцию") { stopService(Intent(this,StreamService::class.java)); status.text="Трансляция остановлена" })
         root.addView(Ui.text(this,"Версия "+Ui.version(this)))

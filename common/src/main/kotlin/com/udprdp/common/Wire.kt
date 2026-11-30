@@ -43,6 +43,25 @@ object Wire {
                 .put(0.toByte()).putShort(n.toShort()).put(data, offset, n).array())
         }
     }
+    // Reuse a single UDP packet and backing array for all fragments of an access unit.
+    fun sendVideoFrame(socket: DatagramSocket, host: InetAddress, id: Int, flags: Int, data: ByteArray) {
+        require(data.isNotEmpty())
+        val count=(data.size+PAYLOAD-1)/PAYLOAD
+        require(count<=8192)
+        val bytes=ByteArray(MTU)
+        val b=ByteBuffer.wrap(bytes)
+        val packet=DatagramPacket(bytes, bytes.size, host, VIDEO)
+        for(i in 0 until count) {
+            val offset=i*PAYLOAD
+            val n=minOf(PAYLOAD,data.size-offset)
+            b.clear()
+            b.putInt(MAGIC).putInt(id).putShort(i.toShort()).putShort(count.toShort())
+                .put((flags or if(i==count-1) END else 0).toByte()).put(0.toByte()).putShort(n.toShort())
+                .put(data,offset,n)
+            packet.length=HEADER+n
+            socket.send(packet)
+        }
+    }
     data class Part(val id: Int, val index: Int, val count: Int, val flags: Int, val data: ByteArray)
     fun part(bytes: ByteArray, n: Int): Part? {
         if (n !in HEADER..MTU || n > bytes.size) return null
