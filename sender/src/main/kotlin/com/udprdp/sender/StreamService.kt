@@ -84,6 +84,7 @@ class StreamService:Service() {
     }
     @Volatile private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
     private val networkPressure=AtomicBoolean(false)
+    private val severeNetworkPressure=AtomicBoolean(false)
     private val localPressure=AtomicBoolean(false)
     @Volatile private var clockOffsetUs:Long?=null
     @Volatile private var clockRttUs=Long.MAX_VALUE
@@ -256,7 +257,7 @@ class StreamService:Service() {
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
         nativeTxStats="—"
         videoSequence.set(0)
-        encoderToken++; acknowledged=false; connected=false; requestSync.set(false); networkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
+        encoderToken++; acknowledged=false; connected=false; requestSync.set(false); networkPressure.set(false); severeNetworkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         encodeThread?.join(500)
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
@@ -384,6 +385,7 @@ class StreamService:Service() {
                     maxQueueMs=maxOf(maxQueueMs,(start-unit.queuedNs)/1_000_000L)
                     maxCounter(sendQueueMaxUs,((start-unit.queuedNs)/1000).toInt())
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
+                    if(token==encoderToken)videoSequence.incrementAndGet()
                     val sent=try {
                         if(native!=null) native.send(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.bytes,unit.bitrate,fecLevel)
                         else { sendFrame(id,unit.bytes,unit.flags,unit.bitrate,token); true }
@@ -398,7 +400,6 @@ class StreamService:Service() {
                     }
                     if(key) { workerNeedsKey=false;sentKeys.incrementAndGet() }
                     sentFrames.incrementAndGet()
-                    if(token==encoderToken)videoSequence.incrementAndGet()
                     maxSendMs=maxOf(maxSendMs,(System.nanoTime()-start)/1_000_000L)
                     frames++
                     if(unit.flags and Wire.KEY!=0) { keys++; maxKeyBytes=maxOf(maxKeyBytes,unit.bytes.size) }
@@ -438,11 +439,12 @@ class StreamService:Service() {
                 val now=SystemClock.elapsedRealtime()
                 if(acknowledged && !probeOnly) {
                     val network=networkPressure.getAndSet(false)
+                    val severe=severeNetworkPressure.getAndSet(false)
                     val local=localPressure.getAndSet(false)
                     fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false)||network)
                     // No video traffic while waiting for fresh output is not a clean-link sample.
                     if(!guardEnabled || !ageGuard.waitingFresh) {
-                        val next=ratePolicy.update(now,network,local)
+                        val next=ratePolicy.update(now,network,local,severe)
                         if(next!=bitrate) changeRate(next)
                     }
                 }
@@ -599,7 +601,7 @@ class StreamService:Service() {
                     }
                     if(now-lastStart>=250) {
                         val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
-                            .put("videoSeq",videoSequence.get()).put("probeOnly",now<probeOnlyUntil)
+                            .put("videoSeq",videoSequence.get()).put("probeOnly",now<probeOnlyUntil).put("ackSilenceMs",silence)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
                         lastStart=now
@@ -630,7 +632,10 @@ class StreamService:Service() {
                                     }
                                     sessionReport?.accept(j)
                                     val recovered=!acknowledged && reconnecting
+                                    val wasRemoteRecovering=remoteRecovering
                                     remoteRecovering=j.optBoolean("recovering",false)
+                                    if(remoteRecovering && !wasRemoteRecovering)sessionReport?.noteEncoder("Reconnect: receiver reports stall",current.generation)
+                                    if(!remoteRecovering && wasRemoteRecovering)sessionReport?.noteEncoder("Reconnect: receiver recovered",current.generation)
                                     if(recovered) {
                                         requestSync.set(true)
                                         sessionReport?.noteEncoder("Reconnect: control restored",current.generation)
@@ -638,13 +643,18 @@ class StreamService:Service() {
                                     acknowledged=true;reconnecting=remoteRecovering;connected=!remoteRecovering;lastAck=SystemClock.elapsedRealtime()
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
+                                    if(t0>0 && t1>0 && t2>=t1 && rtt>=0) {
+                                        val baseline=bestClockRttUs
+                                        if(rtt>=maxOf(35_000L,if(baseline==Long.MAX_VALUE)35_000L else baseline*3)) {
+                                            highRttCount++
+                                            if(highRttCount>=3) {
+                                                networkPressure.set(true)
+                                                if(rtt>=100_000L)severeNetworkPressure.set(true)
+                                            }
+                                        } else highRttCount=0
+                                    }
                                     if(t0>0 && t1>0 && t2>=t1 && rtt in 0..250_000L) {
                                         clockRttUs=rtt
-                                        val baseline=bestClockRttUs
-                                        if(baseline!=Long.MAX_VALUE && rtt>=maxOf(35_000L,baseline*3)) {
-                                            highRttCount++
-                                            if(highRttCount>=3)networkPressure.set(true)
-                                        } else highRttCount=0
                                         if(rtt<bestClockRttUs) {
                                             bestClockRttUs=rtt;clockOffsetUs=((t1-t0)+(t2-t3))/2
                                         }

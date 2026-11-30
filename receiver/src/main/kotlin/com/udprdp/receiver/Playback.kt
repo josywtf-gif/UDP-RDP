@@ -29,6 +29,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile var receivedSequence=0L;private set
     @Volatile var workingDecoder="";private set
     private var configuredDecoder=""
+    private var inlineConfig=compatibility
     private val recoveryRequested=AtomicBoolean(false)
     fun requestRecovery() { recoveryRequested.set(true) }
     class DecoderFailure(val stage:String,val rendered:Boolean,cause:Throwable):
@@ -60,7 +61,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val failures=ArrayList<String>()
         var cause:Exception?=null
         for(info in candidates) {
-            val orderedModes=modes.sortedByDescending { "${info.name}|${it.name}"==preferredDecoder }
+            val preferredParts=preferredDecoder?.split("|").orEmpty()
+            val orderedModes=modes.sortedByDescending { info.name==preferredParts.getOrNull(0) && it.name==preferredParts.getOrNull(1) }
             for(hints in orderedModes.distinctBy { listOf(it.priority,it.rate,it.lowLatency,it.inputSize) }) {
                 check(active.get() && surface.isValid) { "Поверхность декодера недоступна" }
                 val format=MediaFormat.createVideoFormat(spec.codec,spec.width,spec.height).apply {
@@ -79,8 +81,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     codec=instance
                     stage="configure";instance.configure(format,surface,null,0)
                     stage="start";instance.start()
-                    configuredDecoder="${info.name}|${hints.name}"
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$compatibility"
+                    inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
+                    configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -288,7 +291,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(key && unit.config.isNotEmpty() && !installedConfig.contentEquals(unit.config)) {
                             // Certain OMX decoders accept parameter sets only in-band at
                             // the random access picture. Only concatenate Annex B units.
-                            if(compatibility && annexB(unit.config) && annexB(payload)) payload=unit.config+payload
+                            if(inlineConfig && annexB(unit.config) && annexB(payload)) payload=unit.config+payload
                             else if(!submit(unit.config,MediaCodec.BUFFER_FLAG_CODEC_CONFIG,pts,unit)) { recover(); continue }
                             installedConfig=unit.config
                         }

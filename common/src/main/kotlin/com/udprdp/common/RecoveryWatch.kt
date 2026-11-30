@@ -8,6 +8,8 @@ class RecoveryWatch {
     companion object { const val SHOW_MS=1500L;const val TIMEOUT_MS=15000L }
     data class State(val recovering:Boolean,val expired:Boolean,val videoStalled:Boolean)
     private var lastControl=0L
+    private var remoteLostSince:Long?=null
+    private var initialPictureSince=0L
     private var lastRender=0L
     private var lastSequence:Long?=null
     private var demandSince:Long?=null
@@ -15,7 +17,7 @@ class RecoveryWatch {
     private var demandChanges=0
     private var stalledSince:Long?=null
     fun reset(now:Long) {
-        lastControl=now;lastRender=0;lastSequence=null;demandSince=null
+        lastControl=now;initialPictureSince=now;remoteLostSince=null;lastRender=0;lastSequence=null;demandSince=null
         latestDemand=0;demandChanges=0;stalledSince=null
     }
     private fun rendered(at:Long) {
@@ -23,9 +25,11 @@ class RecoveryWatch {
             lastRender=at;demandSince=null;demandChanges=0;stalledSince=null
         }
     }
-    fun heartbeat(now:Long,sequence:Long?,renderAt:Long,probe:Boolean) {
+    fun heartbeat(now:Long,sequence:Long?,renderAt:Long,probe:Boolean,ackSilenceMs:Long=0) {
         lastControl=now;rendered(renderAt)
+        remoteLostSince=if(ackSilenceMs>=SHOW_MS) minOf(remoteLostSince ?: now,now-ackSilenceMs.coerceAtMost(TIMEOUT_MS)) else null
         if(probe) {
+            initialPictureSince=now
             lastSequence=sequence;demandSince=null;demandChanges=0;stalledSince=null
             return
         }
@@ -45,7 +49,9 @@ class RecoveryWatch {
             now-since>=SHOW_MS && now-latestDemand<=1000)stalledSince=since
         val controlAge=now-lastControl
         val videoAge=stalledSince?.let { now-it } ?: 0L
-        return State(controlAge>=SHOW_MS||stalledSince!=null,
-            controlAge>=TIMEOUT_MS||videoAge>=TIMEOUT_MS,stalledSince!=null)
+        val remoteAge=remoteLostSince?.let { now-it } ?: 0L
+        val initialExpired=lastRender==0L && now-initialPictureSince>=TIMEOUT_MS
+        return State(controlAge>=SHOW_MS||remoteLostSince!=null||stalledSince!=null,
+            controlAge>=TIMEOUT_MS||remoteAge>=TIMEOUT_MS||videoAge>=TIMEOUT_MS||initialExpired,stalledSince!=null)
     }
 }

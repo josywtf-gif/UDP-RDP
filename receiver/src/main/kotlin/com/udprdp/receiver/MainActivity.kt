@@ -212,7 +212,7 @@ class MainActivity:Activity() {
         }
         probeOnly=j.optBoolean("probeOnly",false)
         val player=playback
-        recovery.heartbeat(now,if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly)
+        recovery.heartbeat(now,if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly,j.optLong("ackSilenceMs",0))
         updateRecovery()
         if(session!=id)return
         playback?.let { p ->

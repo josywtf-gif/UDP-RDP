@@ -13,6 +13,13 @@ class GameRatePolicyTest {
         assertEquals(reduced,p.update(1000,false,false))
         assertTrue(p.update(6000,false,false)>reduced)
     }
+    @Test fun sustainedSevereRttLowersBitrateBelowNormalFloor() {
+        val p=GameRatePolicy(12_000_000,100_000,true)
+        repeat(20){p.update(it*750L,true,false,true)}
+        assertEquals(3_000_000,p.update(15000,true,false,true))
+        val fixed=GameRatePolicy(12_000_000,100_000,false)
+        assertEquals(12_000_000,fixed.update(0,true,false,true))
+    }
     @Test fun fecAdapts(){
         val p=FecPolicy()
         assertEquals(3,p.update(0,false))

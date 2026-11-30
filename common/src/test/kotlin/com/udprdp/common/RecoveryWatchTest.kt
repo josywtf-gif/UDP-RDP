@@ -12,15 +12,31 @@ class RecoveryWatchTest {
         assertTrue(w.status(1600,0).recovering)
         assertFalse(w.status(15099,0).expired)
         assertTrue(w.status(15100,0).expired)
-        w.heartbeat(15101,1,0,false);assertFalse(w.status(15101,0).recovering)
+        w.heartbeat(15101,1,15101,false);assertFalse(w.status(15101,15101).recovering)
     }
     @Test fun videoStallWithHealthyControl() {
-        val w=RecoveryWatch();w.reset(100);w.heartbeat(100,0,0,false)
+        val w=RecoveryWatch();w.reset(100);w.heartbeat(100,0,100,false)
         repeat(8){i->w.heartbeat(350+i*250L,(i+1).toLong(),0,false)}
         assertTrue(w.status(2100,0).videoStalled)
-        w.heartbeat(15000,8,0,false);assertFalse(w.status(15000,0).expired)
+        w.heartbeat(14999,8,0,false);assertFalse(w.status(14999,0).expired)
         w.heartbeat(15350,8,0,false);assertTrue(w.status(15350,0).expired)
         assertFalse(w.status(15351,15351).recovering)
+    }
+    @Test fun initialPictureHasDeadlineEvenWithHealthyControl() {
+        val w=RecoveryWatch();w.reset(100)
+        w.heartbeat(15099,0,0,false)
+        assertFalse(w.status(15099,0).expired)
+        w.heartbeat(15100,0,0,false)
+        assertTrue(w.status(15100,0).expired)
+    }
+    @Test fun asymmetricControlLoss() {
+        val w=RecoveryWatch();w.reset(100)
+        w.heartbeat(2100,1,200,false,2000)
+        assertTrue(w.status(2100,200).recovering)
+        w.heartbeat(2200,1,200,false,0)
+        assertFalse(w.status(2200,200).recovering)
+        w.heartbeat(18000,1,200,false,15000)
+        assertTrue(w.status(18000,200).expired)
     }
     @Test fun probeNeverTriggersVideoStall() {
         val w=RecoveryWatch();w.reset(100)

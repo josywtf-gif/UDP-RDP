@@ -5,20 +5,26 @@ package com.udprdp.common
  */
 class GameRatePolicy(private val target:Int, codecMin:Int, private val enabled:Boolean) {
     private val floor=minOf(target,maxOf(codecMin,3_000_000,(target*60L/100).toInt()))
+    private val severeFloor=minOf(target,maxOf(codecMin,2_000_000,target/4))
+    private var lastSevere:Long?=null
     private val recent=ArrayDeque<Long>()
     private var lastPressure:Long?=null
     private var lastChange:Long?=null
     private var lastEvent:Long?=null
     private var rate=target
-    fun update(now:Long,networkPressure:Boolean,localPressure:Boolean):Int {
+    fun update(now:Long,networkPressure:Boolean,localPressure:Boolean,severePressure:Boolean=false):Int {
         if(!enabled)return target
         while(recent.isNotEmpty() && now-recent.first()>2500)recent.removeFirst()
-        if(networkPressure || localPressure){
+        if(severePressure)lastSevere=now
+        if(networkPressure || localPressure || severePressure){
             lastPressure=now
             if(lastEvent?.let { now-it>=200 }!=false){recent.addLast(now);lastEvent=now}
         }
         val since=lastChange?.let { now-it } ?: Long.MAX_VALUE
-        if(recent.size>=3 && since>=1500 && rate>floor){
+        val severe=lastSevere?.let { now-it<=1000 }==true
+        if(severe && since>=750 && rate>severeFloor) {
+            rate=maxOf(severeFloor,(rate*75L/100).toInt());recent.clear();lastChange=now
+        }else if(recent.size>=3 && since>=1500 && rate>floor){
             rate=maxOf(floor,(rate*90L/100).toInt());recent.clear();lastChange=now
         }else if(rate<target && lastPressure?.let { now-it>=2500 }==true && since>=1500){
             rate=minOf(target,rate+maxOf(1,target/20));lastChange=now
