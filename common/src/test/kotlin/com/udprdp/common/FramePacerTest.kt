@@ -8,19 +8,28 @@ class FramePacerTest {
             val pts=1_000_000L+i*41_667L
             val now=pts*1000+12_000_000L+(i%3)*1_000_000L
             val target=p.target(now,pts,0,true)
-            assertTrue(target in now..now+18_000_000L)
+            assertTrue(target in now..now+12_000_000L)
         }
         assertEquals(24f,p.estimatedFps,0.1f)
+    }
+    @Test fun lateFramesDoNotBuildAPlayoutQueue() {
+        val p=FramePacer(60,60f)
+        repeat(150) { i ->
+            val pts=1_000_000L+i*41_667L
+            val now=pts*1000+20_000_000L+if(i%15==0)35_000_000L else 0L
+            val target=p.target(now,pts,now-2_000_000L,true)
+            assertTrue(target in now..now+12_000_000L)
+        }
     }
     @Test fun gamesAndDiscontinuitiesStayBounded() {
         val p=FramePacer(60,60f)
         repeat(30) { i ->
             val pts=1_000_000L+i*16_667L
             val now=pts*1000+10_000_000L
-            assertTrue(p.target(now,pts,0,true) in now..now+9_000_000L)
+            assertTrue(p.target(now,pts,0,true) in now..now+6_000_000L)
         }
         assertEquals(60f,p.estimatedFps,0.1f)
-        assertTrue(p.target(5_000_000_000L,5_000_000L,0,true)<=5_009_000_000L)
+        assertTrue(p.target(5_000_000_000L,5_000_000L,0,true)<=5_006_000_000L)
         assertEquals(0f,p.estimatedFps,0.1f)
         assertEquals(6_000_000_000L,p.target(6_000_000_000L,6_000_000L,0,false))
     }

@@ -84,6 +84,7 @@ class StreamService:Service() {
     }
     @Volatile private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
     private val networkPressure=AtomicBoolean(false)
+    private val confirmedLoss=AtomicBoolean(false)
     private val severeNetworkPressure=AtomicBoolean(false)
     private val localPressure=AtomicBoolean(false)
     @Volatile private var clockOffsetUs:Long?=null
@@ -281,7 +282,7 @@ class StreamService:Service() {
         nativeTxStats="—"
         videoSequence.set(0)
         attachedGeneration=0;attachedAtMs=0L
-        encoderToken++; acknowledged=false; connected=false; requestSync.set(false); networkPressure.set(false); severeNetworkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
+        encoderToken++; acknowledged=false; connected=false; requestSync.set(false); networkPressure.set(false); confirmedLoss.set(false); severeNetworkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         encodeThread?.join(500)
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
@@ -504,10 +505,11 @@ class StreamService:Service() {
                     val network=networkPressure.getAndSet(false)
                     val severe=severeNetworkPressure.getAndSet(false)
                     val local=localPressure.getAndSet(false)
+                    val lost=confirmedLoss.getAndSet(false)
                     fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false))
                     // No video traffic while waiting for fresh output is not a clean-link sample.
                     if(!guardEnabled || !ageGuard.waitingFresh) {
-                        val next=ratePolicy.update(now,network,local,severe)
+                        val next=ratePolicy.update(now,network,local,severe,lost)
                         if(next!=bitrate) changeRate(next)
                     }
                 }
@@ -736,7 +738,7 @@ class StreamService:Service() {
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
                                     if(j.optBoolean("requestIdr",true)) { idrRx.incrementAndGet();requestSync.set(true) }
-                                    if(j.optBoolean("networkLoss")) { networkPressure.set(true);fecPressure.set(true);link.loss(now) }
+                                    if(j.optBoolean("networkLoss")) { confirmedLoss.set(true);fecPressure.set(true);link.loss(now) }
                                     if(j.optBoolean("fecPressure")) fecPressure.set(true)
                                     // Receiver-only decode queue pressure is not sender congestion.
                                 }

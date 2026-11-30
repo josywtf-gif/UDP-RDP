@@ -23,6 +23,14 @@ class GameRatePolicyTest {
         assertFalse(l.smooth(2800))
         l.loss(3000);assertTrue(l.smooth(4000))
     }
+    @Test fun repeatedConfirmedLossCutsRateAndDelaysRecovery(){
+        val p=GameRatePolicy(12_000_000,100_000,true)
+        assertEquals(12_000_000,p.update(0,false,false,confirmedLoss=true))
+        val reduced=p.update(4000,false,false,confirmedLoss=true)
+        assertEquals(10_200_000,reduced)
+        assertEquals(reduced,p.update(8000,false,false))
+        assertTrue(p.update(11000,false,false)>reduced)
+    }
     @Test fun repeatedPressureReducesAndRecovers(){
         val p=GameRatePolicy(12_000_000,100_000,true)
         assertEquals(12_000_000,p.update(0,true,false))

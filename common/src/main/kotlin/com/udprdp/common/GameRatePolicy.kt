@@ -13,7 +13,9 @@ class GameRatePolicy(private val target:Int, codecMin:Int, private val enabled:B
     private var lastEvent:Long?=null
     private var rate=if(enabled)initial.coerceIn(minOf(codecMin,target),target) else target
     private var firstUpdate=true
-    fun update(now:Long,networkPressure:Boolean,localPressure:Boolean,severePressure:Boolean=false):Int {
+    private var lastLoss:Long?=null
+    private var lastLossReduction:Long?=null
+    fun update(now:Long,networkPressure:Boolean,localPressure:Boolean,severePressure:Boolean=false,confirmedLoss:Boolean=false):Int {
         if(!enabled)return target
         if(firstUpdate) { firstUpdate=false;if(rate<target) { lastPressure=now;lastChange=now } }
         while(recent.isNotEmpty() && now-recent.first()>2500)recent.removeFirst()
@@ -22,14 +24,18 @@ class GameRatePolicy(private val target:Int, codecMin:Int, private val enabled:B
             lastPressure=now
             if(lastEvent?.let { now-it>=200 }!=false){recent.addLast(now);lastEvent=now}
         }
+        val repeatedLoss=confirmedLoss && lastLoss?.let { now-it in 200..8000 }==true
+        if(confirmedLoss){lastLoss=now;lastPressure=now}
         val since=lastChange?.let { now-it } ?: Long.MAX_VALUE
         val severe=lastSevere?.let { now-it<=1000 }==true
         if(severe && since>=750 && rate>severeFloor) {
             rate=maxOf(severeFloor,(rate*75L/100).toInt());recent.clear();lastChange=now
+        }else if(repeatedLoss && since>=1000 && lastLossReduction?.let { now-it>=4000 }!=false && rate>floor){
+            rate=maxOf(floor,(rate*85L/100).toInt());recent.clear();lastChange=now;lastLossReduction=now
         }else if(recent.size>=3 && since>=1500 && rate>floor){
             rate=maxOf(floor,(rate*90L/100).toInt());recent.clear();lastChange=now
-        }else if(rate<target && lastPressure?.let { now-it>=2500 }==true && since>=1500){
-            rate=minOf(target,rate+maxOf(1,target/20));lastChange=now
+        }else if(rate<target && lastPressure?.let { now-it>=2500 }==true && lastLoss?.let { now-it>=6000 }!=false && since>=1500){
+            rate=minOf(target,rate+maxOf(1,target/(if(lastLoss?.let { now-it<15000 }==true) 40 else 20)));lastChange=now
         }
         return rate
     }

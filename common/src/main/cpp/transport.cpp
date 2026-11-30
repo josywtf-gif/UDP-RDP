@@ -82,7 +82,7 @@ struct Group {
 struct Pending {
     uint32_t id,flags,total,crc;uint64_t pts;int32_t enc;
     int k,count,received=0;
-    Clock::time_point first=Clock::now(),last=first;
+    Clock::time_point first=Clock::now(),last=first,lastProgress=first;
     std::vector<rs::Shard> data;
     std::vector<Group> groups;
     Pending(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum=0):
@@ -180,6 +180,18 @@ struct Engine {
         if(missing)return std::chrono::milliseconds(std::clamp<int64_t>(35+measured*2+extra,35,85));
         if(key)return std::chrono::milliseconds(std::clamp<int64_t>(80+measured*3+extra,80,140));
         return std::chrono::milliseconds(std::clamp<int64_t>(45+measured*2+extra,45,105));
+    }
+    // Large access units are more exposed to Wi-Fi burst delay. A partial frame
+    // with genuine recent progress gets a short extension, never a new deadline.
+    std::chrono::milliseconds partialWait(const Pending& f,Clock::time_point now)const {
+        const bool key=(f.flags&KEY)!=0;
+        auto wait=recoveryWait(key,false,now);
+        if(assemblySamples<12)return wait;
+        if(!key && f.count>=128)wait=std::max(wait,70ms);
+        const auto cap=key?140ms:105ms;
+        if(now-f.lastProgress<=8ms && f.lastProgress>f.first)
+            wait=std::min(cap,wait+12ms);
+        return std::min(cap,wait);
     }
     // Sender-only state: never restart the burst budget at frame boundaries.
     Clock::time_point nextPacketBurst{},burstStarted{};
@@ -381,7 +393,7 @@ struct Engine {
         pendingMax=std::max<int64_t>(pendingMax,pending.size());
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
-        if(!f.complete()) { f.last=Clock::now();repaired+=f.add(idx,parity,b+HEADER,n-HEADER); }
+        if(!f.complete()) { const int before=f.received;f.last=Clock::now();repaired+=f.add(idx,parity,b+HEADER,n-HEADER);if(f.received>before)f.lastProgress=f.last; }
     }
     std::unique_ptr<Frame> nextFrame(bool allowSkip=true,bool queuedDatagrams=false){
         if(!haveExpected)return nullptr;
@@ -408,7 +420,7 @@ struct Engine {
         auto now=Clock::now();
         if(best!=pending.end()&&gap==Clock::time_point{})gap=best->second->first;
         const auto grace=queuedDatagrams?QUEUED_DATAGRAM_GRACE:0ms;
-        const bool expired=it!=pending.end()&&now-it->second->first>recoveryWait((it->second->flags&KEY)!=0,false,now)+grace;
+        const bool expired=it!=pending.end()&&now-it->second->first>partialWait(*it->second,now)+grace;
         // A confirmed >=100 ms kernel silence followed by a forward RTP hole
         // is not ordinary reordering. Still allow a bounded catch-up window.
         const bool blackoutGap=lastBlackout!=Clock::time_point{}&&gap>=lastBlackout&&gap-lastBlackout<=35ms;

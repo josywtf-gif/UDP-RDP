@@ -26,7 +26,7 @@ class AdaptiveLink {
         if(rttUs>=maxOf(30_000L,baselineUs*3)) {
             high.addLast(now)
             if(high.size>=3) {
-                smoothUntil=maxOf(smoothUntil,now+2500)
+                smoothUntil=maxOf(smoothUntil,now+1800)
                 if(lastPressure?.let { now-it>=250 }!=false) {
                     lastPressure=now
                     return true

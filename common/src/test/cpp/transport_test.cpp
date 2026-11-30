@@ -252,6 +252,20 @@ static void adaptiveRecoveryDeadlineBounds(){
     assert(rx.recoveryWait(false,false,now)==105ms);
     assert(rx.recoveryWait(true,false,now)==140ms);
 }
+static void partialProgressDoesNotExtendForever(){
+    Engine rx;rx.assemblySamples=20;rx.assemblyEwmaUs=1000;
+    auto now=Clock::now();
+    Pending large(1,0,rs::SHARD*150,1000,10);
+    large.first=now-75ms;large.lastProgress=now-2ms;
+    assert(rx.partialWait(large,now)==82ms);
+    large.lastProgress=now-15ms;
+    assert(rx.partialWait(large,now)==70ms);
+    rx.assemblyEwmaUs=80000;large.lastProgress=now-1ms;
+    assert(rx.partialWait(large,now)==105ms);
+    Pending key(2,KEY,rs::SHARD*150,2000,10);
+    key.first=now-145ms;key.lastProgress=now-1ms;
+    assert(rx.partialWait(key,now)==140ms);
+}
 static void adaptivePacingRoundTrip(){
     Engine rx,tx;rx.receiver=true;rx.token=tx.token=0xABC123;
     auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
@@ -275,5 +289,5 @@ static void adaptivePacingRoundTrip(){
     for(size_t i=0;i<frames.size();i++)assert(frames[i].id==i+1&&frames[i].data==bytes);
 }
 int main(){
-    adaptivePacingRoundTrip();
+    partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
     adaptiveRecoveryDeadlineBounds();roundTrip(false,true);assert(smoothRate(400000,8000000,40000,false)<smoothRate(400000,8000000,16667,false));assert(smoothRate(10000000,12000000,16667,true)==140000000);confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

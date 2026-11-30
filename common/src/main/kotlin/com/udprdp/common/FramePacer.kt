@@ -37,11 +37,11 @@ class FramePacer(fps:Int,refreshRate:Float) {
         }
         lastPts=ptsUs
         val periodUs=if(estimatedFps>0)(1_000_000f/estimatedFps).toLong() else nominal
-        val budget=if(periodUs>=30_000)18_000_000L else 9_000_000L
-        if(anchorPts<0) { anchorPts=ptsUs;anchorNs=now+budget/2 }
+        val budget=if(periodUs>=30_000)12_000_000L else 6_000_000L
+        if(anchorPts<0) { anchorPts=ptsUs;anchorNs=now+budget/3 }
         var due=anchorNs+(ptsUs-anchorPts)*1000
         if(due<now-budget || due>now+budget) {
-            anchorPts=ptsUs;anchorNs=now+budget/2;due=anchorNs
+            anchorPts=ptsUs;anchorNs=now+budget/3;due=anchorNs
         }
         // Keep the source timeline separate from display phase; do not add one vsync every frame.
         val phase=if(vsyncNs>0 && now-vsyncNs in 0..500_000_000L) {
