@@ -53,9 +53,10 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             else nsd.discoverServices("_udprdp._udp.", NsdManager.PROTOCOL_DNS_SD, listener)
         }
         thread(name="discovery") {
+            var local:DatagramSocket?=null
             try {
                 val s = Wire.socket(Wire.DISCOVERY).apply { broadcast = true; soTimeout = 200 }
-                socket = s
+                local=s; socket = s
                 if (!active.get()) { s.close(); return@thread }
                 val msg = Wire.control(if (receiver) "beacon" else "discover", "", JSONObject().put("name","UDP-RDP " + Build.MODEL).put("model",Build.MODEL))
                 var last = 0L
@@ -72,7 +73,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     if (receiver && j.optString("type") == "discover") runCatching { Wire.send(s,p.address,Wire.DISCOVERY,msg) }
                     if (!receiver && j.optString("type") == "beacon") found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue))
                 }
-            } catch (_: Exception) {} finally { socket?.close() }
+            } catch (_: Exception) {} finally { local?.close() }
         }
     }
     fun stop() {

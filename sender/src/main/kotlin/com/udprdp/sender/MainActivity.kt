@@ -6,6 +6,7 @@ import android.content.*
 import android.content.pm.PackageManager
 import android.media.MediaCodecList
 import android.media.projection.MediaProjectionManager
+import android.media.projection.MediaProjectionConfig
 import android.os.Build
 import android.os.Bundle
 import android.widget.*
@@ -82,6 +83,10 @@ class MainActivity: Activity() {
                 else startService(Intent(this,StreamService::class.java).setAction(StreamService.AUDIO).putExtra("audio",checked))
             }
         }
+        root.addView(Ui.text(this,"Быстрые пресеты",20f))
+        root.addView(Ui.button(this,"Стабильный · 720 / 60 FPS") { preset(2,1,8) })
+        root.addView(Ui.button(this,"Игровой · 1080 / 60 FPS") { preset(1,1,15) })
+        root.addView(Ui.button(this,"Максимум · 1440 / 120 FPS") { preset(0,3,35) })
         root.addView(Ui.button(this,"Подключиться / начать") { begin() })
         root.addView(Ui.button(this,"Остановить трансляцию") { stopService(Intent(this,StreamService::class.java)); status.text="Трансляция остановлена" })
         root.addView(Ui.text(this,"Версия "+Ui.version(this)))
@@ -98,6 +103,14 @@ class MainActivity: Activity() {
     override fun onStart() { super.onStart(); discovery.start() }
     override fun onStop() { discovery.stop(); super.onStop() }
     override fun onResume() { super.onResume(); updater.resume(); if(StreamService.running) status.text="Трансляция активна" }
+    private fun preset(res:Int,rate:Int,mbps:Int) {
+        resolution.setSelection(res); fps.setSelection(rate); bitrate.progress=mbps-2
+        mode.setSelection(0); key.setSelection(1); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
+        save()
+    }
+    private fun captureIntent():Intent =
+        if(Build.VERSION.SDK_INT>=34) projection.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+        else projection.createScreenCaptureIntent()
     private fun save() {
         prefs.edit().putString("ip",ip.text.toString().trim()).putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
@@ -109,11 +122,11 @@ class MainActivity: Activity() {
         if(ip.text.isBlank() || supported.isEmpty()) { Toast.makeText(this,"Укажите IP и проверьте наличие аппаратного кодека",Toast.LENGTH_LONG).show(); return }
         save()
         if(audio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),11)
-        else startActivityForResult(projection.createScreenCaptureIntent(),20)
+        else startActivityForResult(captureIntent(),20)
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
         super.onRequestPermissionsResult(code,permissions,results)
-        if(code==11) { if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED) audio.isChecked=false; startActivityForResult(projection.createScreenCaptureIntent(),20) }
+        if(code==11) { if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED) audio.isChecked=false; startActivityForResult(captureIntent(),20) }
         if(code==12) {
             if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED) startService(Intent(this,StreamService::class.java).setAction(StreamService.AUDIO).putExtra("audio",true))
             else audio.isChecked=false

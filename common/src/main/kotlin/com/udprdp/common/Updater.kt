@@ -45,21 +45,25 @@ class Updater(private val activity: Activity, private val asset: String) {
     }
     private fun download(url:String,size:Long) {
         val bar=ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply { max=100; isIndeterminate=size<=0 }
-        val dialog=AlertDialog.Builder(activity).setTitle("Загрузка APK").setView(bar).setCancelable(false).create()
+        val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
+        val dialog=AlertDialog.Builder(activity).setTitle("Загрузка APK").setView(bar).setCancelable(false)
+            .setNegativeButton("Отменить") { _,_-> cancelled.set(true) }.create()
         dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
         thread {
-            val tmp=File(target.parentFile,asset+".part")
+            val tmp=File(target.parentFile,asset+".part.apk")
             try {
                 val c=connection(url)
                 try {
                     c.inputStream.use { input -> tmp.outputStream().use { output ->
                         val buffer=ByteArray(65536); var total=0L
-                        while(true) { val n=input.read(buffer); if(n<0) break; output.write(buffer,0,n); total+=n
+                        while(true) { if(cancelled.get()) throw java.util.concurrent.CancellationException(); val n=input.read(buffer); if(n<0) break; output.write(buffer,0,n); total+=n
                             if(size>0) ui { bar.progress=(total*100/size).toInt().coerceIn(0,100) }
                         }
                         if(size>0) require(total==size) { "Неполная загрузка" }
                     } }
                 } finally { c.disconnect() }
+                if(cancelled.get()) throw java.util.concurrent.CancellationException()
                 val pm=activity.packageManager
                 val info=pm.getPackageArchiveInfo(tmp.absolutePath,android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES) ?: error("Некорректный APK")
                 val installed=pm.getPackageInfo(activity.packageName,android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
@@ -67,7 +71,7 @@ class Updater(private val activity: Activity, private val asset: String) {
                 require(info.signingInfo?.apkContentsSigners?.toSet()==installed.signingInfo?.apkContentsSigners?.toSet()) { "Подпись APK не совпадает" }
                 target.delete(); check(tmp.renameTo(target))
                 ui { dialog.dismiss(); install() }
-            } catch(e:Exception) { tmp.delete(); ui { dialog.dismiss() }; error(e) }
+            } catch(e:Exception) { tmp.delete(); ui { dialog.dismiss() }; if(!cancelled.get()) error(e) }
         }
     }
     private fun install() {

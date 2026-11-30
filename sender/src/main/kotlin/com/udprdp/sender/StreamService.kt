@@ -108,12 +108,18 @@ class StreamService:Service() {
         val i=options!!; val mime=i.getStringExtra("codec")!!
         val cap=i.getIntExtra("cap",1080)
         val scale=min(1.0,cap.toDouble()/max(w,h))
-        val info=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.first { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t->t.equals(mime,true) } }
-        val vc=info.getCapabilitiesForType(mime).videoCapabilities
         fun align(v:Double,a:Int)=max(a,(v.toInt()/a)*a)
-        val width=align(w*scale,vc.widthAlignment); val height=align(h*scale,vc.heightAlignment)
         val fps=i.getIntExtra("fps",60)
-        require(vc.areSizeAndRateSupported(width,height,fps.toDouble())) { "Кодек не поддерживает ${width}×${height} / $fps FPS" }
+        val candidate=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.asSequence()
+            .filter { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t->t.equals(mime,true) } }
+            .mapNotNull { info -> runCatching {
+                val caps=info.getCapabilitiesForType(mime).videoCapabilities
+                val width=align(w*scale,caps.widthAlignment); val height=align(h*scale,caps.heightAlignment)
+                Triple(info,width,height).takeIf { caps.areSizeAndRateSupported(width,height,fps.toDouble()) }
+            }.getOrNull() }
+            .firstOrNull() ?: error("Нет аппаратного энкодера для выбранного разрешения / $fps FPS")
+        val (info,width,height)=candidate
+        val vc=info.getCapabilitiesForType(mime).videoCapabilities
         encoderToken++; acknowledged=false
         display?.surface=null
         encodeThread?.join(500)
