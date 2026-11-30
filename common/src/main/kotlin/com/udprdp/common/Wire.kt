@@ -90,7 +90,7 @@ object Wire {
         val packet = DatagramPacket(ByteArray(0), 0, host, VIDEO)
         // Pace packet bursts against one monotonic deadline. Do not accumulate
         // Android scheduler oversleep at every burst, or large IDRs monopolize the sender.
-        val rate = (bitrate.toLong() * 5).coerceIn(80_000_000L, 120_000_000L)
+        val rate = (bitrate.toLong() * 6).coerceIn(80_000_000L, 180_000_000L)
         var burstBytes = 0L
         var burstPackets = 0
         var deadline = System.nanoTime()

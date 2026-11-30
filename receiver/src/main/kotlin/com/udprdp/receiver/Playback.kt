@@ -38,8 +38,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val workers=AtomicBoolean(true)
         val reset=AtomicBoolean(false)
         val epoch=AtomicInteger()
-        val queue=ArrayBlockingQueue<DecodeUnit>(3)
-        val maxQueueAgeNs=(2_000_000_000L/spec.fps).coerceIn(25_000_000L,55_000_000L)
+        val queue=ArrayBlockingQueue<DecodeUnit>(4)
+        val maxQueueAgeNs=(3_000_000_000L/spec.fps).coerceIn(30_000_000L,65_000_000L)
+        val catchUpAgeUs=(2_000_000L/spec.fps).coerceIn(25_000L,45_000L)
         val losses=AtomicInteger()
         val repairs=AtomicInteger()
         val overload=AtomicInteger()
@@ -81,7 +82,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(latest<0) continue
                         var pts=out.presentationTimeUs
                         decoded.incrementAndGet()
-                        while(active.get() && workers.get() && (low || System.nanoTime()/1000-pts>35_000)) {
+                        // Low-latency decoder mode is not permission to discard timely frames.
+                        while(active.get() && workers.get() && System.nanoTime()/1000-pts>catchUpAgeUs) {
                             val next=d.dequeueOutputBuffer(out,0)
                             if(next==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED || next==MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) continue
                             if(next<0) break
@@ -178,7 +180,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             while(active.get() && workers.get()) {
                 if(reset.getAndSet(false)) recover()
                 val now=SystemClock.elapsedRealtime()
-                if((waitingKey || networkLoss) && now-lastRequest>=150) {
+                if((waitingKey || networkLoss) && now-lastRequest>=250) {
                     requestKey(networkLoss,waitingKey); networkLoss=false; lastRequest=now
                 }
                 if(now-lastLog>=5000) {
