@@ -15,7 +15,7 @@ class FramePacer(fps:Int,refreshRate:Float) {
     var estimatedFps=0f
         private set
     fun reset(){count=0;cursor=0;lastPts=-1;anchorPts=-1;anchorNs=0;lastTarget=0;estimatedFps=0f}
-    fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean):Long {
+    fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean,late:Boolean=false):Long {
         if(!balanced) { reset();return now }
         val step=if(lastPts>=0)ptsUs-lastPts else 0L
         if(step<=0 || step>250_000) {
@@ -38,6 +38,13 @@ class FramePacer(fps:Int,refreshRate:Float) {
         lastPts=ptsUs
         val periodUs=if(estimatedFps>0)(1_000_000f/estimatedFps).toLong() else nominal
         val budget=if(periodUs>=30_000)12_000_000L else 6_000_000L
+        // Already delayed pictures should not incur another phase wait. Keep
+        // timestamps monotonic for any earlier picture scheduled on Surface.
+        if(late) {
+            val immediate=maxOf(now,lastTarget).coerceAtMost(now+budget)
+            anchorPts=ptsUs;anchorNs=immediate;lastTarget=immediate
+            return immediate
+        }
         if(anchorPts<0) { anchorPts=ptsUs;anchorNs=now+budget/3 }
         var due=anchorNs+(ptsUs-anchorPts)*1000
         if(due<now-budget || due>now+budget) {

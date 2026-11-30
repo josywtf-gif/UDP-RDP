@@ -273,7 +273,7 @@ class MainActivity:Activity() {
         diagnostic=null
         if(receiverOptions.overlay) {
             diagnostic=TextView(this).apply {
-                text=spec?.let { StreamOverlay.format(it.width,it.height,emptyList()) } ?: "— × — · — FPS · — мс";textSize=13f;setTextColor(Color.WHITE)
+                text=spec?.let { StreamOverlay.format(it.width,it.height,emptyList()) } ?: "— × — · — Мбит/с · — FPS · — мс";textSize=13f;setTextColor(Color.WHITE)
                 background=Ui.shape(this@MainActivity,0xB0000000.toInt(),10,0x30FFFFFF)
                 setPadding(Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,6),Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,6))
             }

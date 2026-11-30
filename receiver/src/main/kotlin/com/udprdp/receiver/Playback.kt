@@ -213,7 +213,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 if(m!=null && m.epoch==epoch.get() && active.get() && workers.get()) {
                                     val now=System.nanoTime()
                                     if(pacedEpoch!=m.epoch) { pacer.reset(); pacedEpoch=m.epoch }
-                                    val target=pacer.target(now,if(m.sourcePtsUs>0) m.sourcePtsUs else pts,vsync.get(),balanced)
+                                    val sourcePts=if(m.sourcePtsUs>0) m.sourcePtsUs else pts
+                                    val offsetForPacing=clockOffsetUs
+                                    val captureAge=if(offsetForPacing!=null && clockRttUs in 0..50_000L && m.sourcePtsUs>0 && m.encodeUs>=0)
+                                        now/1000-(m.sourcePtsUs+offsetForPacing) else -1L
+                                    // Only bypass extra pacing when we have a credible old
+                                    // capture timestamp or a locally delayed decoder output.
+                                    val late=captureAge in 60_000L..2_000_000L || now-m.arrivalNs>=25_000_000L
+                                    val target=pacer.target(now,sourcePts,vsync.get(),balanced,late)
                                     if(balanced) {
                                         val hint=pacer.estimatedFps
                                         if(Build.VERSION.SDK_INT>=30 && hint!=lastHint && now-lastHintAt>=1_000_000_000L) {

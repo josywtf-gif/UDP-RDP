@@ -21,6 +21,18 @@ class FramePacerTest {
             assertTrue(target in now..now+12_000_000L)
         }
     }
+    @Test fun lateCaptureSkipsPhaseWaitWithoutLosingCadence(){
+        val p=FramePacer(60,60f)
+        repeat(30) { i ->
+            val pts=1_000_000L+i*41_667L
+            val now=pts*1000+60_000_000L
+            assertEquals(now,p.target(now,pts,now-2_000_000L,true,late=true))
+        }
+        assertEquals(24f,p.estimatedFps,0.1f)
+        val pts=1_000_000L+30*41_667L
+        val now=pts*1000+30_000_000L
+        assertTrue(p.target(now,pts,0,true) in now..now+12_000_000L)
+    }
     @Test fun gamesAndDiscontinuitiesStayBounded() {
         val p=FramePacer(60,60f)
         repeat(30) { i ->
