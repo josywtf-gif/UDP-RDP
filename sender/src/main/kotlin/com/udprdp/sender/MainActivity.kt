@@ -349,9 +349,6 @@ class MainActivity: Activity() {
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
         adaptive = toggle(video, "Автобитрейт при потерях и перегрузке", "adaptive_native_v3", true)
 
-        val network = section(options, "Сеть", "Адаптивная передача по Wi-Fi")
-        network.full(label("RTP / UDP · Reed–Solomon FEC\nСкорость и размер пачек выбираются автоматически.",13f,mutedColor))
-
         val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
         key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с (игровой)", "20 с", "30 с", "60 с"), "key_interval_v4", 4)
         low = toggle(latency, "Режим низкой задержки (Low Latency)", "low", true)
