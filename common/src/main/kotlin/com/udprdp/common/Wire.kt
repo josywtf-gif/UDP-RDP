@@ -86,7 +86,7 @@ object Wire {
     }
 
     fun sendVideoFrame(socket: DatagramSocket, host: InetAddress, id: Int, flags: Int,
-                       data: ByteArray, bitrate: Int = 8_000_000) {
+                       data: ByteArray, bitrate: Int = 8_000_000, keepSending: () -> Boolean = { true }) {
         val packet = DatagramPacket(ByteArray(0), 0, host, VIDEO)
         // Short bursts with a high peak rate: spread large IDRs without adding a frame queue.
         val rate = (bitrate.toLong() * 4).coerceIn(48_000_000L, 120_000_000L)
@@ -94,6 +94,7 @@ object Wire {
         var burstPackets = 0
         var burstStart = System.nanoTime()
         emit(id, flags, data, true) { bytes, n ->
+            if (!keepSending() || Thread.currentThread().isInterrupted) return
             if (burstPackets == 4) {
                 val deadline = burstStart + burstBytes * 8_000_000_000L / rate
                 var wait = deadline - System.nanoTime()
@@ -101,6 +102,7 @@ object Wire {
                     java.util.concurrent.locks.LockSupport.parkNanos(wait)
                     wait = deadline - System.nanoTime()
                 }
+                if (!keepSending() || Thread.currentThread().isInterrupted) return
                 burstStart = System.nanoTime()
                 burstBytes = 0
                 burstPackets = 0

@@ -176,7 +176,7 @@ class StreamService:Service() {
                 while(active.get() && token==encoderToken && sending.get()) {
                     val unit=sendQueue.poll(5,TimeUnit.MILLISECONDS) ?: continue
                     if(token!=encoderToken || !acknowledged || !sending.get()) continue
-                    sendFrame(unit.bytes,unit.flags,unit.bitrate)
+                    sendFrame(unit.bytes,unit.flags,unit.bitrate,token)
                 }
             } catch(e:InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -249,9 +249,11 @@ class StreamService:Service() {
             runCatching { sendWorker.join(250) }
         }
     }
-    private fun sendFrame(bytes:ByteArray,flags:Int,bitrate:Int) {
+    private fun sendFrame(bytes:ByteArray,flags:Int,bitrate:Int,token:Int) {
         val s=video ?: return; val h=host ?: return
-        Wire.sendVideoFrame(s,h,frameId.incrementAndGet(),flags,bytes,bitrate)
+        Wire.sendVideoFrame(s,h,frameId.incrementAndGet(),flags,bytes,bitrate) {
+            active.get() && acknowledged && token==encoderToken
+        }
     }
     private fun startControl() {
         val s=control!!; val h=host!!
