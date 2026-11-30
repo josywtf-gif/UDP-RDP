@@ -55,11 +55,22 @@ class WireTest {
         val a=Assembler()
         val p=parts(1,0,ByteArray(5000),true)
         assertNull(a.push(p.first(),0))
-        assertNull(a.push(parts(2,Wire.KEY,byteArrayOf(3)).first(),1))
+        assertNull(a.push(parts(2,0,byteArrayOf(3)).first(),1))
         assertNull(a.poll(6_000_000))
         assertEquals(2,a.poll(6_000_001)!!.id)
         assertTrue(a.consumeLoss())
         assertNull(a.push(p.last(),6_000_002))
+    }
+    @Test fun completeKeySkipsDamagedReferenceWithoutWaiting() {
+        val a=Assembler(12_000_000L)
+        val old=parts(1,0,ByteArray(5000))
+        assertNull(a.push(old.first(),0))
+        val key=parts(2,Wire.KEY,byteArrayOf(7))
+        assertEquals(2,a.push(key.first(),1)!!.id)
+        assertTrue(a.consumeLoss())
+        assertNull(a.push(old.last(),2))
+        assertEquals(3,a.push(parts(3,0,byteArrayOf(8)).first(),3)!!.id)
+        assertFalse(a.consumeLoss())
     }
     @Test fun handlesFrameIdWrapAndGap() {
         val a=Assembler()
