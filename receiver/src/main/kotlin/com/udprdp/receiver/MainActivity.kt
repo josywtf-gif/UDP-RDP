@@ -163,9 +163,9 @@ class MainActivity:Activity() {
         playback?.close(); playback=null
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         val id=session
-        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),{ networkLoss ->
+        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),{ networkLoss, requestIdr ->
             handler.post {
-                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss))
+                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr))
             }
         }) { e ->
             handler.post {
