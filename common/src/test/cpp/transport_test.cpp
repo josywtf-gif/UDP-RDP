@@ -252,5 +252,28 @@ static void adaptiveRecoveryDeadlineBounds(){
     assert(rx.recoveryWait(false,false,now)==105ms);
     assert(rx.recoveryWait(true,false,now)==140ms);
 }
+static void adaptivePacingRoundTrip(){
+    Engine rx,tx;rx.receiver=true;rx.token=tx.token=0xABC123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=0;rx.peerLen=sizeof(*a);
+    assert(rx.init());
+    sockaddr_in local{};socklen_t n=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+    assert(tx.init());
+    std::vector<uint8_t> bytes(40037);for(size_t i=0;i<bytes.size();i++)bytes[i]=uint8_t(i*13+i/11);
+    std::vector<Frame> frames;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<3)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
+    assert(tx.sendFrame(1,KEY|CONFIG,1000000,789,bytes.data(),bytes.size(),12000000,3,true));
+    assert(tx.txBatchSize==8&&tx.txFastFrames==1);
+    assert(tx.sendFrame(2,0,1016667,789,bytes.data(),bytes.size(),12000000,2,true));
+    assert(tx.txBatchSize==4&&tx.txSmoothFrames==1);
+    assert(tx.sendFrame(3,0,1033334,789,bytes.data(),bytes.size(),12000000,2,false));
+    assert(tx.txBatchSize==8&&tx.txFastFrames==2);
+    reader.join();
+    assert(frames.size()==3&&rx.losses==0);
+    for(size_t i=0;i<frames.size();i++)assert(frames[i].id==i+1&&frames[i].data==bytes);
+}
 int main(){
+    adaptivePacingRoundTrip();
     adaptiveRecoveryDeadlineBounds();roundTrip(false,true);assert(smoothRate(400000,8000000,40000,false)<smoothRate(400000,8000000,16667,false));assert(smoothRate(10000000,12000000,16667,true)==140000000);confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
