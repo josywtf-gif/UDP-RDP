@@ -315,7 +315,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     val waitDrop=waitingDrops.getAndSet(0)
                     val lost=losses.getAndSet(0);val fix=repairs.getAndSet(0);val drop=dropped.getAndSet(0);val over=overload.getAndSet(0)
                     fun avg(sum:Long,n:Int)=if(n>0) "${sum/n/1000} мс" else "—"
-                    val mode=when(spec.transport){"native"->"RTP/RS";"tcp"->"TCP";else->"UDP XOR"}
+                    val mode=when(spec.transport){"native"->"RTP/RS";"native_smooth"->"RTP Smooth";"tcp"->"TCP";else->"UDP XOR"}
                     val text="$mode | RX ${rx*1000/elapsed} / IN ${sub*1000/elapsed} / Surface ${r*1000/elapsed} FPS\n"+
                         "Кодер ${avg(enc,en)} · декодер ${avg(d,r)} · RX→Surface ${avg(ms,r)}\n"+
                         "Оценка захват→Surface ${avg(end,endN)} · RTT ${if(clockRttUs>=0) "${clockRttUs/1000} мс" else "—"}\n"+
@@ -325,12 +325,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     // Report repeated loss to bitrate adaptation separately from IDR.
                     // A missing frame can require recovery without saturating the LAN.
                     if(lost>=2 && lost.toLong()*100 >= 3L*(rx.toLong()+lost)) requestKey(true,false,false,true)
-                    val reasons=List<Double?>(4){ i -> if(spec.transport=="native") nativeLossReasons[i].toDouble() else null } +
-                        (if(spec.transport=="native") listOf(socketDrops?.toDouble(),socketBuffer?.toDouble(),fullBatches.toDouble()) else listOf(null,null,null))
+                    val reasons=List<Double?>(4){ i -> if(spec.isNativeUdp) nativeLossReasons[i].toDouble() else null } +
+                        (if(spec.isNativeUdp) listOf(socketDrops?.toDouble(),socketBuffer?.toDouble(),fullBatches.toDouble()) else listOf(null,null,null))
                     socketDrops=socketDrops?.let { 0L };fullBatches=0L
                     nativeLossReasons.fill(0)
                     val timing=List<Double?>(nativeTiming.size){ i ->
-                        nativeTiming[i].takeIf { spec.transport=="native"&&it>=0 }?.let {
+                        nativeTiming[i].takeIf { spec.isNativeUdp&&it>=0 }?.let {
                             when(i){0,1,2,8 -> it/1000.0;15 -> it*8.0/(elapsed*1000.0);else -> it.toDouble()}
                         }
                     }

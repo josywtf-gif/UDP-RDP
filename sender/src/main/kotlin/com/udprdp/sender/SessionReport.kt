@@ -38,6 +38,7 @@ internal class SessionReport private constructor(
             val date = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US).format(Date())
             val transport = when(options.getStringExtra("transport") ?: "native") {
                 "native" -> "Native-RTP-UDP-RS-FEC"
+                "native_smooth" -> "RTP-Smooth-UDP-RS-FEC"
                 "tcp" -> "TCP"
                 "legacy" -> "UDP-XOR"
                 else -> "Unknown-transport"
@@ -60,6 +61,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Sender: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?"}")
                 w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; длинная сторона ${options.getIntExtra("cap",1080)}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
                 w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; адаптивный битрейт=${options.getBooleanExtra("adaptive",true)}; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
+                w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; RTP Smooth forces best effort; probeBaseline=${options.getBooleanExtra("probeBaseline",false)}")
                 w.appendLine("Интервал IDR: ${options.getFloatExtra("key",10f)} с")
                 w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")

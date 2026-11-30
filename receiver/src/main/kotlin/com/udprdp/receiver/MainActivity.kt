@@ -39,12 +39,13 @@ class MainActivity:Activity() {
         val batch=org.json.JSONArray()
         telemetry.forEach { batch.put(it) }
         extra.put("telemetry",batch).put("tvInfo",
-            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${prefs.getBoolean("surface",true)}; VSync=${prefs.getBoolean("balanced_v4",false)}; LowLatency=${prefs.getBoolean("low",true)}; DiscoveryBroadcast=paused")
+            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${prefs.getBoolean("surface",true)}; VSync=${prefs.getBoolean("balanced_v4",false)}; LowLatency=${prefs.getBoolean("low",true)}; DiscoveryBroadcast=paused; WiFiLockMode=${wifiLockMode()}")
         // Reserve room for the control envelope; avoid IP fragmentation.
         while(batch.length()>1 && extra.toString().toByteArray(Charsets.UTF_8).size>1100)batch.remove(0)
         return extra
     }
     private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
+    @Suppress("DEPRECATION") private fun wifiLockMode():Int = if(Build.VERSION.SDK_INT<34 && prefs.getBoolean("wifi_high_perf",false)) android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF else android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
     private var output:Surface?=null
     private var ownsOutput=false
     private var lastPacket=0L
@@ -102,6 +103,7 @@ class MainActivity:Activity() {
         }
         val first=toggle("Принудительный Low Latency","low",true)
         toggle("SurfaceView (выкл. — TextureView)","surface",true)
+        if(Build.VERSION.SDK_INT<34) toggle("Wi-Fi High Performance вместо Low Latency","wifi_high_perf",false)
         toggle("Плавность VSync (выкл. — минимальная задержка)","balanced_v4",false)
         toggle("Диагностика трансляции","diagnostics_v3",true)
         toggle("Отключить звук","mute",false)
@@ -157,7 +159,7 @@ class MainActivity:Activity() {
         if(session==null) {
             session=id; peer=from; spec=next
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
-            runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
+            runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
         } else {
             val current=spec ?: return

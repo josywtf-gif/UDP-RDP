@@ -40,6 +40,11 @@ void p32(uint8_t* b,uint32_t v){p16(b,uint16_t(v>>16));p16(b+2,uint16_t(v));}
 void p64(uint8_t* b,uint64_t v){p32(b,uint32_t(v>>32));p32(b+4,uint32_t(v));}
 int32_t delta(uint32_t a,uint32_t b){return static_cast<int32_t>(a-b);}
 int groupSize(int flags){return flags&KEY?6:10;}
+int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
+    const int64_t budgetUs=key?std::clamp<int64_t>(cadenceUs*3/4,12000,30000):std::clamp<int64_t>(cadenceUs*3/5,7000,24000);
+    // Include repair overhead and leave room for encoder peaks, but avoid the 180/240 Mbps bursts.
+    return std::clamp<int64_t>(std::max(int64_t(bitrate)*5/2,wireBits*1000000/budgetUs),20000000,key?140000000:100000000);
+}
 uint32_t crc32(const uint8_t* b,size_t n){
     static const auto table=[]{
         std::array<uint32_t,256> t{};
@@ -109,7 +114,8 @@ struct Pending {
 };
 struct Engine {
     sockaddr_storage peer{};socklen_t peerLen=0;
-    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false;
+    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
+    uint64_t previousTxPts=0;int64_t cadenceUs=16667;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
     int64_t partialExpired=0,missingSkipped=0,windowSkipped=0,crcFailed=0;
@@ -260,7 +266,12 @@ struct Engine {
         // more headroom than the old 10/32 ms target and 90 Mbit/s ceiling.
         // Bursts remain bounded; no unbounded socket queue or retransmission.
         const int targetMs=(flags&KEY)?14:6;
-        const int64_t rate=std::clamp<int64_t>(
+        if(smooth&&previousTxPts&&pts>previousTxPts){
+            const auto dt=pts-previousTxPts;
+            if(dt>=7000&&dt<=60000)cadenceUs=(cadenceUs*3+int64_t(dt))/4;
+        }
+        previousTxPts=pts;
+        const int64_t rate=smooth?smoothRate(wireBits,bitrate,cadenceUs,(flags&KEY)!=0):std::clamp<int64_t>(
             std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,(flags&KEY)?240000000:180000000);
         std::array<std::array<uint8_t,HEADER+rs::SHARD>,TX_BATCH> batch{};
         std::array<iovec,TX_BATCH> vectors{};
@@ -306,7 +317,7 @@ struct Engine {
             auto& m=messages[used];m={};
             m.msg_hdr.msg_name=&peer;m.msg_hdr.msg_namelen=peerLen;
             m.msg_hdr.msg_iov=&vectors[used];m.msg_hdr.msg_iovlen=1;
-            return ++used<TX_BATCH||flush();
+            return ++used<(smooth?4:TX_BATCH)||flush();
         };
         constexpr int depth=6;
         for(int window=0;window<count;window+=k*depth){
@@ -498,9 +509,9 @@ struct Engine {
 };
 Engine* engine(jlong h){return reinterpret_cast<Engine*>(static_cast<intptr_t>(h));}
 }
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth){
     try{
-        auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->videoQos=videoQos;
+        auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}
         else if(size==16){auto* a=reinterpret_cast<sockaddr_in6*>(&e->peer);a->sin6_family=AF_INET6;a->sin6_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,16,reinterpret_cast<jbyte*>(&a->sin6_addr));e->peerLen=sizeof(*a);}

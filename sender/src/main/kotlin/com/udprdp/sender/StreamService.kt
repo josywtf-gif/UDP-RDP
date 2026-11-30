@@ -50,6 +50,8 @@ class StreamService:Service() {
     @Volatile private var encoderToken=0
     @Volatile private var audioToken=0
     @Volatile private var acknowledged=false
+    @Volatile private var probeOnlyUntil=0L
+    @Volatile private var probeBaselineStarted=false
     @Volatile private var lastAck=0L
     private val requestSync=AtomicBoolean(false)
     @Volatile private var actualBitrate=0
@@ -103,6 +105,7 @@ class StreamService:Service() {
                 try {
                     options=i
                     session=UUID.randomUUID().toString()
+                    probeOnlyUntil=0L;probeBaselineStarted=false
                     endReason="Остановка на смартфоне / завершение сервиса"
                     sessionReport=runCatching { SessionReport.open(this,i) }.onFailure {
                         android.util.Log.e("UDP-RDP","Could not create session report",it)
@@ -180,7 +183,7 @@ class StreamService:Service() {
             setFloat("max-fps-to-encoder",fps.toFloat())
             // Native streaming does not need synthetic repeats of a static screen.
             // Avoid feeding potentially old timestamps back through the source age guard.
-            if(i.getStringExtra("transport") != "native" && i.hasExtra("transport"))
+            if(i.getStringExtra("transport") in listOf("tcp","legacy"))
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
             setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,i.getFloatExtra("key",10f))
             val mode=if(i.getBooleanExtra("cbr",true)) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
@@ -192,7 +195,7 @@ class StreamService:Service() {
             if(i.getBooleanExtra("noB",true)) setInteger(MediaFormat.KEY_MAX_B_FRAMES,0)
             if(i.getBooleanExtra("realtime",true)) setInteger(MediaFormat.KEY_PRIORITY,0)
         }
-        val qpRequested=Build.VERSION.SDK_INT>=31 && i.getStringExtra("transport")=="native" && i.getBooleanExtra("qpGuard",true) &&
+        val qpRequested=Build.VERSION.SDK_INT>=31 && i.getStringExtra("transport") in listOf("native","native_smooth") && i.getBooleanExtra("qpGuard",true) &&
             info.getCapabilitiesForType(mime).isFeatureSupported("qp-bounds")
         if(qpRequested) format.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,24)
         var qpConfigured=qpRequested
@@ -233,7 +236,7 @@ class StreamService:Service() {
         val currentSpec=spec ?: return
         val legacy=currentSpec.transport=="legacy"
         val ageGuard=SourceAgeGuard(currentSpec.fps)
-        val guardEnabled=currentSpec.transport=="native"
+        val guardEnabled=currentSpec.isNativeUdp
         var staleSinceMs:Long?=null
         var lastStaleMs:Long?=null
         var staleCount=0
@@ -257,7 +260,7 @@ class StreamService:Service() {
                 if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true)
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
-                    if(currentSpec.transport=="native" && at-nativeStatsAt>=1000){
+                    if(currentSpec.isNativeUdp && at-nativeStatsAt>=1000){
                         native?.takeStats()?.let { s ->
                             if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]}"
                         }
@@ -318,10 +321,11 @@ class StreamService:Service() {
         try {
             while(active.get() && token==encoderToken) {
                 if(sendFailed.getAndSet(false)) { needsKey=true; syncOutstanding=false;sourceDrops.addAndGet(sendQueue.size);sendQueue.clear(); requestSync.set(true) }
+                val probeOnly=SystemClock.elapsedRealtime()<probeOnlyUntil
                 if(acknowledged && !wasAck) { needsKey=true; requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
-                if(acknowledged) {
+                if(acknowledged && !probeOnly) {
                     val network=networkPressure.getAndSet(false)
                     val local=localPressure.getAndSet(false)
                     fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false)||network)
@@ -335,7 +339,7 @@ class StreamService:Service() {
                 // a keyframe instead of creating an IDR storm on every repeated UDP request.
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
-                if(acknowledged && !(guardEnabled && ageGuard.waitingFresh) && (requestSync.get() || needsKey) &&
+                if(acknowledged && !probeOnly && !(guardEnabled && ageGuard.waitingFresh) && (requestSync.get() || needsKey) &&
                     (!guardEnabled || needsKey || lastKeyOutput==Long.MIN_VALUE || now-lastKeyOutput>=150L) &&
                     now-lastSync>=(if(syncOutstanding) 500L else 60L)) {
                     requestSync.set(false)
@@ -357,7 +361,7 @@ class StreamService:Service() {
                         ByteArray(info.size).also { b.get(it) }
                     } finally { codec.releaseOutputBuffer(index,false) }
                     if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG!=0) { if(bytes.isNotEmpty()) config=bytes; continue }
-                    if(!acknowledged || bytes.isEmpty() || token!=encoderToken) continue
+                    if(!acknowledged || SystemClock.elapsedRealtime()<probeOnlyUntil || bytes.isEmpty() || token!=encoderToken) continue
                     encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,bytes.size)
                     val key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
                     val queuedNs=System.nanoTime()
@@ -451,7 +455,7 @@ class StreamService:Service() {
                             .put(sentFrames.getAndSet(0)*1000.0/dt).put(sentKeys.getAndSet(0))
                             .put(sendFailures.getAndSet(0)).put(sendMaxUs.getAndSet(0)/1000.0)
                             .put(sendQueueMaxUs.getAndSet(0)/1000.0).put(maxFrameBytes.getAndSet(0)/1024.0)
-                            .put(if(current.transport=="native") fecLevel else 0)
+                            .put(if(current.isNativeUdp) fecLevel else 0)
                         sessionReport?.noteSender(current.generation,ageWindow.snapshot(),clockRttUs.takeIf { it!=Long.MAX_VALUE },getSystemService(PowerManager::class.java)?.currentThermalStatus)
                         val trace=ArrayList<TxTrace>();txTrace.drainTo(trace)
                         @Suppress("DEPRECATION")
@@ -459,11 +463,15 @@ class StreamService:Service() {
                         val txMbps=if(Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
                         val payloadMbps=trace.filter { it.ok }.sumOf { it.bytes.toLong() }*8.0/(dt*1000.0)
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs nativeTx=[$nativeTxStats]",
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=${now<probeOnlyUntil} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs nativeTx=[$nativeTxStats]",
                             trace.map { it.line() })
                         sessionReport?.noteProbe(current.generation,probeSent.joinToString(","),probeReplies.joinToString(","))
                         probeSent.clear();probeReplies.clear()
                         lastStats=now
+                    }
+                    if(probeOnlyUntil!=0L && now>=probeOnlyUntil) {
+                        probeOnlyUntil=0L;requestSync.set(true)
+                        sessionReport?.noteEncoder("Probe-only endUs=${System.nanoTime()/1000}",current.generation)
                     }
                     if(now-lastStart>=250) {
                         val msg=current.json().put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
@@ -490,6 +498,11 @@ class StreamService:Service() {
                                     if(id>0&&t0>0&&t1>0&&receivedUs>=t0) probeReplies.add("$id:$t0:$t1:$receivedUs")
                                 }
                                 if(j.optString("type")=="ack" && j.optInt("wire")==Wire.VERSION) {
+                                    if(!probeBaselineStarted && options?.getBooleanExtra("probeBaseline",false)==true && !audioEnabled) {
+                                        probeOnlyUntil=SystemClock.elapsedRealtime()+8000
+                                        probeBaselineStarted=true
+                                        sessionReport?.noteEncoder("Probe-only startUs=${System.nanoTime()/1000}; durationMs=8000; no video/audio",current.generation)
+                                    }
                                     acknowledged=true; lastAck=SystemClock.elapsedRealtime()
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)

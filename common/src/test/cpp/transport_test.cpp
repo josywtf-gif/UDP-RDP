@@ -2,9 +2,9 @@
 #include <cassert>
 #include <iostream>
 
-static void roundTrip(bool tcp){
+static void roundTrip(bool tcp,bool smooth=false){
     Engine rx,tx;
-    rx.tcp=tx.tcp=tcp;rx.receiver=true;
+    rx.tcp=tx.tcp=tcp;rx.smooth=tx.smooth=smooth;rx.receiver=true;
     rx.token=tx.token=0xABC123;
     auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
     a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=0;rx.peerLen=sizeof(*a);
@@ -239,4 +239,4 @@ static void pacingChargesElapsedWork(){
     tx.burstStarted=Clock::now()-10ms;
     tx.finishBurst();assert(tx.nextPacketBurst<Clock::now());
 }
-int main(){confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+int main(){roundTrip(false,true);assert(smoothRate(400000,8000000,40000,false)<smoothRate(400000,8000000,16667,false));assert(smoothRate(10000000,12000000,16667,true)==140000000);confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

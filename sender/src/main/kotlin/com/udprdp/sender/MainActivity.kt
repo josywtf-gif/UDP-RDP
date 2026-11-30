@@ -30,6 +30,7 @@ class MainActivity: Activity() {
     private lateinit var adaptive: Switch
     private lateinit var qpGuard: Switch
     private lateinit var videoQos: Switch
+    private lateinit var probeBaseline: Switch
     private lateinit var status: TextView
     private lateinit var devices: LinearLayout
     private val found = mutableSetOf<String>()
@@ -61,7 +62,7 @@ class MainActivity: Activity() {
         devices=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }; root.addView(devices)
         ip=EditText(this).apply { hint="IP телевизора"; setSingleLine(); setText(prefs.getString("ip","")); inputType=android.text.InputType.TYPE_CLASS_TEXT }
         root.addView(ip)
-        transport=spinner(root,"Видеотранспорт",listOf("Native RTP/UDP + RS FEC (игровой)","TCP (диагностика)","UDP XOR (прежний)"),"transport_v3")
+        transport=spinner(root,"Видеотранспорт",listOf("Native RTP/UDP + RS FEC (игровой)","TCP (диагностика)","UDP XOR (прежний)","RTP Smooth · Wi-Fi (новый)"),"transport_v3")
         codec=spinner(root,"Аппаратный кодек",supported.map { if(it=="video/avc") "H.264 / AVC" else "H.265 / HEVC" },"codec")
         resolution=spinner(root,"Разрешение (длинная сторона)",listOf("Оригинал ≤ 1440","1080","720"),"resolution",1)
         fps=spinner(root,"Частота кадров",listOf("30","60","90","120"),"fps",1)
@@ -80,6 +81,7 @@ class MainActivity: Activity() {
         key=spinner(root,"Интервал ключевых кадров",listOf("0.5 с","1 с","2 с","5 с","10 с (игровой)","20 с","30 с","60 с"),"key_interval_v4",4)
         qpGuard=toggle(root,"Ограничивать тяжёлые I-кадры (если поддерживается)","qp_guard",true)
         videoQos=toggle(root,"Приоритет Wi-Fi AF41 (эксперимент)","video_qos",false)
+        probeBaseline=toggle(root,"Тест сети без видео 8 с (только без звука)","probe_baseline",false)
         low=toggle(root,"Low Latency Mode","low",true)
         noB=toggle(root,"Отключить B-кадры","noB",true)
         realtime=toggle(root,"Realtime priority","realtime",true)
@@ -95,6 +97,9 @@ class MainActivity: Activity() {
         root.addView(Ui.button(this,"Стабильный · 720 / 60 FPS") { preset(2,1,8) })
         root.addView(Ui.button(this,"Игровой · 1080 / 60 FPS") { preset(1,1,12) })
         if("video/hevc" in supported) root.addView(Ui.button(this,"HEVC · 1080 / 60 FPS / 8 Мбит/с") { codec.setSelection(supported.indexOf("video/hevc")); preset(1,1,8) })
+        root.addView(Ui.button(this,"RTP Smooth · 1080 / 60 FPS / 8 Мбит/с") {
+            preset(1,1,8);transport.setSelection(3);videoQos.isChecked=false;save()
+        })
         root.addView(Ui.button(this,"Максимум · 1440 / 120 FPS") { preset(0,3,32) })
         root.addView(Ui.button(this,"Подключиться / начать") { begin() })
         root.addView(Ui.button(this,"Остановить трансляцию") { stopService(Intent(this,StreamService::class.java)); status.text="Трансляция остановлена" })
@@ -125,7 +130,7 @@ class MainActivity: Activity() {
         prefs.edit().putString("ip",ip.text.toString().trim()).putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).putInt("transport_v3",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
-            .putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked).apply()
+            .putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked).apply()
     }
     private fun begin() {
         if(StreamService.running) { Toast.makeText(this,"Сначала остановите текущую трансляцию",Toast.LENGTH_SHORT).show(); return }
@@ -147,9 +152,9 @@ class MainActivity: Activity() {
         if(requestCode!=20 || resultCode!=RESULT_OK || data==null) return
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",ip.text.toString().trim())
-            .putExtra("transport",listOf("native","tcp","legacy")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
+            .putExtra("transport",listOf("native","tcp","legacy","native_smooth")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
-            .putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
+            .putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",audio.isChecked)
         startForegroundService(i); status.text="Подключение к "+ip.text
     }
