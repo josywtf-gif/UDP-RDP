@@ -100,9 +100,9 @@ static void countEveryMissingId(){
     assert(f&&f->id==24&&rx.losses==4&&rx.missingSkipped==4);
 }
 // Exercise the real ingest path, not only manually constructed Pending objects.
-static void ingestSingle(Engine& rx,uint32_t id,uint8_t value){
+static void ingestSingle(Engine& rx,uint32_t id,uint8_t value,uint16_t sequence=0){
     std::array<uint8_t,HEADER+1> p{};
-    p[0]=0x80;p[1]=96|128;p32(p.data()+8,rx.token);
+    p[0]=0x80;p[1]=96|128;p16(p.data()+2,sequence);p32(p.data()+8,rx.token);
     p32(p.data()+12,id);p32(p.data()+16,1);p64(p.data()+20,uint64_t(id)*1000);
     p32(p.data()+36,crc32(&value,1));p[HEADER]=value;
     rx.ingest(p.data(),p.size());
@@ -192,4 +192,22 @@ static void burstDebtSurvivesFrameBoundary(){
     auto debt=tx.nextPacketBurst;tx.finishBurst();
     assert(tx.nextPacketBurst==debt);
 }
-int main(){burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+static void lateSkippedEvidence(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    ingestSingle(rx,12,12,65535);
+    rx.gap=Clock::now()-60ms;
+    auto f=rx.nextFrame();assert(f&&f->id==12&&rx.firstSkip==10&&rx.lastSkip==11&&rx.maxSkip==2);
+    ingestSingle(rx,10,10,0);
+    ingestSingle(rx,10,10,1);
+    ingestSingle(rx,12,12,2); // tail of a delivered frame is not a skipped ID
+    assert(rx.lateSkippedPackets==2&&rx.lateSkippedFrames==1&&rx.seqHoles==0);
+    ingestSingle(rx,13,13,5);
+    assert(rx.seqHoles==2);
+    ingestSingle(rx,13,13,4);assert(rx.seqBack==1);
+}
+static void pacingChargesElapsedWork(){
+    Engine tx;tx.burstBytes=4000;tx.burstPackets=3;tx.burstRate=24000000;
+    tx.burstStarted=Clock::now()-10ms;
+    tx.finishBurst();assert(tx.nextPacketBurst<Clock::now());
+}
+int main(){pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
