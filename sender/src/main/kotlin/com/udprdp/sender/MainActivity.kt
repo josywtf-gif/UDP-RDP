@@ -102,6 +102,7 @@ class MainActivity: Activity() {
                 status.text="Найдены телевизоры: "+found.size
             }
         } }
+        discovery.quietWhen={ StreamService.running }
         if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS),10)
     }
     override fun onStart() { super.onStart(); discovery.start() }
