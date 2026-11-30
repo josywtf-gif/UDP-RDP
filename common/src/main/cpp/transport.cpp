@@ -82,7 +82,7 @@ struct Group {
 struct Pending {
     uint32_t id,flags,total,crc;uint64_t pts;int32_t enc;
     int k,count,received=0;
-    Clock::time_point first=Clock::now();
+    Clock::time_point first=Clock::now(),last=first;
     std::vector<rs::Shard> data;
     std::vector<Group> groups;
     Pending(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum=0):
@@ -167,6 +167,20 @@ struct Engine {
     std::map<uint32_t,std::unique_ptr<Pending>> pending;
     bool haveExpected=false;uint32_t expected=0;
     Clock::time_point gap{};
+    int assemblySamples=0;
+    int64_t assemblyEwmaUs=0;
+    Clock::time_point recentLate{};
+    std::chrono::milliseconds recoveryWait(bool key,bool missing,Clock::time_point now)const {
+        const auto baseline=missing?MISSING_FRAME_WAIT:(key?KEY_FRAME_WAIT:DELTA_FRAME_WAIT);
+        if(assemblySamples<12)return baseline;
+        const bool late=recentLate!=Clock::time_point{}&&now-recentLate<5s;
+        // Only incomplete frames wait. A clean frame is delivered immediately.
+        const int64_t measured=assemblyEwmaUs/1000;
+        const int64_t extra=late?20:0;
+        if(missing)return std::chrono::milliseconds(std::clamp<int64_t>(35+measured*2+extra,35,85));
+        if(key)return std::chrono::milliseconds(std::clamp<int64_t>(80+measured*3+extra,80,140));
+        return std::chrono::milliseconds(std::clamp<int64_t>(45+measured*2+extra,45,105));
+    }
     // Sender-only state: never restart the burst budget at frame boundaries.
     Clock::time_point nextPacketBurst{},burstStarted{};
     size_t burstBytes=0;
@@ -346,7 +360,7 @@ struct Engine {
         if(delta(id,expected)<0){
             // Normal tail parity for a delivered frame is not a late lost frame.
             for(auto& skip:skippedIds)if(skip.valid&&skip.id==id){
-                lateSkippedPackets++;if(!skip.seen){skip.seen=true;lateSkippedFrames++;}break;
+                lateSkippedPackets++;if(!skip.seen){skip.seen=true;lateSkippedFrames++;recentLate=Clock::now();}break;
             }
             return;
         }
@@ -358,7 +372,7 @@ struct Engine {
         pendingMax=std::max<int64_t>(pendingMax,pending.size());
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
-        repaired+=f.add(idx,parity,b+HEADER,n-HEADER);
+        if(!f.complete()) { f.last=Clock::now();repaired+=f.add(idx,parity,b+HEADER,n-HEADER); }
     }
     std::unique_ptr<Frame> nextFrame(bool allowSkip=true,bool queuedDatagrams=false){
         if(!haveExpected)return nullptr;
@@ -367,6 +381,12 @@ struct Engine {
             auto f=std::make_unique<Frame>(it->second->finish());
             const bool good=crc32(f->data.data(),f->data.size())==it->second->crc;
             assemblyMaxUs=std::max<int64_t>(assemblyMaxUs,std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-it->second->first).count());
+            if(good) {
+                const auto sample=std::chrono::duration_cast<std::chrono::microseconds>(it->second->last-it->second->first).count();
+                const auto bounded=std::clamp<int64_t>(sample,0,80000);
+                assemblyEwmaUs=assemblySamples==0?bounded:(assemblyEwmaUs*7+bounded)/8;
+                if(assemblySamples<1000)assemblySamples++;
+            }
             pending.erase(it);expected++;gap={};
             if(!good){invalid++;losses++;crcFailed++;rememberSkip(f->id,1);return nextFrame(allowSkip,queuedDatagrams);}
             if(firstDelivered<0)firstDelivered=f->id;
@@ -379,11 +399,11 @@ struct Engine {
         auto now=Clock::now();
         if(best!=pending.end()&&gap==Clock::time_point{})gap=best->second->first;
         const auto grace=queuedDatagrams?QUEUED_DATAGRAM_GRACE:0ms;
-        const bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?KEY_FRAME_WAIT:DELTA_FRAME_WAIT)+grace;
+        const bool expired=it!=pending.end()&&now-it->second->first>recoveryWait((it->second->flags&KEY)!=0,false,now)+grace;
         // A confirmed >=100 ms kernel silence followed by a forward RTP hole
         // is not ordinary reordering. Still allow a bounded catch-up window.
         const bool blackoutGap=lastBlackout!=Clock::time_point{}&&gap>=lastBlackout&&gap-lastBlackout<=35ms;
-        const auto missingWait=blackoutGap?12ms:MISSING_FRAME_WAIT;
+        const auto missingWait=blackoutGap?12ms:recoveryWait(false,true,now);
         const bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>missingWait+grace;
         // The map is bounded by the number of assemblies, not the numerical ID
         // distance. Under pressure skip only to the oldest available successor;

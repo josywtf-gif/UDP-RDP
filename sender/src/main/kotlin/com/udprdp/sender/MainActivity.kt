@@ -291,12 +291,12 @@ class MainActivity: Activity() {
         profile.full(summary)
         profile.space(10)
         val profiles = line()
-        listOf("Быстрый", "Стабильный", "Качество").forEachIndexed { index, name ->
+        listOf("Авто", "Стабильный", "Качество").forEachIndexed { index, name ->
             val choice = button(name) {
                 when (index) {
-                    0 -> preset(2, 3, 10)
+                    0 -> preset(0, 1, 14)
                     1 -> preset(1, 1, 12)
-                    else -> preset(0, 0, 16)
+                    else -> preset(0, 0, 18)
                 }
                 refreshSummary()
             }.apply { textSize = 12f; minWidth = 0; minimumWidth = 0; setPadding(dp(3), dp(8), dp(3), dp(8)) }
@@ -328,13 +328,13 @@ class MainActivity: Activity() {
         options.space(10)
         val video = section(options, "Видео", "Кодек, разрешение, FPS и битрейт", true)
         codec = spinner(video, "Аппаратный кодек", supported.map { if (it == "video/avc") "H.264 / AVC" else "H.265 / HEVC" }, "codec")
-        resolution = spinner(video, "Разрешение (длинная сторона)", listOf("Оригинал ≤ 1440", "1080", "720"), "resolution", 1)
+        resolution = spinner(video, "Разрешение (длинная сторона)", listOf("Оригинал ≤ 1440", "1080", "720"), "resolution", 0)
         fps = spinner(video, "Частота кадров", listOf("30", "60", "90", "120"), "fps", 1)
         val rate = label("", 16f, Color.WHITE, true)
         video.full(rate)
         bitrate = SeekBar(this).apply {
             max = 48
-            progress = prefs.getInt("bitrate_v3", 12).coerceIn(2, 50) - 2
+            progress = prefs.getInt("bitrate_v3", 14).coerceIn(2, 50) - 2
             rate.text = "Битрейт: " + (progress + 2) + " Мбит/с"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
@@ -364,7 +364,7 @@ class MainActivity: Activity() {
         val receiver = section(options, "Воспроизведение на ТВ", "Декодер, вывод, Wi-Fi и звук")
         tvLow = toggle(receiver, "Низкая задержка декодера", "tv_low", true)
         tvSurface = toggle(receiver, "SurfaceView (выкл. — TextureView)", "tv_surface", true)
-        tvBalanced = toggle(receiver, "Плавность VSync", "tv_balanced", false)
+        tvBalanced = toggle(receiver, "Адаптивная плавность кадров", "tv_balanced", true)
         tvWifi = toggle(receiver, "Wi-Fi High Performance (ТВ с Android до 14)", "tv_wifi_high", false)
         tvMute = toggle(receiver, "Отключить звук на ТВ", "tv_mute", false)
 
@@ -445,12 +445,8 @@ class MainActivity: Activity() {
         val network = listOf("RTP / RS FEC", "TCP", "UDP XOR", "RTP Smooth")
             .getOrElse(transport.selectedItemPosition) { "—" }
         summary.text = "$res · $rate FPS · $coding\n${bitrate.progress + 2} Мбит/с · $network"
-        val chosen = when {
-            resolution.selectedItemPosition == 2 && fps.selectedItemPosition == 3 && bitrate.progress + 2 == 10 -> 0
-            resolution.selectedItemPosition == 1 && fps.selectedItemPosition == 1 && bitrate.progress + 2 == 12 -> 1
-            resolution.selectedItemPosition == 0 && fps.selectedItemPosition == 0 && bitrate.progress + 2 == 16 -> 2
-            else -> -1
-        }
+        val chosen = selectedProfile()
+        if (chosen == 0) summary.text = "Авто · по возможностям устройств\nДо 1440 · до 60 FPS · адаптивный битрейт"
         presetButtons.forEachIndexed { index, choice -> setButtonStyle(choice, chosen == index) }
     }
     private fun refreshConnection() {
@@ -528,9 +524,19 @@ class MainActivity: Activity() {
     override fun onBackPressed() {
         if (page != 0) showPage(0) else super.onBackPressed()
     }
+    private fun selectedProfile():Int = when {
+        resolution.selectedItemPosition == 0 && fps.selectedItemPosition == 1 && bitrate.progress + 2 == 14 && transport.selectedItemPosition == 0 -> 0
+        resolution.selectedItemPosition == 1 && fps.selectedItemPosition == 1 && bitrate.progress + 2 == 12 -> 1
+        resolution.selectedItemPosition == 0 && fps.selectedItemPosition == 0 && bitrate.progress + 2 == 18 -> 2
+        else -> -1
+    }
     private fun preset(res:Int,rate:Int,mbps:Int) {
         resolution.setSelection(res); fps.setSelection(rate); bitrate.progress=mbps-2
         mode.setSelection(0); transport.setSelection(0); adaptive.isChecked=true; key.setSelection(4); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
+        tvLow.isChecked=true; tvSurface.isChecked=true; tvBalanced.isChecked=mbps!=12
+        encoderHeadroom.isChecked=false; videoQos.isChecked=false; qpGuard.isChecked=true
+        val preferred=supported.indexOf(if(mbps==18) "video/hevc" else "video/avc")
+        if(preferred>=0)codec.setSelection(preferred)
         save()
     }
     private fun captureIntent():Intent =
@@ -578,7 +584,7 @@ class MainActivity: Activity() {
         val address=pendingAddress ?: return
         if(supported.isEmpty()) { pendingAddress=null;refreshConnection();return }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
-            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address)
+            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("autoProfile",selectedProfile()==0)
             .putExtra("transport",listOf("native","tcp","legacy","native_smooth")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])

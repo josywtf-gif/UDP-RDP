@@ -73,7 +73,10 @@ class MainActivity:Activity() {
             receiverError="Связь не восстановлена за 15 секунд"
             stopSession(true);return
         }
-        if(state.videoStalled && !videoStallVisible)player?.requestRecovery()
+        if(state.videoStalled && !videoStallVisible) {
+            android.util.Log.w("UDP-RDP","Video stall: sequence=${player?.receivedSequence}; lastRender=$rendered")
+            player?.requestRecovery()
+        }
         videoStallVisible=state.videoStalled
         if(state.recovering && (!recoveryVisible || now-lastRecoveryRequest>=1000)) {
             val current=spec
@@ -154,7 +157,8 @@ class MainActivity:Activity() {
                         val id=j.optString("session")
                         if(id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
                             (session==null || (session==id && peer?.address==from.address))) {
-                            val answer=CodecNegotiation.answer(j,decoders)
+                            @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
+                            val answer=CodecNegotiation.answer(j,decoders).put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
                             runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
                         }
                         continue
@@ -203,7 +207,7 @@ class MainActivity:Activity() {
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
                 spec=next; fit?.setSize(next.width,next.height)
-                compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
+                compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
                 restartPlayback()
             } else {
                 spec=next

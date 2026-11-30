@@ -96,6 +96,9 @@ class StreamService:Service() {
     private var configurationSerial=0
     private var networkReady=false
     private var controlStarted=false
+    @Volatile private var attachedGeneration=0
+    @Volatile private var attachedAtMs=0L
+    private var startupRetried=false
     private data class EncoderChoice(val info:MediaCodecInfo,val mode:VideoMode)
     private var selectedEncoder:EncoderChoice?=null
     private val videoSequence=java.util.concurrent.atomic.AtomicLong()
@@ -152,8 +155,19 @@ class StreamService:Service() {
                     reply.optInt("capSchema")!=CodecNegotiation.SCHEMA)continue
                 val accepted=reply.optJSONArray("accepted") ?: continue
                 val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
-                val choice=available.indices.firstOrNull { it in indices }
-                    ?: error("Устройства не имеют общего аппаратного режима видео")
+                val acceptedIndices=available.indices.filter { it in indices }
+                val choice=if(options?.getBooleanExtra("autoProfile",false)==true && acceptedIndices.isNotEmpty()) {
+                    val refresh=reply.optDouble("refreshHz",60.0).coerceIn(24.0,240.0)
+                    val panel=reply.optInt("displayLong",1080).coerceIn(480,4096)
+                    val targetFps=if(refresh>=50)60 else 30
+                    val targetLong=if(panel>=1440 && refresh>=50 && max(w,h)>=1440)1440 else minOf(1080,panel)
+                    acceptedIndices.maxByOrNull { index ->
+                        val m=available[index].mode
+                        val size=max(m.width,m.height)
+                        val sizePenalty=kotlin.math.abs(size-targetLong)/8 + if(size>targetLong+32)100 else 0
+                        -kotlin.math.abs(m.fps-targetFps)*12-sizePenalty+if(m.mime=="video/avc")1 else 0
+                    } ?: error("Нет общего аппаратного режима")
+                } else acceptedIndices.firstOrNull() ?: error("Устройства не имеют общего аппаратного режима видео")
                 return available[choice] to "confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice"
             }
         }
@@ -163,6 +177,8 @@ class StreamService:Service() {
     private fun scheduleConfiguration(w:Int,h:Int) {
         if(!active.get() || w<=0 || h<=0)return
         wantedW=w;wantedH=h
+        startupRetried=false
+        val requestedAt=SystemClock.elapsedRealtime()
         if(!networkReady)return
         val serial=++configurationSerial
         thread(name="codec-negotiation") {
@@ -173,6 +189,7 @@ class StreamService:Service() {
                     selectedEncoder=choice
                     sessionReport?.noteEncoder("Negotiation $detail; ${choice.mode}; requested=${options?.getStringExtra("codec")}/${options?.getIntExtra("cap",1080)}/${options?.getIntExtra("fps",60)}",generation+1)
                     runCatching {
+                        sessionReport?.noteEncoder("Resize negotiationMs=${SystemClock.elapsedRealtime()-requestedAt}; target=${w}x$h",generation+1)
                         reconfigure(w,h,"negotiated")
                         if(!controlStarted) { controlStarted=true;startControl();restartAudio() }
                     }.onFailure { fail(it) }
@@ -257,18 +274,23 @@ class StreamService:Service() {
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
         nativeTxStats="—"
         videoSequence.set(0)
+        attachedGeneration=0;attachedAtMs=0L
         encoderToken++; acknowledged=false; connected=false; requestSync.set(false); networkPressure.set(false); severeNetworkPressure.set(false); localPressure.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         encodeThread?.join(500)
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
         encoder=null; surface=null
-        val requestedBitrate=i.getIntExtra("bitrate",12000000)
+        val requestedBitrate=if(i.getBooleanExtra("autoProfile",false)) {
+            val pixels=width.toLong()*height*fps
+            val avc=(pixels*0.30).toInt().coerceIn(4_000_000,20_000_000)
+            if(mime=="video/hevc") (avc*0.8).toInt() else avc
+        } else i.getIntExtra("bitrate",12000000)
         val requestedCap=i.getIntExtra("cap",1080).coerceAtLeast(1)
         val requestedFps=i.getIntExtra("fps",60).coerceAtLeast(1)
         val requestedLong=minOf(requestedCap,max(w,h)).coerceAtLeast(1)
         val ratio=if(max(width,height)>=requestedLong-32) 1.0 else max(width,height).toDouble()/requestedLong
         val fpsRatio=min(1.0,fps.toDouble()/requestedFps)
-        val targetBitrate=(requestedBitrate*ratio*ratio*fpsRatio).toInt().coerceAtLeast(minOf(2_000_000,requestedBitrate))
+        val targetBitrate=(if(i.getBooleanExtra("autoProfile",false)) requestedBitrate else (requestedBitrate*ratio*ratio*fpsRatio).toInt()).coerceAtLeast(minOf(2_000_000,requestedBitrate))
             .coerceIn(vc.bitrateRange.lower,vc.bitrateRange.upper)
         actualBitrate=targetBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
         // Operating rate is a resource/performance hint, not the capture frame rate.
@@ -309,27 +331,40 @@ class StreamService:Service() {
         }
         // Retry rejected optional performance hints without changing the user FPS or bitrate.
         val codec=try { configure() } catch(first:Exception) {
-            if(configuredOperatingRate==fps && !qpConfigured) throw first
-            if(configuredOperatingRate!=fps) {
-                configuredOperatingRate=fps
-                format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
-            }
+            configuredOperatingRate=fps
+            format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
+            if(qpConfigured) { format.removeKey(MediaFormat.KEY_VIDEO_QP_I_MIN);qpConfigured=false }
             try { configure() } catch(second:Exception) {
-                if(!qpConfigured) throw second
-                format.removeKey(MediaFormat.KEY_VIDEO_QP_I_MIN);qpConfigured=false
+                // Optional hints are rejected by some vendor encoders. Keep hardware, size, rate and no B frames.
+                format.removeKey(MediaFormat.KEY_LOW_LATENCY);format.removeKey(MediaFormat.KEY_LATENCY)
+                format.removeKey(MediaFormat.KEY_OPERATING_RATE);format.removeKey(MediaFormat.KEY_PRIORITY)
+                configuredOperatingRate=0
+                sessionReport?.noteEncoder("Encoder optional hints rejected: ${second.message}",generation+1)
                 configure()
             }
         }
         encoder=codec
         val input=codec.createInputSurface(); surface=input; codec.start()
         val dpi=resources.displayMetrics.densityDpi
-        if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,input,null,handler)
-        else { display!!.resize(width,height,dpi); display!!.surface=input }
+        if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,handler)
+        else { display!!.resize(width,height,dpi) }
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
         spec?.let { sessionReport?.setStream(it) }
         sessionReport?.noteEncoder("${codec.name}; canonical=${codec.canonicalName}; hardware=${codec.codecInfo.isHardwareAccelerated}; softwareOnly=${codec.codecInfo.isSoftwareOnly}; vendor=${codec.codecInfo.isVendor}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; inputFormat=${runCatching { codec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
         encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower) }
+    }
+    // Do not feed the first picture into an encoder whose receiver is not ready yet.
+    // Attach once per generation, on the projection owner thread.
+    private fun attachCapture(gen:Int) {
+        if(!active.get() || spec?.generation!=gen || attachedGeneration==gen)return
+        runCatching {
+            val d=requireNotNull(display);val input=requireNotNull(surface)
+            d.surface=input
+            attachedGeneration=gen;attachedAtMs=SystemClock.elapsedRealtime()
+            requestSync.set(true)
+            sessionReport?.noteEncoder("Capture surface attached after decoder ACK",gen)
+        }.onFailure { fail(it) }
     }
     private data class OutgoingVideo(val bytes:ByteArray,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int)
     private fun drain(codec:MediaCodec,token:Int,targetBitrate:Int,codecMin:Int) {
@@ -398,7 +433,10 @@ class StreamService:Service() {
                         sourceDrops.addAndGet(1+sendQueue.size);sendEpoch.incrementAndGet(); sendQueue.clear(); sendFailed.set(true); localPressure.set(true); requestSync.set(true)
                         continue
                     }
-                    if(key) { workerNeedsKey=false;sentKeys.incrementAndGet() }
+                    if(key) {
+                        if(workerNeedsKey)sessionReport?.noteEncoder("First/resync IDR sent; afterAttachMs=${if(attachedAtMs>0)SystemClock.elapsedRealtime()-attachedAtMs else -1}",currentSpec.generation)
+                        workerNeedsKey=false;sentKeys.incrementAndGet()
+                    }
                     sentFrames.incrementAndGet()
                     maxSendMs=maxOf(maxSendMs,(System.nanoTime()-start)/1_000_000L)
                     frames++
@@ -437,6 +475,18 @@ class StreamService:Service() {
                 if(acknowledged && !wasAck) { needsKey=true;syncOutstanding=false;requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
+                if(acknowledged && !probeOnly && attachedGeneration==currentSpec.generation &&
+                    attachedAtMs>0 && now-attachedAtMs>=2200 && videoSequence.get()==0L) {
+                    handler.post {
+                        if(active.get() && token==encoderToken && !startupRetried && wantedW==sourceW && wantedH==sourceH && videoSequence.get()==0L) {
+                            startupRetried=true
+                            sessionReport?.noteEncoder("Startup recovery: no picture after capture attach",currentSpec.generation)
+                            runCatching { reconfigure(sourceW,sourceH,"startup_no_picture") }.onFailure { fail(it) }
+                        }
+                    }
+                    // Do not flood the main queue during a failed startup.
+                    attachedAtMs=0L
+                }
                 if(acknowledged && !probeOnly) {
                     val network=networkPressure.getAndSet(false)
                     val severe=severeNetworkPressure.getAndSet(false)
@@ -565,7 +615,7 @@ class StreamService:Service() {
                     val current=spec ?: break
                     val now=SystemClock.elapsedRealtime()
                     if(controlGeneration!=current.generation) {
-                        controlGeneration=current.generation;lastAck=now;highRttCount=0;remoteRecovering=false
+                        controlGeneration=current.generation;lastAck=now;lastStart=0L;highRttCount=0;remoteRecovering=false
                     }
                     val silence=now-lastAck
                     if(silence>=RecoveryWatch.TIMEOUT_MS) {
@@ -641,6 +691,8 @@ class StreamService:Service() {
                                         sessionReport?.noteEncoder("Reconnect: control restored",current.generation)
                                     }
                                     acknowledged=true;reconnecting=remoteRecovering;connected=!remoteRecovering;lastAck=SystemClock.elapsedRealtime()
+                                    val ackGeneration=j.optInt("generation")
+                                    if(attachedGeneration!=ackGeneration)handler.post { attachCapture(ackGeneration) }
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
                                     if(t0>0 && t1>0 && t2>=t1 && rtt>=0) {

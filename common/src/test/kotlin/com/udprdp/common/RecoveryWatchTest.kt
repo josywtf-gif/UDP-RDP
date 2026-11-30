@@ -29,6 +29,15 @@ class RecoveryWatchTest {
         w.heartbeat(15100,0,0,false)
         assertTrue(w.status(15100,0).expired)
     }
+    @Test fun generationRetryDoesNotExtendInitialDeadline() {
+        val w=RecoveryWatch();w.reset(100)
+        w.heartbeat(2200,0,0,false)
+        assertTrue(w.status(2200,0).recovering)
+        w.nextGeneration(2400)
+        w.heartbeat(15099,0,0,false)
+        assertFalse(w.status(15099,0).expired)
+        assertTrue(w.status(15100,0).expired)
+    }
     @Test fun asymmetricControlLoss() {
         val w=RecoveryWatch();w.reset(100)
         w.heartbeat(2100,1,200,false,2000)

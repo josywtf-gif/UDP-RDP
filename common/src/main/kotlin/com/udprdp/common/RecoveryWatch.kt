@@ -20,6 +20,13 @@ class RecoveryWatch {
         lastControl=now;initialPictureSince=now;remoteLostSince=null;lastRender=0;lastSequence=null;demandSince=null
         latestDemand=0;demandChanges=0;stalledSince=null
     }
+    /** A retry before the first picture must not extend the 15 second deadline. */
+    fun nextGeneration(now:Long) {
+        val pending=lastRender==0L
+        val previous=initialPictureSince
+        reset(now)
+        if(pending)initialPictureSince=previous
+    }
     private fun rendered(at:Long) {
         if(at>lastRender) {
             lastRender=at;demandSince=null;demandChanges=0;stalledSince=null
@@ -51,7 +58,8 @@ class RecoveryWatch {
         val videoAge=stalledSince?.let { now-it } ?: 0L
         val remoteAge=remoteLostSince?.let { now-it } ?: 0L
         val initialExpired=lastRender==0L && now-initialPictureSince>=TIMEOUT_MS
-        return State(controlAge>=SHOW_MS||remoteLostSince!=null||stalledSince!=null,
+        val initialStall=lastRender==0L && now-initialPictureSince>=SHOW_MS
+        return State(controlAge>=SHOW_MS||remoteLostSince!=null||stalledSince!=null||initialStall,
             controlAge>=TIMEOUT_MS||remoteAge>=TIMEOUT_MS||videoAge>=TIMEOUT_MS||initialExpired,stalledSince!=null)
     }
 }

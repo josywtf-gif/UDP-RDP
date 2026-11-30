@@ -83,7 +83,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     stage="start";instance.start()
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -121,7 +121,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     fun start() {
         active.set(true)
         if(balanced) main.post { if(active.get()) Choreographer.getInstance().postFrameCallback(frameCallback) }
-        if(Build.VERSION.SDK_INT>=30) runCatching { surface.setFrameRate(spec.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
+        if(Build.VERSION.SDK_INT>=30) runCatching { surface.setFrameRate(if(balanced)0f else spec.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
         vt=thread(name="video-decode") { videoLoop() }
         at=thread(name="audio-playback") { audioLoop() }
     }
@@ -186,6 +186,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val out=MediaCodec.BufferInfo()
                 val pacer=FramePacer(spec.fps,refreshRate)
                 var pacedEpoch=-1
+                var lastHint=0f
+                var lastHintAt=0L
                 try {
                     while(active.get() && workers.get()) {
                         var worked=false
@@ -212,7 +214,18 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val now=System.nanoTime()
                                     if(pacedEpoch!=m.epoch) { pacer.reset(); pacedEpoch=m.epoch }
                                     val target=pacer.target(now,if(m.sourcePtsUs>0) m.sourcePtsUs else pts,vsync.get(),balanced)
-                                    if(balanced) d.releaseOutputBuffer(latest,target) else d.releaseOutputBuffer(latest,true)
+                                    if(balanced) {
+                                        val hint=pacer.estimatedFps
+                                        if(Build.VERSION.SDK_INT>=30 && hint!=lastHint && now-lastHintAt>=1_000_000_000L) {
+                                            lastHint=hint;lastHintAt=now
+                                            main.post { if(active.get() && surface.isValid)runCatching {
+                                                if(Build.VERSION.SDK_INT>=31)surface.setFrameRate(hint,Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
+                                                else surface.setFrameRate(hint,Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+                                                android.util.Log.i("UDP-RDP","Source cadence=$hint; display=$refreshRate; adaptive pacing")
+                                            } }
+                                        }
+                                        d.releaseOutputBuffer(latest,target)
+                                    } else d.releaseOutputBuffer(latest,true)
                                     firstFrameReleased=true
                                     lastFrameReleasedMs=SystemClock.elapsedRealtime()
                                     workingDecoder=configuredDecoder

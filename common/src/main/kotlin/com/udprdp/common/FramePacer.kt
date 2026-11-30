@@ -1,26 +1,55 @@
 package com.udprdp.common
 
-/** Optional one-frame pacing. Distinct slots at the display cadence; no future backlog. */
+/** Source-clock pacing with a bounded delay, never accumulating vsync rounding error.
+ * Learn actual capture cadence from PTS, not network arrival times. */
 class FramePacer(fps:Int,refreshRate:Float) {
-    private val frameNs=1_000_000_000L/fps.coerceAtLeast(1)
+    private val nominal=1_000_000L/fps.coerceAtLeast(1)
     private val displayNs=(1_000_000_000.0/refreshRate.coerceIn(24f,240f)).toLong()
-    private var lastTarget=0L
+    private val intervals=LongArray(16)
+    private var count=0
+    private var cursor=0
     private var lastPts=-1L
-    fun reset(){lastTarget=0;lastPts=-1}
+    private var anchorPts=-1L
+    private var anchorNs=0L
+    private var lastTarget=0L
+    var estimatedFps=0f
+        private set
+    fun reset(){count=0;cursor=0;lastPts=-1;anchorPts=-1;anchorNs=0;lastTarget=0;estimatedFps=0f}
     fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean):Long {
         if(!balanced) { reset();return now }
-        val period=maxOf(frameNs,displayNs)
-        val step=if(lastPts>=0 && ptsUs>lastPts)
-            ((ptsUs-lastPts).coerceAtMost(1_000_000L)*1000).coerceIn(period/2,period*2)
-            else period
-        val desired=if(lastTarget>0 && now-lastTarget<period*2) maxOf(now,lastTarget+step) else now
-        val due=desired.coerceAtMost(now+frameNs)
-        // Release just before the upcoming display tick rather than at its deadline.
+        val step=if(lastPts>=0)ptsUs-lastPts else 0L
+        if(step<=0 || step>250_000) {
+            anchorPts=-1;lastTarget=0
+            if(step>250_000 || step<0) { count=0;cursor=0;estimatedFps=0f }
+        } else if(step in 6_000..90_000) {
+            intervals[cursor]=step;cursor=(cursor+1)%intervals.size
+            count=minOf(count+1,intervals.size)
+            if(count>=12) {
+                val sorted=intervals.copyOf(count).apply { sort() }
+                val median=sorted[count/2]
+                val stable=sorted.count { kotlin.math.abs(it-median)<=median/8 }>=count*3/4
+                estimatedFps=if(stable) {
+                    val measured=1_000_000f/median
+                    val closest=listOf(24f,25f,30f,50f,60f,90f,120f).minByOrNull { kotlin.math.abs(it-measured) } ?: measured
+                    if(kotlin.math.abs(closest-measured)<=closest*0.06f)closest else 0f
+                } else 0f
+            }
+        }
+        lastPts=ptsUs
+        val periodUs=if(estimatedFps>0)(1_000_000f/estimatedFps).toLong() else nominal
+        val budget=if(periodUs>=30_000)18_000_000L else 9_000_000L
+        if(anchorPts<0) { anchorPts=ptsUs;anchorNs=now+budget/2 }
+        var due=anchorNs+(ptsUs-anchorPts)*1000
+        if(due<now-budget || due>now+budget) {
+            anchorPts=ptsUs;anchorNs=now+budget/2;due=anchorNs
+        }
+        // Keep the source timeline separate from display phase; do not add one vsync every frame.
         val phase=if(vsyncNs>0 && now-vsyncNs in 0..500_000_000L) {
-            val next=vsyncNs+((due-vsyncNs+displayNs-1).coerceAtLeast(0)/displayNs)*displayNs
-            (next-2_000_000L).coerceAtLeast(now)
+            val next=vsyncNs+((due-vsyncNs+displayNs/2).coerceAtLeast(0)/displayNs)*displayNs
+            next-2_000_000L
         } else due
-        val target=phase.coerceAtMost(now+frameNs)
-        lastPts=ptsUs;lastTarget=target;return target
+        val target=maxOf(now,lastTarget,phase).coerceAtMost(now+budget)
+        lastTarget=target
+        return target
     }
 }
