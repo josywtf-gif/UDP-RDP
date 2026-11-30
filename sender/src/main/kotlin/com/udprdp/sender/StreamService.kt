@@ -357,7 +357,7 @@ class StreamService:Service() {
     // Do not feed the first picture into an encoder whose receiver is not ready yet.
     // Attach once per generation, on the projection owner thread.
     private fun attachCapture(gen:Int) {
-        if(!active.get() || spec?.generation!=gen || attachedGeneration==gen)return
+        if(!active.get() || spec?.generation!=gen || attachedGeneration==gen || SystemClock.elapsedRealtime()<probeOnlyUntil)return
         runCatching {
             val d=requireNotNull(display);val input=requireNotNull(surface)
             d.surface=input
@@ -647,6 +647,7 @@ class StreamService:Service() {
                     }
                     if(probeOnlyUntil!=0L && now>=probeOnlyUntil) {
                         probeOnlyUntil=0L;requestSync.set(true)
+                        handler.post { attachCapture(current.generation) }
                         sessionReport?.noteEncoder("Probe-only endUs=${System.nanoTime()/1000}",current.generation)
                     }
                     if(now-lastStart>=250) {
@@ -692,7 +693,7 @@ class StreamService:Service() {
                                     }
                                     acknowledged=true;reconnecting=remoteRecovering;connected=!remoteRecovering;lastAck=SystemClock.elapsedRealtime()
                                     val ackGeneration=j.optInt("generation")
-                                    if(attachedGeneration!=ackGeneration)handler.post { attachCapture(ackGeneration) }
+                                    if(attachedGeneration!=ackGeneration && SystemClock.elapsedRealtime()>=probeOnlyUntil)handler.post { attachCapture(ackGeneration) }
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
                                     if(t0>0 && t1>0 && t2>=t1 && rtt>=0) {

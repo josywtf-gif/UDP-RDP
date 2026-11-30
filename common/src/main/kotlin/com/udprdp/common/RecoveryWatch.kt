@@ -27,6 +27,13 @@ class RecoveryWatch {
         reset(now)
         if(pending)initialPictureSince=previous
     }
+    /** Restarting the decoder cannot buy a new timeout for an existing stall. */
+    fun retryPlayback(now:Long) {
+        val started=stalledSince ?: if(lastRender==0L)initialPictureSince else now
+        reset(now)
+        initialPictureSince=started
+    }
+    fun videoStallAge(now:Long):Long = stalledSince?.let { (now-it).coerceAtLeast(0) } ?: 0L
     private fun rendered(at:Long) {
         if(at>lastRender) {
             lastRender=at;demandSince=null;demandChanges=0;stalledSince=null

@@ -59,6 +59,7 @@ class MainActivity:Activity() {
     private var recoveryVisible=false
     private var videoStallVisible=false
     private var lastRecoveryRequest=0L
+    private var decoderRestarted=false
     private var probeOnly=false
     private var cachedDecoder=""
     private val decoderPrefs by lazy { getSharedPreferences("decoder_compatibility",MODE_PRIVATE) }
@@ -78,6 +79,13 @@ class MainActivity:Activity() {
             player?.requestRecovery()
         }
         videoStallVisible=state.videoStalled
+        if(state.videoStalled && recovery.videoStallAge(now)>=4000L && !decoderRestarted && output?.isValid==true) {
+            decoderRestarted=true
+            recovery.retryPlayback(now)
+            android.util.Log.w("UDP-RDP","Persistent video stall: restart decoder once")
+            restartPlayback()
+            return
+        }
         if(state.recovering && (!recoveryVisible || now-lastRecoveryRequest>=1000)) {
             val current=spec
             if(current!=null)reply("idr",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation)
@@ -198,7 +206,7 @@ class MainActivity:Activity() {
         if(session==null) {
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
-            compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
+            compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
@@ -207,7 +215,7 @@ class MainActivity:Activity() {
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
                 spec=next; fit?.setSize(next.width,next.height)
-                compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
+                compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
                 restartPlayback()
             } else {
                 spec=next
@@ -324,6 +332,13 @@ class MainActivity:Activity() {
                         decoderHistory=("$info; retry: $reason;").take(260)
                         compatibilityAttempt=true
                         diagnostic?.text="UDP-RDP · совместимый режим декодера…"
+                        recovery.retryPlayback(SystemClock.elapsedRealtime())
+                        restartPlayback()
+                    } else if(e is Playback.DecoderFailure && e.rendered && !decoderRestarted && output?.isValid==true) {
+                        decoderRestarted=true
+                        decoderHistory=("$info; runtime retry: $reason;").take(260)
+                        recovery.retryPlayback(SystemClock.elapsedRealtime())
+                        loading?.visibility=View.VISIBLE
                         restartPlayback()
                     } else {
                         receiverError=reason

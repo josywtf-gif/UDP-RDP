@@ -239,4 +239,18 @@ static void pacingChargesElapsedWork(){
     tx.burstStarted=Clock::now()-10ms;
     tx.finishBurst();assert(tx.nextPacketBurst<Clock::now());
 }
-int main(){roundTrip(false,true);assert(smoothRate(400000,8000000,40000,false)<smoothRate(400000,8000000,16667,false));assert(smoothRate(10000000,12000000,16667,true)==140000000);confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+static void adaptiveRecoveryDeadlineBounds(){
+    Engine rx;
+    auto now=Clock::now();
+    assert(rx.recoveryWait(false,true,now)==50ms);
+    rx.assemblySamples=12;rx.assemblyEwmaUs=1000;
+    assert(rx.recoveryWait(false,true,now)==37ms);
+    rx.recentLate=now;
+    assert(rx.recoveryWait(false,true,now)==57ms);
+    rx.assemblyEwmaUs=80000;
+    assert(rx.recoveryWait(false,true,now)==85ms);
+    assert(rx.recoveryWait(false,false,now)==105ms);
+    assert(rx.recoveryWait(true,false,now)==140ms);
+}
+int main(){
+    adaptiveRecoveryDeadlineBounds();roundTrip(false,true);assert(smoothRate(400000,8000000,40000,false)<smoothRate(400000,8000000,16667,false));assert(smoothRate(10000000,12000000,16667,true)==140000000);confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

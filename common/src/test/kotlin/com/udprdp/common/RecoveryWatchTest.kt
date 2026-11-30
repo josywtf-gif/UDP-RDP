@@ -38,6 +38,15 @@ class RecoveryWatchTest {
         assertFalse(w.status(15099,0).expired)
         assertTrue(w.status(15100,0).expired)
     }
+    @Test fun decoderRetryKeepsOriginalStallDeadline() {
+        val w=RecoveryWatch();w.reset(100);w.heartbeat(100,0,100,false)
+        repeat(17){i->w.heartbeat(350+i*250L,(i+1).toLong(),100,false)}
+        assertTrue(w.status(4350,100).videoStalled)
+        w.retryPlayback(4350)
+        w.heartbeat(15349,17,0,false)
+        assertFalse(w.status(15349,0).expired)
+        assertTrue(w.status(15350,0).expired)
+    }
     @Test fun asymmetricControlLoss() {
         val w=RecoveryWatch();w.reset(100)
         w.heartbeat(2100,1,200,false,2000)
