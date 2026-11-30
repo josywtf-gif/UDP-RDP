@@ -498,7 +498,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val b=ByteArray(Wire.MTU)
             while(active.get()) {
                 val p=DatagramPacket(b,b.size)
-                try { s.receive(p) } catch(_:SocketTimeoutException) { continue }
+                try { s.receive(p) } catch(_:SocketTimeoutException) {
+                    if(!audioWanted && written!=0L) { flush();baseTime=0L }
+                    continue
+                }
                 if(p.address!=host || p.length<=16 || (p.length-16)%4!=0) continue
                 val bb=ByteBuffer.wrap(b,0,p.length)
                 if(bb.int!=Wire.MAGIC) continue

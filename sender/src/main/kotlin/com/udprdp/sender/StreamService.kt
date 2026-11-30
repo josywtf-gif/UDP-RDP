@@ -214,7 +214,16 @@ class StreamService:Service() {
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         when(i?.action) {
             STOP -> { endReason="Остановка на смартфоне";stopSelf() }
-            AUDIO -> if(active.get()) { audioEnabled=i.getBooleanExtra("audio",false); spec=spec?.copy(audio=audioEnabled); restartAudio() }
+            AUDIO -> if(active.get()) {
+                val enabled=i.getBooleanExtra("audio",false) &&
+                    checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED
+                if(audioEnabled!=enabled) {
+                    audioEnabled=enabled
+                    spec=spec?.copy(audio=enabled)
+                    sessionReport?.noteEncoder("Audio transmission enabled=$enabled",spec?.generation ?: generation)
+                    restartAudio()
+                }
+            }
             START -> if(!active.get()) {
                 foreground()
                 try {
@@ -766,7 +775,7 @@ class StreamService:Service() {
                 while(active.get() && token==audioToken) {
                     val n=record.read(pcm,0,pcm.size,AudioRecord.READ_BLOCKING)
                     if(n<=0) continue
-                    if(acknowledged && n%4==0) {
+                    if(active.get() && token==audioToken && audioEnabled && acknowledged && SystemClock.elapsedRealtime()>=probeOnlyUntil && n%4==0) {
                         val bytes=ByteBuffer.allocate(16+n).putInt(Wire.MAGIC).putInt(audioId.incrementAndGet()).putLong(SystemClock.elapsedRealtimeNanos()).put(pcm,0,n).array()
                         runCatching { Wire.send(audioSocket!!,host!!,Wire.AUDIO,bytes) }
                     }

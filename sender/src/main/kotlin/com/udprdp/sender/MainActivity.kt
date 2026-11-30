@@ -35,7 +35,6 @@ class MainActivity: Activity() {
     private lateinit var low: Switch
     private lateinit var noB: Switch
     private lateinit var realtime: Switch
-    private lateinit var audio: Switch
     private lateinit var adaptive: Switch
     private lateinit var qpGuard: Switch
     private lateinit var encoderHeadroom: Switch
@@ -72,7 +71,7 @@ class MainActivity: Activity() {
     private lateinit var tvSurface: Switch
     private lateinit var tvWifi: Switch
     private lateinit var tvBalanced: Switch
-    private lateinit var tvMute: Switch
+    private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
     private val deviceButtons = linkedMapOf<String, Button>()
@@ -222,7 +221,10 @@ class MainActivity: Activity() {
         root.full(this)
     }
     private fun scrolling(parent: LinearLayout): LinearLayout {
-        val body = stack().apply { setPadding(dp(18), dp(4), dp(18), dp(12)) }
+        val body = stack().apply {
+            gravity=Gravity.CENTER_VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+        }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
@@ -252,7 +254,17 @@ class MainActivity: Activity() {
         super.onCreate(savedInstanceState)
         updater = Updater(this, "UDP-RDP-sender.apk")
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        screen = stack().apply {
+        // Center the entire page on wider phone/tablet windows without stretching cards.
+        screen = object : LinearLayout(this) {
+            override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int) {
+                val available=(View.MeasureSpec.getSize(widthMeasureSpec)-paddingLeft-paddingRight).coerceAtLeast(0)
+                val pageWidth=minOf(available,dp(600))
+                for(index in 0 until childCount) getChildAt(index).layoutParams.width=pageWidth
+                super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+            }
+        }.apply {
+            orientation=LinearLayout.VERTICAL
+            gravity=Gravity.CENTER_HORIZONTAL
             setBackgroundColor(backgroundColor)
             isFocusableInTouchMode = true
         }
@@ -311,16 +323,6 @@ class MainActivity: Activity() {
             gravity=Gravity.CENTER_VERTICAL or Gravity.START
             setCompoundDrawablesWithIntrinsicBounds(0,0,com.udprdp.common.R.drawable.ui_next,0)
         })
-        val sound = card(main, "Звук")
-        audio = toggle(sound, "Передавать звук игры", "audio", true)
-        audio.setOnCheckedChangeListener { _, checked ->
-            prefs.edit().putBoolean("audio", checked).apply()
-            if (StreamService.running) {
-                if (checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 12)
-                else startService(Intent(this, StreamService::class.java).setAction(StreamService.AUDIO).putExtra("audio", checked))
-            }
-        }
         header(settings, "Видео и сеть", "Параметры трансляции", "Назад") { showPage(0) }
         val options = scrolling(settings)
         settingsNotice = label("", 13f, accentColor)
@@ -362,7 +364,20 @@ class MainActivity: Activity() {
         tvSurface = toggle(receiver, "SurfaceView (выкл. — TextureView)", "tv_surface", true)
         tvBalanced = toggle(receiver, "Адаптивная плавность кадров", "tv_balanced", true)
         tvWifi = toggle(receiver, "Wi-Fi High Performance (ТВ с Android до 14)", "tv_wifi_high", false)
-        tvMute = toggle(receiver, "Отключить звук на ТВ", "tv_mute", false)
+        // Preserve the effective old preference: either old switch could disable audio.
+        if(!prefs.contains("transmit_audio")) {
+            prefs.edit().putBoolean("transmit_audio",prefs.getBoolean("audio",true) && !prefs.getBoolean("tv_mute",false))
+                .remove("audio").remove("tv_mute").apply()
+        }
+        transmitAudio=toggle(receiver,"Передача звука","transmit_audio",true)
+        transmitAudio.setOnCheckedChangeListener { _, checked ->
+            prefs.edit().putBoolean("transmit_audio",checked).apply()
+            if(StreamService.running) {
+                if(checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
+                    requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),12)
+                else startService(Intent(this,StreamService::class.java).setAction(StreamService.AUDIO).putExtra("audio",checked))
+            }
+        }
 
         header(appSettings, "Настройки", "Диагностика и приложение", "Назад") { showPage(0) }
         val appOptions = scrolling(appSettings)
@@ -506,7 +521,7 @@ class MainActivity: Activity() {
             }
             if(deviceDetails[host]?.text?.toString()!=secondary)deviceDetails[host]?.text=secondary
         }
-        val notice=if(running) "Изменения применятся при следующем запуске." else "Настройки сохраняются автоматически."
+        val notice=if(running) "Звук меняется сразу. Остальные параметры — при следующем запуске." else "Настройки сохраняются автоматически."
         if(settingsNotice.text.toString()!=notice)settingsNotice.text=notice
     }
 
@@ -545,10 +560,10 @@ class MainActivity: Activity() {
         prefs.edit().remove("ip").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
-            .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked)
+            .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
-            .putBoolean("tv_mute",tvMute.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
+            .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
             .putBoolean("save_report",saveReport.isChecked).apply()
     }
     private fun begin(address:String) {
@@ -564,15 +579,16 @@ class MainActivity: Activity() {
         captureRequested = true
         pendingAddress = address
         refreshConnection()
-        if(audio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),11)
+        if(transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),11)
         else startActivityForResult(captureIntent(),20)
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
         super.onRequestPermissionsResult(code,permissions,results)
-        if(code==11) { if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED) audio.isChecked=false; startActivityForResult(captureIntent(),20) }
+        if(code==11) { if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED) transmitAudio.isChecked=false; startActivityForResult(captureIntent(),20) }
         if(code==12) {
-            if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED) startService(Intent(this,StreamService::class.java).setAction(StreamService.AUDIO).putExtra("audio",true))
-            else audio.isChecked=false
+            if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED) {
+                if(StreamService.running && transmitAudio.isChecked) startService(Intent(this,StreamService::class.java).setAction(StreamService.AUDIO).putExtra("audio",true))
+            } else transmitAudio.isChecked=false
         }
     }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
@@ -587,10 +603,10 @@ class MainActivity: Activity() {
             .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
-            .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",audio.isChecked)
+            .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",selectedProfile()==0 || tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
-            .putExtra("tvMute",tvMute.isChecked).putExtra("tvOverlay",tvOverlay.isChecked)
+            .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
             .putExtra("saveReport",saveReport.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         startForegroundService(i); refreshConnection()
