@@ -88,22 +88,24 @@ object Wire {
     fun sendVideoFrame(socket: DatagramSocket, host: InetAddress, id: Int, flags: Int,
                        data: ByteArray, bitrate: Int = 8_000_000, keepSending: () -> Boolean = { true }) {
         val packet = DatagramPacket(ByteArray(0), 0, host, VIDEO)
-        // Short bursts with a high peak rate: spread large IDRs without adding a frame queue.
-        val rate = (bitrate.toLong() * 4).coerceIn(48_000_000L, 120_000_000L)
+        // Pace packet bursts against one monotonic deadline. Do not accumulate
+        // Android scheduler oversleep at every burst, or large IDRs monopolize the sender.
+        val rate = (bitrate.toLong() * 5).coerceIn(80_000_000L, 120_000_000L)
         var burstBytes = 0L
         var burstPackets = 0
-        var burstStart = System.nanoTime()
+        var deadline = System.nanoTime()
         emit(id, flags, data, true) { bytes, n ->
             if (!keepSending() || Thread.currentThread().isInterrupted) return
-            if (burstPackets == 4) {
-                val deadline = burstStart + burstBytes * 8_000_000_000L / rate
+            if (burstPackets == 6) {
+                // Limit catch-up to 1 ms after a scheduler stall: never dump an entire frame at once.
+                deadline = maxOf(deadline, System.nanoTime() - 1_000_000L) +
+                    burstBytes * 8_000_000_000L / rate
                 var wait = deadline - System.nanoTime()
-                while (wait > 0 && !Thread.currentThread().isInterrupted) {
+                while (wait > 0 && keepSending() && !Thread.currentThread().isInterrupted) {
                     java.util.concurrent.locks.LockSupport.parkNanos(wait)
                     wait = deadline - System.nanoTime()
                 }
                 if (!keepSending() || Thread.currentThread().isInterrupted) return
-                burstStart = System.nanoTime()
                 burstBytes = 0
                 burstPackets = 0
             }
@@ -162,11 +164,15 @@ class Assembler(private val reorderNs: Long = 6_000_000L) {
             else if (parts[p.index] == null) { parts[p.index] = p.data; received++ }
             val repair = parity[first] ?: return 0
             val limit = minOf(count, first+group)
-            val missing = (first until limit).filter { parts[it] == null }
-            if (missing.size != 1) return 0
+            var missing = -1
+            for (i in first until limit) if (parts[i] == null) {
+                if (missing >= 0) return 0
+                missing = i
+            }
+            if (missing < 0) { parity.remove(first); return 0 }
             val lastSize = ByteBuffer.wrap(repair).short.toInt() and 65535
             if (lastSize !in 1..Wire.PAYLOAD || (limit != count && lastSize != Wire.PAYLOAD)) return 0
-            val m = missing[0]
+            val m = missing
             val size = if (m == limit-1) lastSize else Wire.PAYLOAD
             val data = repair.copyOfRange(2,2+size)
             for (i in first until limit) if (i != m) {
@@ -211,6 +217,18 @@ class Assembler(private val reorderNs: Long = 6_000_000L) {
         if (state?.complete() == true) {
             pending.remove(next); expected=next+1; gapSince=null
             return state.frame(next)
+        }
+        // A complete random-access picture can recover immediately; waiting for
+        // an older incomplete reference frame would only add latency.
+        val recovery = pending.entries
+            .filter { it.key-next > 0 && it.value.flags and Wire.KEY != 0 && it.value.complete() }
+            .minByOrNull { it.key-next }
+        if (recovery != null) {
+            val id = recovery.key
+            val frame = recovery.value.frame(id)
+            pending.keys.removeAll { it-next >= 0 && it-id <= 0 }
+            expected = id+1; gapSince = null; lost = true
+            return frame
         }
         val newer = pending.keys.filter { it-next > 0 }.minByOrNull { it-next }
         if (newer == null) { gapSince=null; return null }
