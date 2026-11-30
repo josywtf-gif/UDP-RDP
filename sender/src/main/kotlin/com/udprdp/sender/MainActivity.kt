@@ -181,7 +181,7 @@ class MainActivity: Activity() {
         val scroll = ScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
-            addView(body, ScrollView.LayoutParams(-1, -2))
+            addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
         parent.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         return body
