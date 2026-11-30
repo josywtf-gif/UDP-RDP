@@ -35,7 +35,13 @@ internal class SessionReport private constructor(
         fun open(context: Context, options: Intent): SessionReport {
             val app = context.applicationContext
             val date = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US).format(Date())
-            val name = "UDP-RDP_$date.txt"
+            val transport = when(options.getStringExtra("transport") ?: "native") {
+                "native" -> "Native-RTP-UDP-RS-FEC"
+                "tcp" -> "TCP"
+                "legacy" -> "UDP-XOR"
+                else -> "Unknown-transport"
+            }
+            val name = "UDP-RDP_${transport}_$date.txt"
             val resolver = app.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
