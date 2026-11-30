@@ -133,7 +133,7 @@ class MainActivity:Activity() {
                 playback?.audioWanted=next.audio && !prefs.getBoolean("mute",false)
             }
         }
-        if(playback?.ready==true) reply("ack",org.json.JSONObject().put("generation",next.generation))
+        if(playback?.ready==true) reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION))
     }
     private fun showPlayer() {
         fullscreen(true); settings=false
@@ -163,9 +163,9 @@ class MainActivity:Activity() {
         playback?.close(); playback=null
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         val id=session
-        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),{
+        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),{ networkLoss ->
             handler.post {
-                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation))
+                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss))
             }
         }) { e ->
             handler.post {

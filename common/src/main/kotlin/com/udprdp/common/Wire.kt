@@ -13,7 +13,9 @@ object Wire {
     const val MAGIC = 0x55445052
     const val HEADER = 16
     const val MTU = 1350
-    const val PAYLOAD = MTU - HEADER
+    const val VERSION = 2
+    const val PAYLOAD = MTU - HEADER - 2 // space for parity length
+    const val FEC = 8
     const val KEY = 1
     const val CONFIG = 2
     const val END = 4
@@ -30,38 +32,69 @@ object Wire {
     fun parse(bytes: ByteArray, length: Int): JSONObject? = runCatching {
         JSONObject(String(bytes, 0, length, Charsets.UTF_8)).takeIf { it.optString("magic") == HELLO }
     }.getOrNull()
-    fun packets(id: Int, flags: Int, data: ByteArray): Sequence<ByteArray> = sequence {
+    private fun groupSize(flags: Int) = if (flags and KEY != 0) 4 else 8
+
+    // One XOR repair shard per group; no retransmission or RTT dependency.
+    private inline fun emit(id: Int, flags: Int, data: ByteArray, fec: Boolean,
+                            send: (ByteArray, Int) -> Unit) {
         require(data.isNotEmpty())
         val count = (data.size + PAYLOAD - 1) / PAYLOAD
         require(count <= 8192)
-        for (i in 0 until count) {
-            val offset = i * PAYLOAD
-            val n = minOf(PAYLOAD, data.size - offset)
-            yield(ByteBuffer.allocate(HEADER + n).putInt(MAGIC).putInt(id)
-                .putShort(i.toShort()).putShort(count.toShort())
-                .put((flags or if (i == count - 1) END else 0).toByte())
-                .put(0.toByte()).putShort(n.toShort()).put(data, offset, n).array())
+        val bytes = ByteArray(MTU)
+        val b = ByteBuffer.wrap(bytes)
+        val parity = ByteArray(PAYLOAD)
+        val group = groupSize(flags)
+        for (first in 0 until count step group) {
+            parity.fill(0)
+            val limit = minOf(count, first + group)
+            var lastSize = 0
+            for (i in first until limit) {
+                val offset = i * PAYLOAD
+                val n = minOf(PAYLOAD, data.size - offset)
+                lastSize = n
+                b.clear()
+                b.putInt(MAGIC).putInt(id).putShort(i.toShort()).putShort(count.toShort())
+                    .put((flags or if (i == count - 1) END else 0).toByte())
+                    .put(VERSION.toByte()).putShort(n.toShort()).put(data, offset, n)
+                send(bytes, HEADER + n)
+                if (fec) for (j in 0 until n) parity[j] = (parity[j].toInt() xor data[offset+j].toInt()).toByte()
+            }
+            if (fec) {
+                b.clear()
+                b.putInt(MAGIC).putInt(id).putShort(first.toShort()).putShort(count.toShort())
+                    .put((flags or FEC).toByte()).put(VERSION.toByte())
+                    .putShort((PAYLOAD + 2).toShort()).putShort(lastSize.toShort()).put(parity)
+                send(bytes, MTU)
+            }
         }
     }
-    // Reuse a single UDP packet and backing array for all fragments of an access unit.
-    fun sendVideoFrame(socket: DatagramSocket, host: InetAddress, id: Int, flags: Int, data: ByteArray) {
-        require(data.isNotEmpty())
-        val count=(data.size+PAYLOAD-1)/PAYLOAD
-        require(count<=8192)
-        val bytes=ByteArray(MTU)
-        val b=ByteBuffer.wrap(bytes)
-        val packet=DatagramPacket(bytes, bytes.size, host, VIDEO)
-        for(i in 0 until count) {
-            val offset=i*PAYLOAD
-            val n=minOf(PAYLOAD,data.size-offset)
-            b.clear()
-            b.putInt(MAGIC).putInt(id).putShort(i.toShort()).putShort(count.toShort())
-                .put((flags or if(i==count-1) END else 0).toByte()).put(0.toByte()).putShort(n.toShort())
-                .put(data,offset,n)
-            packet.length=HEADER+n
+
+    fun packets(id: Int, flags: Int, data: ByteArray, fec: Boolean = false): Sequence<ByteArray> {
+        val result = ArrayList<ByteArray>()
+        emit(id, flags, data, fec) { bytes, n -> result.add(bytes.copyOf(n)) }
+        return result.asSequence()
+    }
+
+    fun sendVideoFrame(socket: DatagramSocket, host: InetAddress, id: Int, flags: Int,
+                       data: ByteArray, bitrate: Int = 8_000_000) {
+        val packet = DatagramPacket(ByteArray(0), 0, host, VIDEO)
+        // Short bursts with a high peak rate: spread large IDRs without adding a frame queue.
+        val rate = maxOf(60_000_000L, bitrate.toLong() * 4)
+        var sent = 0L
+        var packets = 0
+        val start = System.nanoTime()
+        emit(id, flags, data, true) { bytes, n ->
+            if (packets != 0 && packets % 8 == 0) {
+                val wait = start + sent * 8_000_000_000L / rate - System.nanoTime()
+                if (wait > 0) java.util.concurrent.locks.LockSupport.parkNanos(wait)
+            }
+            packet.setData(bytes, 0, n)
             socket.send(packet)
+            sent += n
+            packets++
         }
     }
+
     data class Part(val id: Int, val index: Int, val count: Int, val flags: Int, val data: ByteArray)
     fun part(bytes: ByteArray, n: Int): Part? {
         if (n !in HEADER..MTU || n > bytes.size) return null
@@ -71,43 +104,109 @@ object Wire {
         val i = b.short.toInt() and 65535
         val count = b.short.toInt() and 65535
         val flags = b.get().toInt() and 255
-        b.get()
+        if (b.get().toInt() != VERSION) return null
         val size = b.short.toInt() and 65535
-        if (count !in 1..8192 || i >= count || size != n - HEADER || size == 0) return null
+        if (count !in 1..8192 || i >= count || size != n - HEADER || size == 0 ||
+            flags and (KEY or CONFIG or END or FEC).inv() != 0) return null
+        if (flags and FEC != 0) {
+            if (size != PAYLOAD+2 || i % groupSize(flags) != 0 || flags and END != 0) return null
+        } else if (size > PAYLOAD || (i != count-1 && size != PAYLOAD) ||
+            ((flags and END != 0) != (i == count-1))) return null
         return Part(id,i,count,flags,ByteArray(size).also { b.get(it) })
     }
+
+    // Configuration and IDR are one atomic access unit on the wire.
+    fun keyUnit(config: ByteArray, frame: ByteArray): ByteArray =
+        ByteBuffer.allocate(4+config.size+frame.size).putInt(config.size).put(config).put(frame).array()
+
+    fun splitKeyUnit(bytes: ByteArray): Pair<ByteArray, ByteArray>? {
+        if (bytes.size < 5) return null
+        val n = ByteBuffer.wrap(bytes).int
+        if (n < 0 || n >= bytes.size-4) return null
+        return bytes.copyOfRange(4,4+n) to bytes.copyOfRange(4+n,bytes.size)
+    }
+
+    internal fun fecGroup(flags: Int) = groupSize(flags)
 }
 data class Frame(val id: Int, val flags: Int, val bytes: ByteArray)
-class Assembler {
-    private var id: Int? = null
-    private var parts = arrayOfNulls<ByteArray>(0)
-    private var received = 0
-    private var flags = 0
-    private var done = false
+
+class Assembler(private val reorderNs: Long = 6_000_000L) {
+    private class Pending(val count: Int, val flags: Int) {
+        val parts = arrayOfNulls<ByteArray>(count)
+        val parity = HashMap<Int, ByteArray>()
+        var received = 0
+        fun add(p: Wire.Part): Int {
+            if (p.count != count || p.flags and (Wire.KEY or Wire.CONFIG) != flags) return 0
+            val group = Wire.fecGroup(flags)
+            val first = p.index / group * group
+            if (p.flags and Wire.FEC != 0) parity[first] = p.data
+            else if (parts[p.index] == null) { parts[p.index] = p.data; received++ }
+            val repair = parity[first] ?: return 0
+            val limit = minOf(count, first+group)
+            val missing = (first until limit).filter { parts[it] == null }
+            if (missing.size != 1) return 0
+            val lastSize = ByteBuffer.wrap(repair).short.toInt() and 65535
+            if (lastSize !in 1..Wire.PAYLOAD || (limit != count && lastSize != Wire.PAYLOAD)) return 0
+            val m = missing[0]
+            val size = if (m == limit-1) lastSize else Wire.PAYLOAD
+            val data = repair.copyOfRange(2,2+size)
+            for (i in first until limit) if (i != m) {
+                val known = parts[i]!!
+                for (j in 0 until minOf(size,known.size)) data[j] = (data[j].toInt() xor known[j].toInt()).toByte()
+            }
+            parts[m] = data
+            received++
+            parity.remove(first)
+            return 1
+        }
+        fun complete() = received == count
+        fun frame(id: Int): Frame {
+            val out = ByteArray(parts.sumOf { it!!.size })
+            var offset = 0
+            for (p in parts) { val bytes = p!!; bytes.copyInto(out,offset); offset += bytes.size }
+            return Frame(id,flags or Wire.END,out)
+        }
+    }
+    private val pending = HashMap<Int, Pending>()
+    private var expected: Int? = null
+    private var gapSince: Long? = null
     var lost = false
         private set
-    fun push(p: Wire.Part): Frame? {
-        val old = id
-        if (old != null && p.id - old < 0) return null
-        if (old != p.id) {
-            if (old != null && (!done || p.id - old > 1)) lost = true
-            id = p.id; parts = arrayOfNulls(p.count); received = 0; flags = 0; done = false
+    var repaired = 0
+        private set
+
+    fun push(p: Wire.Part, nowNs: Long = System.nanoTime()): Frame? {
+        val next = expected ?: p.id.also { expected = it }
+        if (p.id-next < 0) return poll(nowNs)
+        // A very large jump cannot retain a huge window of stale frames.
+        if (p.id-next >= 3) {
+            pending.clear(); expected=p.id; gapSince=null; lost=true
         }
-        if (done || p.count != parts.size) return null
-        if (parts[p.index] == null) { parts[p.index] = p.data; received++; flags = flags or p.flags }
-        if (received != parts.size) return null
-        val out = ByteArray(parts.sumOf { it!!.size })
-        var offset = 0
-        parts.forEach { val bytes = it!!; bytes.copyInto(out, offset); offset += bytes.size }
-        done = true
-        return Frame(p.id, flags, out)
+        val state = pending.getOrPut(p.id) { Pending(p.count,p.flags and (Wire.KEY or Wire.CONFIG)) }
+        repaired += state.add(p)
+        return poll(nowNs)
     }
-    fun consumeLoss(): Boolean = lost.also { lost = false }
+    fun poll(nowNs: Long = System.nanoTime()): Frame? {
+        val next = expected ?: return null
+        val state = pending[next]
+        if (state?.complete() == true) {
+            pending.remove(next); expected=next+1; gapSince=null
+            return state.frame(next)
+        }
+        val newer = pending.keys.filter { it-next > 0 }.minByOrNull { it-next }
+        if (newer == null) { gapSince=null; return null }
+        val since = gapSince ?: nowNs.also { gapSince=it }
+        if (nowNs-since < reorderNs && pending.size < 3) return null
+        pending.remove(next); expected=newer; gapSince=null; lost=true
+        return poll(nowNs)
+    }
+    fun consumeLoss(): Boolean = lost.also { lost=false }
 }
 data class StreamSpec(val codec: String, val width: Int, val height: Int, val fps: Int, val audio: Boolean, val generation: Int) {
-    fun json() = JSONObject().put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation)
+    fun json() = JSONObject().put("wire",Wire.VERSION).put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation)
     companion object {
         fun from(j: JSONObject): StreamSpec? = runCatching {
+            require(j.getInt("wire")==Wire.VERSION)
             StreamSpec(j.getString("codec"),j.getInt("width"),j.getInt("height"),j.getInt("fps"),j.getBoolean("audio"),j.getInt("generation"))
         }.getOrNull()?.takeIf { it.codec in listOf("video/avc","video/hevc") && it.width in 16..4096 && it.height in 16..4096 && it.fps in listOf(30,60,90,120) }
     }

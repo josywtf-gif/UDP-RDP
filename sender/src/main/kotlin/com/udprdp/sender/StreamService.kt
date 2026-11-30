@@ -48,6 +48,7 @@ class StreamService:Service() {
     @Volatile private var acknowledged=false
     @Volatile private var lastAck=0L
     private val requestSync=AtomicBoolean(false)
+    private val networkPressure=AtomicBoolean(false)
     private var sourceW=0; private var sourceH=0
     private val callback=object:MediaProjection.Callback() {
         override fun onStop() { stopSelf() }
@@ -77,7 +78,7 @@ class StreamService:Service() {
                     thread(name="network-setup") {
                         try {
                             host=InetAddress.getByName(i.getStringExtra("ip"))
-                            control=Wire.socket().apply { soTimeout=50 }; video=Wire.socket().apply { sendBufferSize=128*1024 }; audioSocket=Wire.socket()
+                            control=Wire.socket().apply { soTimeout=50 }; video=Wire.socket().apply { sendBufferSize=256*1024 }; audioSocket=Wire.socket()
                             handler.post {
                                 if(!active.get()) { control?.close(); video?.close(); audioSocket?.close(); return@post }
                                 try { reconfigure(bounds.width(),bounds.height()); startControl(); restartAudio() } catch(e:Exception) { fail(e) }
@@ -122,14 +123,15 @@ class StreamService:Service() {
             .firstOrNull() ?: error("Нет аппаратного энкодера для выбранного разрешения / $fps FPS")
         val (info,width,height)=candidate
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
-        encoderToken++; acknowledged=false; requestSync.set(false)
+        encoderToken++; acknowledged=false; requestSync.set(false); networkPressure.set(false)
         display?.surface=null
         encodeThread?.join(500)
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
         encoder=null; surface=null
+        val targetBitrate=i.getIntExtra("bitrate",8000000).coerceIn(vc.bitrateRange.lower,vc.bitrateRange.upper)
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE,i.getIntExtra("bitrate",15000000).coerceIn(vc.bitrateRange.lower,vc.bitrateRange.upper))
+            setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE,fps); setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
             setFloat("max-fps-to-encoder",fps.toFloat())
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
@@ -150,19 +152,38 @@ class StreamService:Service() {
         else { display!!.resize(width,height,dpi); display!!.surface=input }
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation)
         val token=encoderToken
-        encodeThread=thread(name="video-encode") { drain(codec,token) }
+        encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower) }
     }
-    private fun drain(codec:MediaCodec,token:Int) {
+    private fun drain(codec:MediaCodec,token:Int,targetBitrate:Int,codecMin:Int) {
         val info=MediaCodec.BufferInfo()
         var config=ByteArray(0)
         var wasAck=false
         var lastSync=0L
+        var bitrate=targetBitrate
+        var lastPressure=0L
+        var lastRateChange=SystemClock.elapsedRealtime()
+        var needsKey=true
+        val minBitrate=minOf(targetBitrate,maxOf(codecMin,1_000_000,targetBitrate/3))
+        fun changeRate(next:Int,now:Long) {
+            if(next==bitrate) return
+            if(runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,next) }) }.isSuccess) {
+                bitrate=next
+                android.util.Log.i("UDP-RDP","Adaptive video bitrate: $bitrate")
+            }
+            lastRateChange=now
+        }
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         try {
             while(active.get() && token==encoderToken) {
-                if(acknowledged && !wasAck) requestSync.set(true)
+                if(acknowledged && !wasAck) { needsKey=true; requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
+                if(acknowledged && networkPressure.getAndSet(false)) {
+                    lastPressure=now
+                    if(now-lastRateChange>=700) changeRate(maxOf(minBitrate,bitrate*80/100),now)
+                } else if(acknowledged && bitrate<targetBitrate && now-lastPressure>=5000 && now-lastRateChange>=2000) {
+                    changeRate(minOf(targetBitrate,bitrate+maxOf(100_000,targetBitrate/20)),now)
+                }
                 if(acknowledged && now-lastSync>=150 && requestSync.getAndSet(false)) {
                     runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }
                     lastSync=now
@@ -181,15 +202,18 @@ class StreamService:Service() {
                     if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG!=0) { if(bytes.isNotEmpty()) config=bytes; continue }
                     if(!acknowledged || bytes.isEmpty() || token!=encoderToken) continue
                     val key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
-                    if(key && config.isNotEmpty()) sendFrame(config,Wire.CONFIG)
-                    sendFrame(bytes,if(key) Wire.KEY else 0)
+                    if(needsKey && !key) continue
+                    if(key) {
+                        sendFrame(Wire.keyUnit(config,bytes),Wire.KEY or Wire.CONFIG,bitrate)
+                        needsKey=false
+                    } else sendFrame(bytes,0,bitrate)
                 }
             }
         } catch(e:Exception) { if(active.get() && token==encoderToken) handler.post { fail(e) } }
     }
-    private fun sendFrame(bytes:ByteArray,flags:Int) {
+    private fun sendFrame(bytes:ByteArray,flags:Int,bitrate:Int) {
         val s=video ?: return; val h=host ?: return
-        Wire.sendVideoFrame(s,h,frameId.incrementAndGet(),flags,bytes)
+        Wire.sendVideoFrame(s,h,frameId.incrementAndGet(),flags,bytes,bitrate)
     }
     private fun startControl() {
         val s=control!!; val h=host!!
@@ -213,8 +237,11 @@ class StreamService:Service() {
                         if(p.address==h && j?.optString("session")==session) {
                             if(j.optString("type")=="stop") { handler.post { stopSelf() }; break }
                             if(j.optInt("generation")==spec?.generation) {
-                                if(j.optString("type")=="ack") { acknowledged=true; lastAck=SystemClock.elapsedRealtime() }
-                                if(j.optString("type")=="idr") requestSync.set(true)
+                                if(j.optString("type")=="ack" && j.optInt("wire")==Wire.VERSION) { acknowledged=true; lastAck=SystemClock.elapsedRealtime() }
+                                if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
+                                    requestSync.set(true)
+                                    if(j.optBoolean("networkLoss")) networkPressure.set(true)
+                                }
                             }
                         }
                     } catch(_:SocketTimeoutException) {}

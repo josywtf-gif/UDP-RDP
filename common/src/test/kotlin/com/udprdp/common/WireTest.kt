@@ -1,23 +1,66 @@
 package com.udprdp.common
 import org.junit.Test
 import org.junit.Assert.*
+
 class WireTest {
- @Test fun roundTrip() {
-   val payload=ByteArray(5000){it.toByte()}
-   val a=Assembler()
-   var f:Frame?=null
-   Wire.packets(1,Wire.KEY,payload).toList().reversed().forEach { packet ->
-      assertTrue(packet.size<=1350)
-      f=a.push(Wire.part(packet,packet.size)!!)
-   }
-   assertArrayEquals(payload,f!!.bytes)
- }
- @Test fun dropsIncomplete() {
-   val a=Assembler()
-   val p=Wire.packets(1,0,ByteArray(5000)).first()
-   assertNull(a.push(Wire.part(p,p.size)!!))
-   val next=Wire.packets(2,Wire.KEY,byteArrayOf(3)).first()
-   assertNotNull(a.push(Wire.part(next,next.size)!!))
-   assertTrue(a.consumeLoss())
- }
+    private fun parts(id:Int,flags:Int,data:ByteArray,fec:Boolean=false) =
+        Wire.packets(id,flags,data,fec).map { assertTrue(it.size<=Wire.MTU); Wire.part(it,it.size)!! }.toList()
+
+    @Test fun roundTrip() {
+        val data=ByteArray(5000){it.toByte()}
+        val a=Assembler()
+        var frame:Frame?=null
+        for(p in parts(1,Wire.KEY,data).reversed()) frame=a.push(p,0) ?: frame
+        assertArrayEquals(data,frame!!.bytes)
+    }
+    @Test fun repairsMissingMiddleAndShortTail() {
+        val data=ByteArray(Wire.PAYLOAD*5+17){(it*31).toByte()}
+        val packets=parts(1,Wire.KEY,data,true)
+        val a=Assembler()
+        var frame:Frame?=null
+        for(p in packets.filterNot { it.flags and Wire.FEC==0 && it.index in listOf(1,5) }.reversed()) {
+            frame=a.push(p,0) ?: frame
+        }
+        assertArrayEquals(data,frame!!.bytes)
+        assertEquals(2,a.repaired)
+        assertFalse(a.consumeLoss())
+    }
+    @Test fun repairsSinglePacketFrame() {
+        val a=Assembler()
+        val p=parts(1,0,byteArrayOf(7),true).last()
+        assertArrayEquals(byteArrayOf(7),a.push(p,0)!!.bytes)
+    }
+    @Test fun reordersAcrossFrames() {
+        val a=Assembler()
+        val p=parts(1,0,ByteArray(2000))
+        assertNull(a.push(p[0],0))
+        assertNull(a.push(parts(2,0,byteArrayOf(3)).first(),1))
+        assertEquals(1,a.push(p[1],2)!!.id)
+        assertEquals(2,a.poll(2)!!.id)
+        assertFalse(a.consumeLoss())
+    }
+    @Test fun dropsIncompleteAfterDeadline() {
+        val a=Assembler()
+        val p=parts(1,0,ByteArray(5000),true)
+        assertNull(a.push(p.first(),0))
+        assertNull(a.push(parts(2,Wire.KEY,byteArrayOf(3)).first(),1))
+        assertNull(a.poll(6_000_000))
+        assertEquals(2,a.poll(6_000_001)!!.id)
+        assertTrue(a.consumeLoss())
+        assertNull(a.push(p.last(),6_000_002))
+    }
+    @Test fun handlesFrameIdWrapAndGap() {
+        val a=Assembler()
+        assertNotNull(a.push(parts(Int.MAX_VALUE,0,byteArrayOf(1)).first(),0))
+        assertNotNull(a.push(parts(Int.MIN_VALUE,0,byteArrayOf(2)).first(),1))
+        assertNull(a.push(parts(Int.MIN_VALUE+2,0,byteArrayOf(3)).first(),2))
+        assertNotNull(a.poll(6_000_002))
+        assertTrue(a.consumeLoss())
+    }
+    @Test fun atomicKeyUnit() {
+        val c=byteArrayOf(1,2); val d=byteArrayOf(3,4,5)
+        val result=Wire.splitKeyUnit(Wire.keyUnit(c,d))!!
+        assertArrayEquals(c,result.first); assertArrayEquals(d,result.second)
+        assertNull(Wire.splitKeyUnit(byteArrayOf(0,0,0,8,1)))
+    }
 }

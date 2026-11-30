@@ -28,3 +28,7 @@ CI builds and publishes both signed APKs on main. The development signing key is
 
 ## Validation
 Protocol unit tests run in CI. On-device POCO / TCL compatibility, audio policies, high FPS, rotation and measured glass-to-glass latency require hardware testing.
+
+
+### Video transport v2
+Update both apps together. The 16-byte header now uses its reserved byte as a protocol version. Video uses XOR FEC (one repair shard per four IDR data shards or eight delta shards), a bounded 6 ms reordering window, atomic codec-config/IDR units and burst pacing. No ARQ. Receiver logs `fecRepaired`, `networkLoss`, `overload`, `renderDrops`, `receiveToRenderMs` every five seconds. Unrecoverable network gaps trigger IDR and adaptive bitrate reduction; the selected bitrate remains the upper limit. FEC is not Reed–Solomon: it cannot recover two losses in the same group.
