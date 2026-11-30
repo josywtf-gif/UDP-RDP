@@ -15,6 +15,19 @@ class SourceAgeGuardTest {
         assertFalse(g.waitingFresh)
         assertEquals(SourceAgeGuard.Action.PASS,g.observe(50_000))
     }
+    @Test fun sourceRecoveryRequiresContinuousBacklogAndCooldown() {
+        val p=SourceRecoveryPolicy()
+        repeat(8){assertFalse(p.observe(it*40L,true,300_000,null))}
+        assertTrue(p.observe(400,true,300_000,null))
+        p.resetWindow()
+        repeat(40){assertFalse(p.observe(500+it*40L,true,700_000,400))}
+        p.resetWindow()
+        repeat(10){assertFalse(p.observe(8000+it*40L,true,700_000,400))}
+        assertTrue(p.observe(8400,true,700_000,400))
+        assertFalse(p.observe(8440,false,20_000,400))
+        assertFalse(p.observe(9000,true,300_000,400))
+        assertFalse(p.observe(9500,true,300_000,400))
+    }
     @Test fun percentileWindowIncludesStaleFrames() {
         val w=SourceAgeWindow()
         repeat(100){w.add((it+1)*1000L,it>=95)}

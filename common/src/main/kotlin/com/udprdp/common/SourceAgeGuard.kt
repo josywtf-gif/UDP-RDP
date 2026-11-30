@@ -40,3 +40,22 @@ class SourceAgeWindow {
         return result
     }
 }
+
+/** Persistent source backlog, not network loss. An isolated slow frame must not recreate
+ * the encoder. After a rebuild allow the capture pipeline to settle before another. */
+class SourceRecoveryPolicy {
+    private var since:Long?=null
+    private var last:Long?=null
+    private var count=0
+    @Synchronized fun resetWindow() { since=null;last=null;count=0 }
+    @Synchronized fun observe(now:Long,waitingFresh:Boolean,ageUs:Long?,lastRecoveryMs:Long?):Boolean {
+        if(!waitingFresh || ageUs==null) { resetWindow();return false }
+        if(last?.let { now-it>250 }!=false) { since=now;count=0 }
+        last=now;count++
+        val severe=ageUs>=250_000L
+        val duration=now-(since ?: now)
+        val cooldown=if(severe) 8_000L else 12_000L
+        return count>=8 && duration>=(if(severe) 400L else 900L) &&
+            lastRecoveryMs?.let { now-it>=cooldown }!=false
+    }
+}

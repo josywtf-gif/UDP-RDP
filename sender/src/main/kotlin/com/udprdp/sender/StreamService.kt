@@ -150,8 +150,9 @@ class StreamService:Service() {
         android.widget.Toast.makeText(this,"UDP-RDP: "+(t.message ?: "ошибка трансляции"),android.widget.Toast.LENGTH_LONG).show()
         stopSelf()
     }
-    @Synchronized private fun reconfigure(w:Int,h:Int) {
+    @Synchronized private fun reconfigure(w:Int,h:Int,reason:String="resize_or_start") {
         if(!active.get() || w<=0 || h<=0) return
+        val reconfigureStart=System.nanoTime()
         sourceW=w; sourceH=h
         val i=options!!; val mime=i.getStringExtra("codec")!!
         val cap=i.getIntExtra("cap",1080)
@@ -176,10 +177,15 @@ class StreamService:Service() {
         encoder=null; surface=null
         val targetBitrate=i.getIntExtra("bitrate",12000000).coerceIn(vc.bitrateRange.lower,vc.bitrateRange.upper)
         actualBitrate=targetBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
+        // Operating rate is a resource/performance hint, not the capture frame rate.
+        // Opt-in only: some codecs advertise high-rate support but reject the hint.
+        val requestedOperatingRate=if(i.getBooleanExtra("encoder_headroom",false) &&
+            runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
+        var configuredOperatingRate=requestedOperatingRate
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
-            setInteger(MediaFormat.KEY_FRAME_RATE,fps); setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
+            setInteger(MediaFormat.KEY_FRAME_RATE,fps); setInteger(MediaFormat.KEY_OPERATING_RATE,requestedOperatingRate)
             setFloat("max-fps-to-encoder",fps.toFloat())
             // Native streaming does not need synthetic repeats of a static screen.
             // Avoid feeding potentially old timestamps back through the source age guard.
@@ -207,10 +213,18 @@ class StreamService:Service() {
                 return c
             } catch(e:Exception) { runCatching { c.release() };throw e }
         }
-        val codec=try { configure() } catch(e:Exception) {
-            if(!qpRequested) throw e
-            format.removeKey(MediaFormat.KEY_VIDEO_QP_I_MIN);qpConfigured=false
-            configure()
+        // Retry rejected optional performance hints without changing the user FPS or bitrate.
+        val codec=try { configure() } catch(first:Exception) {
+            if(configuredOperatingRate==fps && !qpConfigured) throw first
+            if(configuredOperatingRate!=fps) {
+                configuredOperatingRate=fps
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
+            }
+            try { configure() } catch(second:Exception) {
+                if(!qpConfigured) throw second
+                format.removeKey(MediaFormat.KEY_VIDEO_QP_I_MIN);qpConfigured=false
+                configure()
+            }
         }
         encoder=codec
         val input=codec.createInputSurface(); surface=input; codec.start()
@@ -219,7 +233,7 @@ class StreamService:Service() {
         else { display!!.resize(width,height,dpi); display!!.surface=input }
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
         spec?.let { sessionReport?.setStream(it) }
-        sessionReport?.noteEncoder("${codec.name}; canonical=${codec.canonicalName}; hardware=${codec.codecInfo.isHardwareAccelerated}; softwareOnly=${codec.codecInfo.isSoftwareOnly}; vendor=${codec.codecInfo.isVendor}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; inputFormat=${runCatching { codec.inputFormat }.getOrNull()}", generation)
+        sessionReport?.noteEncoder("${codec.name}; canonical=${codec.canonicalName}; hardware=${codec.codecInfo.isHardwareAccelerated}; softwareOnly=${codec.codecInfo.isSoftwareOnly}; vendor=${codec.codecInfo.isVendor}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; inputFormat=${runCatching { codec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
         encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower) }
     }
@@ -237,9 +251,7 @@ class StreamService:Service() {
         val legacy=currentSpec.transport=="legacy"
         val ageGuard=SourceAgeGuard(currentSpec.fps)
         val guardEnabled=currentSpec.isNativeUdp
-        var staleSinceMs:Long?=null
-        var lastStaleMs:Long?=null
-        var staleCount=0
+        val recoveryPolicy=SourceRecoveryPolicy()
         var lastRecoveryRequestMs:Long?=null
         val fecPolicy=FecPolicy()
         val ratePolicy=GameRatePolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true)
@@ -370,37 +382,36 @@ class StreamService:Service() {
                     val encUs=if(validAge && deltaUs<=1_000_000L) deltaUs.toInt() else -1
                     val action=if(guardEnabled) ageGuard.observe(if(validAge) deltaUs else null) else SourceAgeGuard.Action.PASS
                     ageWindow.add(if(validAge) deltaUs else null,action==SourceAgeGuard.Action.RESET || action==SourceAgeGuard.Action.DROP)
-                    if(guardEnabled && ageGuard.waitingFresh && validAge) {
-                        val observed=SystemClock.elapsedRealtime()
-                        // Require a continuous run of actually produced stale frames. A static
-                        // screen with no encoder output is not a reason to restart capture.
-                        if(lastStaleMs?.let { observed-it>250 }!=false) { staleSinceMs=observed;staleCount=0 }
-                        lastStaleMs=observed;staleCount++
-                        if(staleCount>=8 && observed-(staleSinceMs ?: observed)>=750 &&
-                            lastRecoveryRequestMs?.let { observed-it<1000 }!=true &&
-                            lastSourceRecoveryMs?.let { observed-it<5000 }!=true) {
-                            lastRecoveryRequestMs=observed
-                            val ageMs=deltaUs/1000
-                            handler.post {
-                                val at=SystemClock.elapsedRealtime()
-                                if(active.get() && token==encoderToken && lastSourceRecoveryMs?.let { at-it<5000 }!=true) {
-                                    lastSourceRecoveryMs=at
-                                    android.util.Log.w("UDP-RDP","Persistent stale source ($ageMs ms): recreate encoder and reattach existing VirtualDisplay")
-                                    runCatching { reconfigure(sourceW,sourceH) }.onFailure { fail(it) }
-                                }
+                    val observed=SystemClock.elapsedRealtime()
+                    if(guardEnabled && recoveryPolicy.observe(observed,ageGuard.waitingFresh,if(validAge) deltaUs else null,lastSourceRecoveryMs) &&
+                        lastRecoveryRequestMs?.let { observed-it<1000 }!=true) {
+                        lastRecoveryRequestMs=observed
+                        val ageMs=deltaUs/1000
+                        handler.post {
+                            val at=SystemClock.elapsedRealtime()
+                            val cooldown=if(ageMs>=250) 8000L else 12000L
+                            if(active.get() && token==encoderToken && lastSourceRecoveryMs?.let { at-it<cooldown }!=true) {
+                                lastSourceRecoveryMs=at
+                                sessionReport?.noteEncoder("SourceRecovery ageMs=$ageMs; cooldownMs=$cooldown",currentSpec.generation)
+                                android.util.Log.w("UDP-RDP","Persistent stale source ($ageMs ms): recreate encoder")
+                                runCatching { reconfigure(sourceW,sourceH,"persistent_source_age") }.onFailure { fail(it) }
                             }
                         }
-                    } else { staleSinceMs=null;lastStaleMs=null;staleCount=0 }
+                    }
                     if(action==SourceAgeGuard.Action.RESET) {
                         // Never skip an encoded reference and forward its dependent P frames.
                         sourceDrops.addAndGet(1+sendQueue.size)
                         sendEpoch.incrementAndGet();sendQueue.clear()
                         needsKey=true;syncOutstanding=false
+                        sessionReport?.noteEncoder("SourceAge RESET ageMs=${deltaUs/1000}",currentSpec.generation)
                         android.util.Log.w("UDP-RDP","Stale source frame: ${deltaUs/1000} ms; waiting for fresh output")
                         continue
                     }
                     if(action==SourceAgeGuard.Action.DROP) { sourceDrops.incrementAndGet();continue }
-                    if(action==SourceAgeGuard.Action.RESUME && !key) requestSync.set(true)
+                    if(action==SourceAgeGuard.Action.RESUME) {
+                        sessionReport?.noteEncoder("SourceAge RESUME ageMs=${deltaUs/1000}",currentSpec.generation)
+                        if(!key) requestSync.set(true)
+                    }
                     if(needsKey && !key) { sourceDrops.incrementAndGet();continue }
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
                     if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false;requestSync.set(false) }
