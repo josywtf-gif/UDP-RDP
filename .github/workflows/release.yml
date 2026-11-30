@@ -1,0 +1,52 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: udprdp-release-main
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Verify permanent signing key
+        run: keytool -list -keystore signing/release-debug.jks -storepass android -alias androiddebugkey
+      - name: Test protocol and build both APKs
+        run: gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRelease --no-daemon -PversionCode="$GITHUB_RUN_NUMBER" -PversionName="1.0.$GITHUB_RUN_NUMBER"
+      - name: Prepare and verify APKs
+        run: |
+          mkdir -p dist
+          cp sender/build/outputs/apk/release/sender-release.apk dist/UDP-RDP-sender.apk
+          cp receiver/build/outputs/apk/release/receiver-release.apk dist/UDP-RDP-receiver.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/UDP-RDP-sender.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/UDP-RDP-receiver.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UDP-RDP-APKs
+          path: dist/*.apk
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v1.0.$GITHUB_RUN_NUMBER"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/*.apk --clobber
+          else
+            gh release create "$tag" dist/*.apk --target "$GITHUB_SHA" --title "UDP-RDP 1.0.$GITHUB_RUN_NUMBER" --generate-notes
+          fi

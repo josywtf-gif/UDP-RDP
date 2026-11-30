@@ -1,0 +1,215 @@
+package com.udprdp.receiver
+
+import android.app.*
+import android.content.*
+import android.graphics.Color
+import android.graphics.SurfaceTexture
+import android.os.*
+import android.view.*
+import android.widget.*
+import com.udprdp.common.*
+import java.net.*
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import kotlin.math.*
+
+class MainActivity:Activity() {
+    private lateinit var discovery:Discovery
+    private lateinit var updater:Updater
+    private val prefs by lazy { getSharedPreferences("receiver",MODE_PRIVATE) }
+    private var control:DatagramSocket?=null
+    private val active=AtomicBoolean(false)
+    private var session:String?=null
+    private var rejected:String?=null
+    private var peer:InetSocketAddress?=null
+    private var spec:StreamSpec?=null
+    private var playback:Playback?=null
+    private var fit:FitFrame?=null
+    private var output:Surface?=null
+    private var ownsOutput=false
+    private var lastPacket=0L
+    private var dialog:AlertDialog?=null
+    private var settings=false
+    private val handler=Handler(Looper.getMainLooper())
+    private val watchdog=object:Runnable {
+        override fun run() {
+            if(session!=null && SystemClock.elapsedRealtime()-lastPacket>8000) stopSession(false)
+            handler.postDelayed(this,1000)
+        }
+    }
+    override fun onCreate(state:Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        updater=Updater(this,"UDP-RDP-receiver.apk")
+        discovery=Discovery(this,true)
+        showHome()
+    }
+    override fun onStart() {
+        super.onStart()
+        active.set(true); discovery.start(); startControl(); handler.post(watchdog)
+    }
+    override fun onStop() {
+        stopSession(true)
+        handler.removeCallbacks(watchdog); active.set(false); control?.close(); discovery.stop()
+        super.onStop()
+    }
+    override fun onResume() { super.onResume(); updater.resume() }
+    private fun fullscreen(on:Boolean) {
+        window.decorView.systemUiVisibility=if(on) (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY) else 0
+    }
+    private fun showHome() {
+        settings=false; fullscreen(false)
+        val root=Ui.column(this).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(Ui.dp(this@MainActivity,56),Ui.dp(this@MainActivity,32),Ui.dp(this@MainActivity,56),Ui.dp(this@MainActivity,32)) }
+        root.addView(Ui.text(this,"UDP-RDP Receiver",32f))
+        root.addView(Ui.text(this,"Готов к подключению",28f).apply { setTextColor(Ui.mint) })
+        root.addView(Ui.text(this,"Телевизор: "+Build.MODEL,20f))
+        root.addView(Ui.text(this,"IP: "+Discovery.ip()+"   •   Автообнаружение включено",20f))
+        root.addView(Ui.text(this,"Откройте UDP-RDP на смартфоне и выберите этот телевизор."))
+        val button=Ui.button(this,"Настройки") { showSettings() }; root.addView(button)
+        root.addView(Ui.text(this,"Версия "+Ui.version(this)))
+        setContentView(Ui.scroll(this,root)); button.requestFocus()
+    }
+    private fun showSettings() {
+        settings=true
+        val root=Ui.column(this)
+        root.addView(Ui.text(this,"Настройки ресивера",28f))
+        fun toggle(label:String,key:String,initial:Boolean):Switch {
+            return Switch(this).apply {
+                text=label; textSize=20f; isFocusable=true; isChecked=prefs.getBoolean(key,initial)
+                setOnCheckedChangeListener { _,v -> prefs.edit().putBoolean(key,v).apply() }
+                setPadding(12,12,12,12); root.addView(this)
+            }
+        }
+        val first=toggle("Принудительный Low Latency","low",true)
+        toggle("SurfaceView (выкл. — TextureView)","surface",true)
+        toggle("Отключить звук","mute",false)
+        root.addView(Ui.text(this,"Версия "+Ui.version(this)))
+        root.addView(Ui.button(this,"Проверить обновления") { updater.check() })
+        root.addView(Ui.button(this,"Назад") { showHome() })
+        setContentView(Ui.scroll(this,root)); first.requestFocus()
+    }
+    private fun startControl() {
+        thread(name="receiver-control") {
+            try {
+                val s=Wire.socket(Wire.CONTROL)
+                control=s
+                val b=ByteArray(2048)
+                while(active.get() && !s.isClosed) {
+                    val p=DatagramPacket(b,b.size)
+                    try { s.receive(p) } catch(_:SocketTimeoutException) { continue }
+                    val j=Wire.parse(b,p.length) ?: continue
+                    val from=InetSocketAddress(p.address,p.port)
+                    handler.post { if(active.get() && control===s) onControl(j,from) }
+                }
+            } catch(e:Exception) {
+                if(active.get()) android.util.Log.e("UDP-RDP","Control socket",e)
+            }
+        }
+    }
+    private fun reply(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
+        val s=control ?: return; val p=peer ?: return; val id=session ?: return
+        val bytes=Wire.control(kind,id,extra)
+        thread { runCatching { Wire.send(s,p.address,p.port,bytes) } }
+    }
+    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress) {
+        val id=j.optString("session")
+        if(id.isBlank() || id==rejected) return
+        if(session!=null && (session!=id || peer!=from)) return
+        if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
+        if(j.optString("type")!="start") return
+        val next=StreamSpec.from(j) ?: return
+        lastPacket=SystemClock.elapsedRealtime()
+        if(session==null) {
+            session=id; peer=from; spec=next
+            showPlayer()
+        } else {
+            val current=spec ?: return
+            if(next.generation<current.generation) return
+            if(next.generation!=current.generation) {
+                spec=next; fit?.setSize(next.width,next.height)
+                restartPlayback()
+            } else {
+                spec=next
+                playback?.audioWanted=next.audio && !prefs.getBoolean("mute",false)
+            }
+        }
+        if(playback?.ready==true) reply("ack",org.json.JSONObject().put("generation",next.generation))
+    }
+    private fun showPlayer() {
+        fullscreen(true); settings=false
+        val frame=FitFrame(this); fit=frame
+        spec?.let { frame.setSize(it.width,it.height) }
+        if(prefs.getBoolean("surface",true)) {
+            val view=SurfaceView(this)
+            view.holder.addCallback(object:SurfaceHolder.Callback {
+                override fun surfaceCreated(h:SurfaceHolder) { output=h.surface; ownsOutput=false; restartPlayback() }
+                override fun surfaceChanged(h:SurfaceHolder,format:Int,w:Int,hgt:Int) {}
+                override fun surfaceDestroyed(h:SurfaceHolder) { playback?.close(); playback=null; output=null }
+            })
+            frame.addView(view)
+        } else {
+            val view=TextureView(this)
+            view.surfaceTextureListener=object:TextureView.SurfaceTextureListener {
+                override fun onSurfaceTextureAvailable(t:SurfaceTexture,w:Int,h:Int) { output=Surface(t); ownsOutput=true; restartPlayback() }
+                override fun onSurfaceTextureSizeChanged(t:SurfaceTexture,w:Int,h:Int) {}
+                override fun onSurfaceTextureUpdated(t:SurfaceTexture) {}
+                override fun onSurfaceTextureDestroyed(t:SurfaceTexture):Boolean { playback?.close(); playback=null; output?.release(); output=null; ownsOutput=false; return true }
+            }
+            frame.addView(view)
+        }
+        setContentView(frame)
+    }
+    private fun restartPlayback() {
+        playback?.close(); playback=null
+        val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
+        val id=session
+        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false)) { e ->
+            handler.post {
+                if(session==id && spec?.generation==s.generation) {
+                    Toast.makeText(this,"Декодер: "+(e.message ?: "ошибка"),Toast.LENGTH_LONG).show()
+                    stopSession(true)
+                }
+            }
+        }.also { it.start() }
+    }
+    private fun stopSession(notify:Boolean) {
+        if(session==null) return
+        if(notify) reply("stop")
+        rejected=session
+        dialog?.dismiss(); dialog=null
+        playback?.close(); playback=null
+        if(ownsOutput) output?.release()
+        output=null; ownsOutput=false; fit=null; session=null; peer=null; spec=null
+        showHome()
+    }
+    @Deprecated("Legacy Back callback for TV remotes")
+    override fun onBackPressed() {
+        if(session!=null) {
+            if(dialog?.isShowing==true) return
+            dialog=AlertDialog.Builder(this).setTitle("Завершить трансляцию?")
+                .setNegativeButton("Продолжить просмотр") { _,_-> dialog=null }
+                .setPositiveButton("Да, выйти") { _,_-> stopSession(true) }.create()
+            dialog!!.show()
+            dialog!!.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
+        } else if(settings) showHome() else super.onBackPressed()
+    }
+}
+
+class FitFrame(context:Context):FrameLayout(context) {
+    private var videoW=16; private var videoH=9
+    init { setBackgroundColor(Color.BLACK) }
+    fun setSize(w:Int,h:Int) { videoW=w; videoH=h; requestLayout() }
+    override fun onMeasure(wSpec:Int,hSpec:Int) {
+        val w=MeasureSpec.getSize(wSpec); val h=MeasureSpec.getSize(hSpec)
+        setMeasuredDimension(w,h)
+        val scale=min(w.toDouble()/videoW,h.toDouble()/videoH)
+        val cw=(videoW*scale).roundToInt(); val ch=(videoH*scale).roundToInt()
+        for(i in 0 until childCount) getChildAt(i).measure(MeasureSpec.makeMeasureSpec(cw,MeasureSpec.EXACTLY),MeasureSpec.makeMeasureSpec(ch,MeasureSpec.EXACTLY))
+    }
+    override fun onLayout(changed:Boolean,l:Int,t:Int,r:Int,b:Int) {
+        for(i in 0 until childCount) {
+            val child=getChildAt(i); val x=(width-child.measuredWidth)/2; val y=(height-child.measuredHeight)/2
+            child.layout(x,y,x+child.measuredWidth,y+child.measuredHeight)
+        }
+    }
+}
