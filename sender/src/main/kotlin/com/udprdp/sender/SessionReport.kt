@@ -64,6 +64,9 @@ internal class SessionReport private constructor(
                 w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
                 w.appendLine("# SenderAge: независимые интервалы смартфона; возраст PTS→выход кодера, P95/P99 отдельных кадров; thermal — Android thermal status (0=none). RTT — последний допустимый замер.")
+                w.appendLine("# Schema=2. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok. Все TX timestamps — монотонное время смартфона, мкс. SenderNet — независимый секундный интервал.")
+                w.appendLine("# RTP seq holes — предварительные разрывы до учёта поздних пакетов, не окончательные потери; kernel timestamps доступны только при поддержке SO_TIMESTAMPNS. RX/Surface — вывод буфера, не физический показ панели.")
+                w.appendLine("# DiscoveryBroadcast=paused; Wi-Fi lock held не гарантирует активацию аппаратного режима. ID-колонки — границы интервала, среднее ID не имеет диагностического смысла.")
                 w.appendLine()
                 w.appendLine("№; время (с); интервал (мс); поколение; " + SessionMetrics.labels.joinToString("; "))
                 w.flush()
@@ -104,6 +107,15 @@ internal class SessionReport private constructor(
         }
     }
 
+    @Synchronized fun noteNetwork(generation:Int, details:String, trace:List<String>) {
+        if(closed || failed)return
+        writeSafely {
+            writer.appendLine("# SenderNet t=${fmt((SystemClock.elapsedRealtime()-start)/1000.0)}s gen=$generation $details")
+            trace.forEach { writer.appendLine("# TX $it") }
+            writer.flush()
+        }
+    }
+
     @Synchronized fun accept(message: JSONObject) {
         if(closed || failed) return
         val tv = message.optString("tvInfo").take(240)
@@ -114,7 +126,8 @@ internal class SessionReport private constructor(
         val batch = message.optJSONArray("telemetry") ?: return
         for(i in 0 until minOf(batch.length(), 8)) {
             val row = batch.optJSONArray(i) ?: continue
-            if(row.length() !in listOf(4 + SessionMetrics.labels.size, 4 + SessionMetrics.labels.size - 3, 4 + SessionMetrics.labels.size - 7)) continue
+            // Old releases had 27, 31 or 34 metric columns. New schema is append-only.
+            if(row.length() !in listOf(4 + SessionMetrics.labels.size, 31, 35, 38)) continue
             val seq = row.optLong(0, -1)
             val elapsed = row.optLong(1, -1)
             val duration = row.optLong(2, -1)
