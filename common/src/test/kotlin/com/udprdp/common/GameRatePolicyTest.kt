@@ -7,10 +7,18 @@ class GameRatePolicyTest {
     @Test fun repeatedPressureReducesAndRecovers(){
         val p=GameRatePolicy(12_000_000,100_000,true)
         assertEquals(12_000_000,p.update(0,true,false))
-        val reduced=p.update(250,false,true)
+        assertEquals(12_000_000,p.update(250,false,true))
+        val reduced=p.update(500,true,false)
         assertTrue(reduced<12_000_000)
         assertEquals(reduced,p.update(1000,false,false))
         assertTrue(p.update(6000,false,false)>reduced)
+    }
+    @Test fun fecAdapts(){
+        val p=FecPolicy()
+        assertEquals(3,p.update(0,false))
+        assertEquals(2,p.update(10001,false))
+        assertEquals(3,p.update(10002,true))
+        assertEquals(2,p.update(20003,false))
     }
     @Test fun fixedModeAndFloor(){
         val fixed=GameRatePolicy(12_000_000,100_000,false)

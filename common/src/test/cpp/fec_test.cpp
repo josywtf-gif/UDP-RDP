@@ -20,5 +20,15 @@ int main(){
         }
         if(k>=3){unsigned mask=((1u<<k)-1)&~7u;assert(rs::repair(original,k,mask,&p,&q)==0);}
     }
+    for(int k=3;k<=rs::MAX_DATA;k++){
+        rs::Shard orig[rs::MAX_DATA]{},p{},q{},r{};
+        for(int i=0;i<k;i++){for(auto& x:orig[i])x=uint8_t(rng());rs::accumulate(p,q,orig[i].data(),rs::SHARD,i,&r);}
+        for(int a=0;a<k;a++)for(int b=a+1;b<k;b++)for(int c=b+1;c<k;c++){
+            rs::Shard d[rs::MAX_DATA];for(int i=0;i<k;i++)d[i]=orig[i];
+            unsigned mask=((1u<<k)-1)&~((1u<<a)|(1u<<b)|(1u<<c));
+            d[a].fill(0);d[b].fill(0);d[c].fill(0);
+            assert(rs::repair(d,k,mask,&p,&q,&r)==3);for(int i=0;i<k;i++)assert(d[i]==orig[i]);
+        }
+    }
     std::cout<<"Reed-Solomon erasure tests passed\n";
 }

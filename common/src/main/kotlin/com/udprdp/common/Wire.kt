@@ -13,7 +13,7 @@ object Wire {
     const val MAGIC = 0x55445052
     const val HEADER = 16
     const val MTU = 1350
-    const val VERSION = 3
+    const val VERSION = 4
     const val PAYLOAD = MTU - HEADER - 2 // space for parity length
     const val FEC = 8
     const val KEY = 1

@@ -19,7 +19,7 @@ import kotlin.math.abs
 
 class Playback(private val spec:StreamSpec,private val surface:Surface,private val host:InetAddress,
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
-    private val requestKey:(Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
+    private val requestKey:(Boolean,Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     @Volatile var ready=false; private set
@@ -28,6 +28,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile var clockRttUs:Long=-1
     @Volatile var actualBitrate=0
     @Volatile var sourceDrops=0
+    @Volatile var senderStats:List<Double?> = List(8){null}
     private var video:DatagramSocket?=null
     private var audio:DatagramSocket?=null
     private var vt:Thread?=null
@@ -54,7 +55,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         main.post { Choreographer.getInstance().removeFrameCallback(frameCallback) }
         runCatching { vt?.join(500) }; runCatching { at?.join(500) }
     }
-    private data class DecodeUnit(val frame:Frame,val config:ByteArray,val arrivalNs:Long,val epoch:Int)
+    private data class DecodeUnit(val frame:Frame,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false)
     private data class Meta(val arrivalNs:Long,val sourcePtsUs:Long,val encodeUs:Int,val epoch:Int)
     private fun videoLoop() {
         var decoder:MediaCodec?=null
@@ -65,9 +66,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val reset=AtomicBoolean(false)
         val epoch=AtomicInteger()
         val legacy=spec.transport=="legacy"
-        val queue=ArrayBlockingQueue<DecodeUnit>(if(legacy) 4 else 3)
+        val queue=ArrayBlockingQueue<DecodeUnit>(4)
         val period=1_000_000_000L/spec.fps
-        val maxQueueAgeNs=if(legacy) period*3 else (period*2).coerceIn(16_000_000L,45_000_000L)
+        val maxQueueAgeNs=if(legacy) period*3 else (period*3).coerceIn(25_000_000L,50_000_000L)
         val catchUpAgeNs=period*2
         val losses=AtomicInteger()
         val repairs=AtomicInteger()
@@ -204,7 +205,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         val unit=queue.poll(5,TimeUnit.MILLISECONDS) ?: continue
                         if(unit.epoch!=epoch.get()) continue
                         val key=unit.frame.flags and Wire.KEY!=0
-                        if(unit.epoch!=currentEpoch) {
+                        if(unit.epoch!=currentEpoch || unit.resync) {
                             if(!key) continue
                             synchronized(codecLock) {
                                 if(currentEpoch!=-1) d.flush()
@@ -236,6 +237,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var waitingKey=true
             var config=ByteArray(0)
             var lastRequest=0L
+            var firstRecovery=true
+            var pendingResync=true
+            var lastFecReport=0L
             var lastLog=SystemClock.elapsedRealtime()
             var networkLoss=false
             var pressure=false
@@ -246,8 +250,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var jitterUs=0.0
             // A network gap only invalidates frames AFTER the gap. Already assembled references
             // are still valid; keep them, then resume at the next random access unit.
-            fun recover() { waitingKey=true; epoch.incrementAndGet(); queue.clear() }
-            fun networkGap() { waitingKey=true;networkLoss=true; }
+            fun recover() { if(!waitingKey) firstRecovery=true;waitingKey=true;pendingResync=true;epoch.incrementAndGet();queue.clear() }
+            fun networkGap() { if(!waitingKey) firstRecovery=true;waitingKey=true;pendingResync=true;networkLoss=true }
             var lastSourceDrops=sourceDrops
             fun accept(frame:Frame?) {
                 if(frame==null) return
@@ -266,12 +270,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     split.second
                 } else frame.bytes
                 if(waitingKey && !key) { waitingDrops.incrementAndGet();return }
-                val unit=DecodeUnit(frame.copy(bytes=payload),config,now,epoch.get())
+                val unit=DecodeUnit(frame.copy(bytes=payload),config,now,epoch.get(),key&&pendingResync)
                 if(!queue.offer(unit)) {
                     overload.incrementAndGet(); pressure=true; recover()
-                    if(!key || !queue.offer(unit.copy(epoch=epoch.get()))) return
+                    if(!key || !queue.offer(unit.copy(epoch=epoch.get(),resync=true))) return
                 }
-                if(key) waitingKey=false
+                if(key) { waitingKey=false;pendingResync=false;firstRecovery=true }
             }
             fun consumeLegacy() {
                 val a=assembler ?: return
@@ -282,9 +286,13 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             while(active.get() && workers.get()) {
                 if(reset.getAndSet(false)) { recover(); pressure=true }
                 val now=SystemClock.elapsedRealtime()
-                if((waitingKey || networkLoss || pressure || repairedWindow>=8) && now-lastRequest>=180) {
-                    requestKey(networkLoss || repairedWindow>=8,waitingKey,pressure)
-                    networkLoss=false;pressure=false;repairedWindow=0;lastRequest=now
+                val ask=waitingKey && (firstRecovery || now-lastRequest>=300)
+                val fecAlert=repairedWindow>=8 && now-lastFecReport>=1000
+                if(ask || networkLoss || pressure || fecAlert) {
+                    requestKey(networkLoss,ask,pressure,fecAlert)
+                    if(ask){firstRecovery=false;lastRequest=now}
+                    if(fecAlert){lastFecReport=now;repairedWindow=0}
+                    networkLoss=false;pressure=false
                 }
                 if(now-lastLog>=1000) {
                     val elapsed=(now-lastLog).coerceAtLeast(1)
@@ -309,10 +317,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         rx*1000.0/elapsed,sub*1000.0/elapsed,r*1000.0/elapsed,
                         value(enc,en),value(d,r),value(ms,r),value(end,endN),
                         clockRttUs.takeIf { it>=0 }?.let { it/1000.0 },
-                        lost.toDouble(),fix.toDouble(),drop.toDouble(),over.toDouble(),jitterUs/1000.0,
+                        lost.toDouble(),fix.toDouble(),drop.toDouble(),over.toDouble(),if(legacy) null else jitterUs/1000.0,
                         actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
-                        dec*1000.0/elapsed,packetCount.toDouble(),invalidCount.toDouble()
-                    ))
+                        dec*1000.0/elapsed,if(legacy) null else packetCount.toDouble(),if(legacy) null else invalidCount.toDouble()
+                    )+senderStats)
                     lastLog=now
                 }
                 val n=native

@@ -21,6 +21,8 @@ class MainActivity:Activity() {
     private val active=AtomicBoolean(false)
     private var session:String?=null
     private var rejected:String?=null
+    private var rejectedPeer:InetSocketAddress?=null
+    private var rejectedStop:ByteArray?=null
     private var peer:InetSocketAddress?=null
     private var spec:StreamSpec?=null
     private var playback:Playback?=null
@@ -129,7 +131,11 @@ class MainActivity:Activity() {
     }
     private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long) {
         val id=j.optString("session")
-        if(id.isBlank() || id==rejected) return
+        if(id.isBlank()) return
+        if(id==rejected) {
+            if(from==rejectedPeer && j.optString("type")=="start") rejectedStop?.let { bytes -> control?.let { socket -> thread { runCatching { Wire.send(socket,from.address,from.port,bytes) } } } }
+            return
+        }
         if(session!=null && (session!=id || peer!=from)) return
         if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
         if(j.optString("type")!="start") return
@@ -153,9 +159,13 @@ class MainActivity:Activity() {
         }
         playback?.let { p ->
             p.actualBitrate=j.optInt("actualBitrate",0);p.sourceDrops=j.optInt("sourceDrops",0)
+            p.senderStats=List(8){ index -> j.optJSONArray("senderStats")?.optDouble(index,Double.NaN)?.takeIf { it.isFinite()&&it>=0 } }
             if(j.has("clockOffsetUs")) { p.clockOffsetUs=j.optLong("clockOffsetUs");p.clockRttUs=j.optLong("clockRttUs",-1) }
-            if(p.ready) reply("ack",attachTelemetry(org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
-                .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs)).put("t2",System.nanoTime()/1000))
+            if(p.ready) {
+                reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
+                    .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
+                if(telemetry.isNotEmpty()) reply("telemetry",attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION)))
+            }
         }
     }
     private fun showPlayer() {
@@ -200,9 +210,9 @@ class MainActivity:Activity() {
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         val id=session
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
-        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),prefs.getBoolean("balanced_v4",false),refresh,{ networkLoss, requestIdr, overload ->
+        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),prefs.getBoolean("balanced_v4",false),refresh,{ networkLoss, requestIdr, overload, fecPressure ->
             handler.post {
-                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload))
+                if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload).put("fecPressure",fecPressure))
             }
         },{ line, interval, values ->
             val stamp=SystemClock.elapsedRealtime()
@@ -213,7 +223,7 @@ class MainActivity:Activity() {
                         .put(interval).put(s.generation)
                     values.forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
                     telemetry.addLast(sample)
-                    while(telemetry.size>6) telemetry.removeFirst()
+                    while(telemetry.size>3) telemetry.removeFirst()
                 }
             }
         }) { e ->
@@ -227,16 +237,19 @@ class MainActivity:Activity() {
     }
     private fun stopSession(notify:Boolean) {
         if(session==null) return
-        if(notify) {
-            val socket=control;val address=peer;val id=session
-            if(socket!=null && address!=null && id!=null) {
-                val bytes=Wire.control("stop",id,attachTelemetry(org.json.JSONObject()))
-                // Small control packet: send before onStop can close the socket.
-                runCatching { Wire.send(socket,address.address,address.port,bytes) }
+        val address=peer;val id=session
+        rejected=session;rejectedPeer=address
+        rejectedStop=if(id!=null) Wire.control("stop",id,attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION))) else null
+        if(notify && address!=null) rejectedStop?.let { bytes ->
+            // Use an independent socket: Activity.onStop may close the control
+            // socket before the asynchronous stop message is transmitted.
+            thread(name="stop-notify") {
+                runCatching { DatagramSocket().use { socket ->
+                    repeat(3) { Wire.send(socket,address.address,address.port,bytes);if(it<2)Thread.sleep(40) }
+                } }
             }
         }
         telemetry.clear()
-        rejected=session
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
         playback?.close(); playback=null

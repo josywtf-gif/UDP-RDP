@@ -54,6 +54,18 @@ class StreamService:Service() {
     private val requestSync=AtomicBoolean(false)
     @Volatile private var actualBitrate=0
     private val sourceDrops=AtomicInteger()
+    private val encodedFrames=AtomicInteger()
+    private val sentFrames=AtomicInteger()
+    private val sentKeys=AtomicInteger()
+    private val sendFailures=AtomicInteger()
+    private val sendMaxUs=AtomicInteger()
+    private val sendQueueMaxUs=AtomicInteger()
+    private val maxFrameBytes=AtomicInteger()
+    private val fecPressure=AtomicBoolean(false)
+    @Volatile private var fecLevel=3
+    private fun maxCounter(counter:AtomicInteger,value:Int) {
+        while(true){val old=counter.get();if(value<=old||counter.compareAndSet(old,value))return}
+    }
     private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
     private val networkPressure=AtomicBoolean(false)
     private val localPressure=AtomicBoolean(false)
@@ -146,7 +158,7 @@ class StreamService:Service() {
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
         encoder=null; surface=null
         val targetBitrate=i.getIntExtra("bitrate",12000000).coerceIn(vc.bitrateRange.lower,vc.bitrateRange.upper)
-        actualBitrate=targetBitrate;sourceDrops.set(0)
+        actualBitrate=targetBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
@@ -183,10 +195,12 @@ class StreamService:Service() {
         var lastSync=0L
         var bitrate=targetBitrate
         var needsKey=true
+        var syncOutstanding=false
         val currentSpec=spec ?: return
         val legacy=currentSpec.transport=="legacy"
+        val fecPolicy=FecPolicy()
         val ratePolicy=GameRatePolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true)
-        val sendQueue=ArrayBlockingQueue<OutgoingVideo>(if(legacy) 3 else 2)
+        val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
         val sendEpoch=AtomicInteger()
         val sendFailed=AtomicBoolean(false)
         val sending=AtomicBoolean(true)
@@ -206,20 +220,24 @@ class StreamService:Service() {
                     val start=System.nanoTime()
                     if(unit.epoch!=workerEpoch) { workerEpoch=unit.epoch; workerNeedsKey=true }
                     val key=unit.flags and Wire.KEY!=0
-                    if(workerNeedsKey && !key) continue
-                    if(start-unit.queuedNs>(if(key) 3_000_000_000L else 2_000_000_000L)/currentSpec.fps && !legacy) {
+                    if(workerNeedsKey && !key) { sourceDrops.incrementAndGet();continue }
+                    if(start-unit.queuedNs>(if(key) 4_000_000_000L else 3_000_000_000L)/currentSpec.fps && !legacy) {
                         sourceDrops.addAndGet(1+sendQueue.size);sendEpoch.incrementAndGet();sendQueue.clear();sendFailed.set(true);localPressure.set(true);requestSync.set(true)
                         continue
                     }
                     maxQueueMs=maxOf(maxQueueMs,(start-unit.queuedNs)/1_000_000L)
+                    maxCounter(sendQueueMaxUs,((start-unit.queuedNs)/1000).toInt())
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
-                    val sent=if(native!=null) native.send(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.bytes,unit.bitrate)
+                    val sent=if(native!=null) native.send(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.bytes,unit.bitrate,fecLevel)
                     else { sendFrame(id,unit.bytes,unit.flags,unit.bitrate,token); true }
+                    maxCounter(sendMaxUs,((System.nanoTime()-start)/1000).toInt())
                     if(!sent) {
+                        sendFailures.incrementAndGet()
                         sourceDrops.addAndGet(1+sendQueue.size);sendEpoch.incrementAndGet(); sendQueue.clear(); sendFailed.set(true); localPressure.set(true); requestSync.set(true)
                         continue
                     }
-                    if(key) workerNeedsKey=false
+                    if(key) { workerNeedsKey=false;sentKeys.incrementAndGet() }
+                    sentFrames.incrementAndGet()
                     maxSendMs=maxOf(maxSendMs,(System.nanoTime()-start)/1_000_000L)
                     frames++
                     if(unit.flags and Wire.KEY!=0) { keys++; maxKeyBytes=maxOf(maxKeyBytes,unit.bytes.size) }
@@ -249,17 +267,24 @@ class StreamService:Service() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         try {
             while(active.get() && token==encoderToken) {
-                if(sendFailed.getAndSet(false)) { needsKey=true; sendQueue.clear(); requestSync.set(true) }
+                if(sendFailed.getAndSet(false)) { needsKey=true; syncOutstanding=false;sourceDrops.addAndGet(sendQueue.size);sendQueue.clear(); requestSync.set(true) }
                 if(acknowledged && !wasAck) { needsKey=true; requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
                 if(acknowledged) {
-                    val next=ratePolicy.update(now,networkPressure.getAndSet(false),localPressure.getAndSet(false))
+                    val network=networkPressure.getAndSet(false)
+                    val local=localPressure.getAndSet(false)
+                    fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false)||network)
+                    val next=ratePolicy.update(now,network,local)
                     if(next!=bitrate) changeRate(next)
                 }
-                if(acknowledged && now-lastSync>=180 && requestSync.getAndSet(false)) {
-                    runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }
+                // Send the first request promptly, then allow the encoder time to produce
+                // a keyframe instead of creating an IDR storm on every repeated UDP request.
+                if(acknowledged && requestSync.get() && now-lastSync>=(if(syncOutstanding) 300L else 60L)) {
+                    requestSync.set(false)
+                    syncOutstanding=runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }.isSuccess
                     lastSync=now
+                    if(!syncOutstanding)requestSync.set(true)
                 }
                 val index=codec.dequeueOutputBuffer(info,5000)
                 if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -274,23 +299,24 @@ class StreamService:Service() {
                     } finally { codec.releaseOutputBuffer(index,false) }
                     if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG!=0) { if(bytes.isNotEmpty()) config=bytes; continue }
                     if(!acknowledged || bytes.isEmpty() || token!=encoderToken) continue
+                    encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,bytes.size)
                     val key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
                     if(needsKey && !key) { sourceDrops.incrementAndGet();continue }
                     val queuedNs=System.nanoTime()
                     val deltaUs=queuedNs/1000-info.presentationTimeUs
                     val encUs=if(deltaUs in 0..1_000_000L) deltaUs.toInt() else -1
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
-                    if(key) requestSync.set(false)
+                    if(key) { syncOutstanding=false;requestSync.set(false) }
                     val payload=if(key) Wire.keyUnit(config,bytes) else bytes
                     val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get())
-                    val maxAge=(2_000_000_000L/currentSpec.fps).coerceIn(16_000_000L,50_000_000L)
+                    val maxAge=(3_000_000_000L/currentSpec.fps).coerceIn(25_000_000L,50_000_000L)
                     val oldest=sendQueue.peek()
                     if((oldest!=null && queuedNs-oldest.queuedNs>maxAge) || !sendQueue.offer(unit)) {
                         val epoch=sendEpoch.incrementAndGet()
                         sourceDrops.addAndGet(sendQueue.size+if(key) 0 else 1);sendQueue.clear(); localPressure.set(true)
                         val drops=localDrops.incrementAndGet()
                         android.util.Log.w("UDP-RDP","Video send backlog reset: $drops")
-                        needsKey=true
+                        needsKey=true;syncOutstanding=false
                         if(!key) { requestSync.set(true); continue }
                         if(!sendQueue.offer(unit.copy(epoch=epoch))) { requestSync.set(true); continue }
                     }
@@ -316,12 +342,23 @@ class StreamService:Service() {
             val data=ByteArray(2048)
             try {
                 var lastStart=0L
+                var lastStats=SystemClock.elapsedRealtime()
+                var stats=org.json.JSONArray()
                 val p=DatagramPacket(data,data.size)
                 while(active.get()) {
                     val current=spec ?: break
                     val now=SystemClock.elapsedRealtime()
+                    if(now-lastStats>=1000) {
+                        val dt=(now-lastStats).coerceAtLeast(1)
+                        stats=org.json.JSONArray().put(encodedFrames.getAndSet(0)*1000.0/dt)
+                            .put(sentFrames.getAndSet(0)*1000.0/dt).put(sentKeys.getAndSet(0))
+                            .put(sendFailures.getAndSet(0)).put(sendMaxUs.getAndSet(0)/1000.0)
+                            .put(sendQueueMaxUs.getAndSet(0)/1000.0).put(maxFrameBytes.getAndSet(0)/1024.0)
+                            .put(if(current.transport=="native") fecLevel else 0)
+                        lastStats=now
+                    }
                     if(now-lastStart>=250) {
-                        val msg=current.json().put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get())
+                        val msg=current.json().put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg))
                         lastStart=now
@@ -344,11 +381,12 @@ class StreamService:Service() {
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
                                     if(j.optBoolean("requestIdr",true)) requestSync.set(true)
-                                    if(j.optBoolean("networkLoss")) networkPressure.set(true)
-                                    if(j.optBoolean("overload")) localPressure.set(true)
+                                    if(j.optBoolean("networkLoss")) { networkPressure.set(true);fecPressure.set(true) }
+                                    if(j.optBoolean("fecPressure")) fecPressure.set(true)
+                                    // Receiver-only decode queue pressure is not sender congestion.
                                 }
                             }
-                            if(j.optString("type")=="ack" && j.optInt("wire")==Wire.VERSION) sessionReport?.accept(j)
+                            if(j.optString("type")=="telemetry" && j.optInt("wire")==Wire.VERSION) sessionReport?.accept(j)
                         }
                     } catch(_:SocketTimeoutException) {}
                     if(SystemClock.elapsedRealtime()-lastAck>10000) { handler.post { fail(IllegalStateException("Нет ответа от телевизора")) }; break }
@@ -392,7 +430,7 @@ class StreamService:Service() {
     override fun onDestroy() {
         active.set(false); running=false; encoderToken++; audioToken++
         runCatching { wifiLock?.release() };wifiLock=null
-        runCatching { val s=control; val h=host; if(s!=null && h!=null) thread { runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("stop",session)) }; s.close() } }
+        runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
         video?.close(); audioSocket?.close()
         runCatching { display?.release() }; runCatching { encodeThread?.join(500) }; runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
         runCatching { projection?.unregisterCallback(callback); projection?.stop() }
