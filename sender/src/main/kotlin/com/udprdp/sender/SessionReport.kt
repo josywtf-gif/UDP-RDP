@@ -1,0 +1,159 @@
+package com.udprdp.sender
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Log
+import com.udprdp.common.SessionMetrics
+import com.udprdp.common.StreamSpec
+import org.json.JSONObject
+import java.io.BufferedWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Writes an incremental UTF-8 session report into MediaStore Downloads.
+ * Only the sender's control worker appends; synchronized finish also handles
+ * local stop, remote stop, projection revocation and connection errors.
+ */
+internal class SessionReport private constructor(
+    private val context: Context,
+    private val uri: Uri,
+    val name: String,
+    private val writer: BufferedWriter
+) {
+    companion object {
+        private fun fmt(value: Double?): String = if(value == null || !value.isFinite()) "—"
+            else String.format(Locale.US, "%.2f", value).trimEnd('0').trimEnd('.')
+
+        fun open(context: Context, options: Intent): SessionReport {
+            val app = context.applicationContext
+            val date = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US).format(Date())
+            val name = "UDP-RDP_$date.txt"
+            val resolver = app.contentResolver
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "text/plain")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+            val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+            var out: BufferedWriter? = null
+            try {
+                val w = checkNotNull(resolver.openOutputStream(uri, "w")).bufferedWriter(Charsets.UTF_8)
+                out = w
+                w.appendLine("UDP-RDP | Диагностика сессии")
+                w.appendLine("Начало: $date")
+                w.appendLine("Sender: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?"}")
+                w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; длинная сторона ${options.getIntExtra("cap",1080)}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
+                w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; адаптивный битрейт=${options.getBooleanExtra("adaptive",true)}; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
+                w.appendLine("Интервал IDR: ${options.getFloatExtra("key",10f)} с")
+                w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
+                w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
+                w.appendLine()
+                w.appendLine("№; время (с); интервал (мс); поколение; " + SessionMetrics.labels.joinToString("; "))
+                w.flush()
+                return SessionReport(app, uri, name, w)
+            } catch(t: Throwable) {
+                runCatching { out?.close() }
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+        }
+    }
+    private val start = SystemClock.elapsedRealtime()
+    private val metrics = SessionMetrics.Accumulator()
+    private var closed = false
+    private var failed = false
+    private var lastGeneration = -1
+    private var receiverInfo = ""
+
+    @Synchronized fun setStream(spec: StreamSpec) {
+        if(closed || failed || spec.generation == lastGeneration) return
+        lastGeneration = spec.generation
+        writeSafely {
+            writer.appendLine("# Поток ${spec.generation}: ${spec.width}x${spec.height}, ${spec.fps} FPS, ${spec.codec}, ${spec.transport}, audio=${spec.audio}")
+            writer.flush()
+        }
+    }
+
+    @Synchronized fun accept(message: JSONObject) {
+        if(closed || failed) return
+        val tv = message.optString("tvInfo").take(240)
+        if(tv.isNotBlank() && tv != receiverInfo) {
+            receiverInfo = tv
+            writeSafely { writer.appendLine("# Receiver: $tv") }
+        }
+        val batch = message.optJSONArray("telemetry") ?: return
+        for(i in 0 until minOf(batch.length(), 8)) {
+            val row = batch.optJSONArray(i) ?: continue
+            if(row.length() != 4 + SessionMetrics.labels.size) continue
+            val seq = row.optLong(0, -1)
+            val elapsed = row.optLong(1, -1)
+            val duration = row.optLong(2, -1)
+            val generation = row.optInt(3, -1)
+            if(seq <= 0 || seq > 100_000_000L || elapsed < 0 || duration <= 0 || generation < 0) continue
+            val values = SessionMetrics.labels.indices.map { index ->
+                row.optDouble(index+4, Double.NaN).takeIf { it.isFinite() && it >= 0.0 && it <= 1e12 }
+            }
+            if(!metrics.add(seq, values)) continue
+            writeSafely {
+                writer.appendLine(listOf(seq.toString(), fmt(elapsed/1000.0), duration.toString(), generation.toString()).joinToString("; ") +
+                    "; " + values.joinToString("; ") { fmt(it) })
+                writer.flush()
+            }
+        }
+    }
+
+    private inline fun writeSafely(action: () -> Unit) {
+        if(failed) return
+        try { action() } catch(e: Exception) {
+            failed = true
+            Log.w("UDP-RDP", "Session report write failed", e)
+        }
+    }
+
+    @Synchronized fun finish(reason: String): String? {
+        if(closed) return null
+        closed = true
+        try {
+            if(!failed) {
+                writer.appendLine()
+                writer.appendLine("ИТОГ СЕССИИ")
+                writer.appendLine("Длительность на смартфоне: ${fmt((SystemClock.elapsedRealtime()-start)/1000.0)} с")
+                writer.appendLine("Причина окончания: $reason")
+                writer.appendLine("Получено замеров: ${metrics.samples}; пропущено в последовательности: ${metrics.missing}")
+                writer.appendLine("Последняя неполная секунда и потерянные финальные UDP-замеры могут отсутствовать.")
+                if(metrics.samples == 0L) writer.appendLine("Нет телеметрии ТВ. Проверьте, что обновлены оба приложения.")
+                writer.appendLine()
+                writer.appendLine("Показатель | минимум — максимум | среднее | число замеров")
+                SessionMetrics.labels.zip(metrics.ranges).forEach { (label, range) ->
+                    val span = if(range.count > 0) "${fmt(range.min)} — ${fmt(range.max)}" else "—"
+                    writer.appendLine("$label | $span | ${fmt(range.mean)} | ${range.count}")
+                }
+                writer.flush()
+            }
+        } catch(e: Exception) {
+            failed = true
+            Log.w("UDP-RDP", "Session report summary failed", e)
+        } finally {
+            runCatching { writer.close() }.onFailure { failed = true }
+        }
+        return try {
+            val updated = context.contentResolver.update(uri, ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }, null, null)
+            check(updated > 0)
+            if(failed) "$name (неполный)" else name
+        } catch(e: Exception) {
+            Log.e("UDP-RDP", "Could not publish report", e)
+            null
+        }
+    }
+}

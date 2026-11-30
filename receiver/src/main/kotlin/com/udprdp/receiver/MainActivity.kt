@@ -26,6 +26,17 @@ class MainActivity:Activity() {
     private var playback:Playback?=null
     private var fit:FitFrame?=null
     private var diagnostic:TextView?=null
+    // Main-thread-owned replay window. Repeated heartbeat replies avoid
+    // losing a sample to a single dropped control datagram.
+    private val telemetry=ArrayDeque<org.json.JSONArray>()
+    private var telemetrySeq=0L
+    private var telemetryStart=0L
+    private fun attachTelemetry(extra:org.json.JSONObject):org.json.JSONObject {
+        val batch=org.json.JSONArray()
+        telemetry.forEach { batch.put(it) }
+        return extra.put("telemetry",batch).put("tvInfo",
+            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${prefs.getBoolean("surface",true)}; VSync=${prefs.getBoolean("balanced_v4",false)}; LowLatency=${prefs.getBoolean("low",true)}")
+    }
     private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
     private var output:Surface?=null
     private var ownsOutput=false
@@ -126,6 +137,7 @@ class MainActivity:Activity() {
         lastPacket=SystemClock.elapsedRealtime()
         if(session==null) {
             session=id; peer=from; spec=next
+            telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime()
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
         } else {
@@ -142,8 +154,8 @@ class MainActivity:Activity() {
         playback?.let { p ->
             p.actualBitrate=j.optInt("actualBitrate",0);p.sourceDrops=j.optInt("sourceDrops",0)
             if(j.has("clockOffsetUs")) { p.clockOffsetUs=j.optLong("clockOffsetUs");p.clockRttUs=j.optLong("clockRttUs",-1) }
-            if(p.ready) reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
-                .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
+            if(p.ready) reply("ack",attachTelemetry(org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
+                .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs)).put("t2",System.nanoTime()/1000))
         }
     }
     private fun showPlayer() {
@@ -192,7 +204,19 @@ class MainActivity:Activity() {
             handler.post {
                 if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload))
             }
-        },{ line -> handler.post { if(session==id && spec?.generation==s.generation) diagnostic?.text=line } }) { e ->
+        },{ line, interval, values ->
+            val stamp=SystemClock.elapsedRealtime()
+            handler.post {
+                if(session==id && spec?.generation==s.generation) {
+                    diagnostic?.text=line
+                    val sample=org.json.JSONArray().put(++telemetrySeq).put((stamp-telemetryStart).coerceAtLeast(0))
+                        .put(interval).put(s.generation)
+                    values.forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
+                    telemetry.addLast(sample)
+                    while(telemetry.size>6) telemetry.removeFirst()
+                }
+            }
+        }) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation) {
                     Toast.makeText(this,"Декодер: "+(e.message ?: "ошибка"),Toast.LENGTH_LONG).show()
@@ -203,7 +227,15 @@ class MainActivity:Activity() {
     }
     private fun stopSession(notify:Boolean) {
         if(session==null) return
-        if(notify) reply("stop")
+        if(notify) {
+            val socket=control;val address=peer;val id=session
+            if(socket!=null && address!=null && id!=null) {
+                val bytes=Wire.control("stop",id,attachTelemetry(org.json.JSONObject()))
+                // Small control packet: send before onStop can close the socket.
+                runCatching { Wire.send(socket,address.address,address.port,bytes) }
+            }
+        }
+        telemetry.clear()
         rejected=session
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null

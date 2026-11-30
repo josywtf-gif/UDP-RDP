@@ -19,7 +19,7 @@ import kotlin.math.abs
 
 class Playback(private val spec:StreamSpec,private val surface:Surface,private val host:InetAddress,
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
-    private val requestKey:(Boolean,Boolean,Boolean)->Unit,private val report:(String)->Unit,
+    private val requestKey:(Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     @Volatile var ready=false; private set
@@ -302,8 +302,17 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         "Оценка захват→Surface ${avg(end,endN)} · RTT ${if(clockRttUs>=0) "${clockRttUs/1000} мс" else "—"}\n"+
                         "Потери $lost · FEC $fix · пропуск $drop · очередь $over · джиттер ${(jitterUs/1000).toInt()} мс\n"+
                         "Битрейт ${actualBitrate/1000000.0} Мбит/с · sender drop $senderDrop · ожидание IDR $waitDrop"
-                    android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=${packets.getAndSet(0)} invalid=${invalid.getAndSet(0)}")
-                    report(text)
+                    val packetCount=packets.getAndSet(0);val invalidCount=invalid.getAndSet(0)
+                    android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=$packetCount invalid=$invalidCount")
+                    fun value(sum:Long,n:Int):Double?=if(n>0) sum.toDouble()/n/1000.0 else null
+                    report(text,elapsed,listOf(
+                        rx*1000.0/elapsed,sub*1000.0/elapsed,r*1000.0/elapsed,
+                        value(enc,en),value(d,r),value(ms,r),value(end,endN),
+                        clockRttUs.takeIf { it>=0 }?.let { it/1000.0 },
+                        lost.toDouble(),fix.toDouble(),drop.toDouble(),over.toDouble(),jitterUs/1000.0,
+                        actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
+                        dec*1000.0/elapsed,packetCount.toDouble(),invalidCount.toDouble()
+                    ))
                     lastLog=now
                 }
                 val n=native

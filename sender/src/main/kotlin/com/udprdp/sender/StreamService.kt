@@ -40,6 +40,8 @@ class StreamService:Service() {
     private var host:InetAddress?=null
     private var options:Intent?=null
     private var session=""
+    @Volatile private var sessionReport:SessionReport?=null
+    @Volatile private var endReason="Остановка на смартфоне / завершение сервиса"
     private var generation=0
     private val frameId=AtomicInteger(0)
     private val audioId=AtomicInteger(0)
@@ -59,7 +61,7 @@ class StreamService:Service() {
     @Volatile private var clockRttUs=Long.MAX_VALUE
     private var sourceW=0; private var sourceH=0
     private val callback=object:MediaProjection.Callback() {
-        override fun onStop() { stopSelf() }
+        override fun onStop() { endReason="Захват экрана остановлен системой или пользователем";stopSelf() }
         override fun onCapturedContentResize(width:Int,height:Int) {
             if(active.get() && (sourceW!=width || sourceH!=height)) {
                 runCatching { reconfigure(width,height) }.onFailure { fail(it) }
@@ -69,13 +71,18 @@ class StreamService:Service() {
     override fun onBind(i:Intent?)=null
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         when(i?.action) {
-            STOP -> stopSelf()
+            STOP -> { endReason="Остановка на смартфоне";stopSelf() }
             AUDIO -> if(active.get()) { audioEnabled=i.getBooleanExtra("audio",false); spec=spec?.copy(audio=audioEnabled); restartAudio() }
             START -> if(!active.get()) {
                 foreground()
                 try {
                     options=i
                     session=UUID.randomUUID().toString()
+                    endReason="Остановка на смартфоне / завершение сервиса"
+                    sessionReport=runCatching { SessionReport.open(this,i) }.onFailure {
+                        android.util.Log.e("UDP-RDP","Could not create session report",it)
+                        android.widget.Toast.makeText(this,"Не удалось создать отчёт в Download",android.widget.Toast.LENGTH_LONG).show()
+                    }.getOrNull()
                     active.set(true); running=true
                     runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:stream").apply { setReferenceCounted(false); acquire() } }
                     val permission=if(Build.VERSION.SDK_INT>=33) i.getParcelableExtra("permission",Intent::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra<Intent>("permission")
@@ -110,6 +117,7 @@ class StreamService:Service() {
         startForeground(1,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
     }
     private fun fail(t:Throwable) {
+        endReason="Ошибка: "+(t.message ?: t.javaClass.simpleName)
         android.util.Log.e("UDP-RDP","Stream error",t)
         android.widget.Toast.makeText(this,"UDP-RDP: "+(t.message ?: "ошибка трансляции"),android.widget.Toast.LENGTH_LONG).show()
         stopSelf()
@@ -163,6 +171,7 @@ class StreamService:Service() {
         if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,input,null,handler)
         else { display!!.resize(width,height,dpi); display!!.surface=input }
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
+        spec?.let { sessionReport?.setStream(it) }
         val token=encoderToken
         encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower) }
     }
@@ -320,13 +329,14 @@ class StreamService:Service() {
                     p.length=data.size
                     try {
                         s.receive(p)
+                        val receivedUs=System.nanoTime()/1000
                         val j=Wire.parse(data,p.length)
                         if(p.address==h && j?.optString("session")==session) {
-                            if(j.optString("type")=="stop") { handler.post { stopSelf() }; break }
+                            if(j.optString("type")=="stop") { sessionReport?.accept(j);endReason="Остановка на телевизоре";handler.post { stopSelf() }; break }
                             if(j.optInt("generation")==spec?.generation) {
                                 if(j.optString("type")=="ack" && j.optInt("wire")==Wire.VERSION) {
                                     acknowledged=true; lastAck=SystemClock.elapsedRealtime()
-                                    val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=System.nanoTime()/1000
+                                    val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
                                     if(t0>0 && t1>0 && t2>=t1 && rtt in 0..250_000L && rtt<clockRttUs) {
                                         clockRttUs=rtt; clockOffsetUs=((t1-t0)+(t2-t3))/2
@@ -338,6 +348,7 @@ class StreamService:Service() {
                                     if(j.optBoolean("overload")) localPressure.set(true)
                                 }
                             }
+                            if(j.optString("type")=="ack" && j.optInt("wire")==Wire.VERSION) sessionReport?.accept(j)
                         }
                     } catch(_:SocketTimeoutException) {}
                     if(SystemClock.elapsedRealtime()-lastAck>10000) { handler.post { fail(IllegalStateException("Нет ответа от телевизора")) }; break }
@@ -385,6 +396,12 @@ class StreamService:Service() {
         video?.close(); audioSocket?.close()
         runCatching { display?.release() }; runCatching { encodeThread?.join(500) }; runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
         runCatching { projection?.unregisterCallback(callback); projection?.stop() }
+        val report=sessionReport;sessionReport=null
+        if(report!=null) {
+            val saved=report.finish(endReason)
+            val message=if(saved!=null) "Отчёт сохранён: Download/$saved" else "Не удалось сохранить отчёт в Download"
+            android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
+        }
         stopForeground(STOP_FOREGROUND_REMOVE); super.onDestroy()
     }
 }
