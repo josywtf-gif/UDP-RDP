@@ -55,7 +55,7 @@ static void boundedAssembly(){
     rs::Shard data{};data[0]=42;
     auto first=std::make_unique<Pending>(10,0,rs::SHARD*2,1000,10);
     first->add(0,0,data.data(),rs::SHARD);
-    first->first=Clock::now()-50ms;
+    first->first=Clock::now()-75ms;
     auto second=std::make_unique<Pending>(11,0,1,2000,10,crc32(data.data(),1));
     second->add(0,0,data.data(),1);
     rx.pending.emplace(10,std::move(first));rx.pending.emplace(11,std::move(second));
@@ -64,7 +64,7 @@ static void boundedAssembly(){
     auto fourth=std::make_unique<Pending>(13,0,1,3000,10,crc32(data.data(),1));
     fourth->add(0,0,data.data(),1);rx.pending.emplace(13,std::move(fourth));
     rx.gap=Clock::now()-20ms;assert(!rx.nextFrame());
-    rx.gap=Clock::now()-35ms;frame=rx.nextFrame();
+    rx.gap=Clock::now()-60ms;frame=rx.nextFrame();
     assert(frame&&frame->id==13&&rx.losses==2);
 }
 static void rejectBadCrc(){
@@ -95,7 +95,7 @@ static void countEveryMissingId(){
     auto p=std::make_unique<Pending>(24,KEY,1,1000,10,crc32(&data,1));
     p->add(0,0,&data,1);rx.pending.emplace(24,std::move(p));
     assert(!rx.nextFrame());
-    rx.gap=Clock::now()-40ms;
+    rx.gap=Clock::now()-60ms;
     auto f=rx.nextFrame();
     assert(f&&f->id==24&&rx.losses==4&&rx.missingSkipped==4);
 }
@@ -114,7 +114,7 @@ static void wideGapKeepsCompleteSuccessors(){
         assert(!rx.nextFrame(false));
     }
     assert(rx.pending.size()==10&&rx.losses==0);
-    rx.gap=Clock::now()-40ms;
+    rx.gap=Clock::now()-60ms;
     for(uint32_t id=11;id<=20;id++){
         auto f=rx.nextFrame();assert(f&&f->id==id&&f->data[0]==id);
     }
@@ -139,9 +139,9 @@ static void boundedPressureKeepsSuccessors(){
 static void queuedDatagramGraceIsBounded(){
     Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
     ingestSingle(rx,11,11);
-    rx.gap=Clock::now()-31ms;
+    rx.gap=Clock::now()-51ms;
     assert(!rx.nextFrame(true,true));
-    rx.gap=Clock::now()-50ms;
+    rx.gap=Clock::now()-70ms;
     auto f=rx.nextFrame(true,true);
     assert(f&&f->id==11&&rx.losses==1&&rx.missingSkipped==1);
 }
@@ -150,7 +150,7 @@ static void reorderAcrossIdWrap(){
     ingestSingle(rx,0u,42);
     ingestSingle(rx,0xffffffffu,41);
     assert(!rx.nextFrame(false));
-    rx.gap=Clock::now()-40ms;
+    rx.gap=Clock::now()-60ms;
     auto a=rx.nextFrame();auto b=rx.nextFrame();
     assert(a&&a->id==0xffffffffu&&b&&b->id==0u&&rx.losses==1);
 }
@@ -174,4 +174,22 @@ static void batchPreservesEveryFrame(){
     }
     assert(rx.losses==0&&rx.invalid==0&&rx.receiveBuffer>0);
 }
-int main(){batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+static void lateWholeFrameWithinRecoveryWindow(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    ingestSingle(rx,11,11);
+    rx.gap=Clock::now()-35ms;
+    assert(!rx.nextFrame()); // old 30 ms rule falsely lost frame 10
+    ingestSingle(rx,10,10);
+    auto a=rx.nextFrame();auto b=rx.nextFrame();
+    assert(a&&a->id==10&&b&&b->id==11&&rx.losses==0);
+}
+static void burstDebtSurvivesFrameBoundary(){
+    Engine tx;
+    tx.burstBytes=4000;tx.burstPackets=3;tx.burstRate=24000000;
+    auto before=Clock::now();tx.finishBurst();
+    assert(tx.burstBytes==0&&tx.burstPackets==0);
+    assert(tx.nextPacketBurst>=before+1ms);
+    auto debt=tx.nextPacketBurst;tx.finishBurst();
+    assert(tx.nextPacketBurst==debt);
+}
+int main(){burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

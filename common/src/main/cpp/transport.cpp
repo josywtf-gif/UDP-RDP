@@ -25,6 +25,10 @@ constexpr size_t HEADER=40, MAX_FRAME=4*1024*1024;
 constexpr size_t MAX_PENDING_FRAMES=16;
 constexpr size_t RX_BATCH=16;
 constexpr auto QUEUED_DATAGRAM_GRACE=8ms;
+// Recovery-only deadlines: clean frames still leave immediately.
+constexpr auto MISSING_FRAME_WAIT=50ms;
+constexpr auto DELTA_FRAME_WAIT=65ms;
+constexpr auto KEY_FRAME_WAIT=120ms;
 constexpr uint32_t TCP_MAGIC=0x55525034;
 constexpr int KEY=1, CONFIG=2, END=4;
 uint16_t u16(const uint8_t* b){return uint16_t(uint16_t(b[0])<<8|b[1]);}
@@ -115,6 +119,17 @@ struct Engine {
     std::map<uint32_t,std::unique_ptr<Pending>> pending;
     bool haveExpected=false;uint32_t expected=0;
     Clock::time_point gap{};
+    // Sender-only state: never restart the burst budget at frame boundaries.
+    Clock::time_point nextPacketBurst{};
+    size_t burstBytes=0;
+    int burstPackets=0;
+    int64_t burstRate=0;
+    void finishBurst(){
+        if(!burstPackets)return;
+        const auto now=Clock::now();
+        nextPacketBurst=std::max(nextPacketBurst,now)+std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate));
+        burstBytes=0;burstPackets=0;burstRate=0;
+    }
     std::array<uint8_t,36> tcpHeader{};size_t headRead=0,bodyRead=0;
     Frame tcpFrame;uint32_t tcpCrc=0;Clock::time_point partial{};
     ~Engine(){closeFd(client);closeFd(fd);}
@@ -178,22 +193,25 @@ struct Engine {
         p32(packet.data()+12,id);p32(packet.data()+16,uint32_t(n));p64(packet.data()+20,pts);p32(packet.data()+28,uint32_t(enc));
         packet[34]=uint8_t(flags);p32(packet.data()+36,checksum);
         auto deadline=Clock::now()+(flags&KEY?120ms:45ms);
-        auto pace=Clock::now();size_t burst=0;int burstPackets=0;
+        // Smooth both ordinary frames and large IDRs; preserve the tail's
+        // pacing debt even if the next encoded frame is already queued.
         // Pace small frames more gently, but give a large IDR enough bandwidth to
         // finish before it creates a backlog. Estimate data AND parity datagrams.
         const int parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
         const int groups=(count+k-1)/k;
         const int64_t wireBits=int64_t(count+groups*parityCount)*(HEADER+rs::SHARD)*8;
-        const int targetMs=(flags&KEY)?25:8;
+        const int targetMs=(flags&KEY)?32:10;
         const int64_t rate=std::clamp<int64_t>(
-            std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,120000000);
+            std::max(int64_t(bitrate)*3,wireBits*1000/targetMs),24000000,90000000);
+        // Charge even an incomplete burst at the end of each access unit.
+        struct BurstTail { Engine& e; ~BurstTail(){e.finishBurst();} } tail{*this};
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
             if(Clock::now()>=deadline)return false;
-            if(burstPackets==4){
-                pace=std::max(pace,Clock::now()-200us)+std::chrono::nanoseconds(burst*8000000000LL/rate);
-                if(pace>Clock::now())std::this_thread::sleep_until(std::min(pace,deadline));
-                burst=0;burstPackets=0;
+            if(burstPackets==4)finishBurst();
+            if(!burstPackets){
+                if(nextPacketBurst>Clock::now())std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
                 if(Clock::now()>=deadline)return false;
+                burstRate=rate;
             }
             packet[1]=uint8_t(96|(index==count-1&&!parity?128:0));p16(packet.data()+2,seq++);
             p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);memcpy(packet.data()+HEADER,b,len);
@@ -209,7 +227,7 @@ struct Engine {
                 else return false;
             }while(Clock::now()<deadline);
             if(sent!=ssize_t(size))return false;
-            burst+=size;burstPackets++;return true;
+            burstBytes+=size;burstPackets++;return true;
         };
         constexpr int depth=6;
         for(int window=0;window<count;window+=k*depth){
@@ -259,8 +277,8 @@ struct Engine {
         auto now=Clock::now();
         if(best!=pending.end()&&gap==Clock::time_point{})gap=best->second->first;
         const auto grace=queuedDatagrams?QUEUED_DATAGRAM_GRACE:0ms;
-        const bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?100ms:45ms)+grace;
-        const bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>30ms+grace;
+        const bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?KEY_FRAME_WAIT:DELTA_FRAME_WAIT)+grace;
+        const bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>MISSING_FRAME_WAIT+grace;
         // The map is bounded by the number of assemblies, not the numerical ID
         // distance. Under pressure skip only to the oldest available successor;
         // retain all other assemblies, including complete reference pictures.
