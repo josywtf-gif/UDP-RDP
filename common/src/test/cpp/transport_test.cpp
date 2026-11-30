@@ -99,4 +99,59 @@ static void countEveryMissingId(){
     auto f=rx.nextFrame();
     assert(f&&f->id==24&&rx.losses==4&&rx.missingSkipped==4);
 }
-int main(){futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+// Exercise the real ingest path, not only manually constructed Pending objects.
+static void ingestSingle(Engine& rx,uint32_t id,uint8_t value){
+    std::array<uint8_t,HEADER+1> p{};
+    p[0]=0x80;p[1]=96|128;p32(p.data()+8,rx.token);
+    p32(p.data()+12,id);p32(p.data()+16,1);p64(p.data()+20,uint64_t(id)*1000);
+    p32(p.data()+36,crc32(&value,1));p[HEADER]=value;
+    rx.ingest(p.data(),p.size());
+}
+static void wideGapKeepsCompleteSuccessors(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    for(uint32_t id=11;id<=20;id++){
+        ingestSingle(rx,id,uint8_t(id));
+        assert(!rx.nextFrame(false));
+    }
+    assert(rx.pending.size()==10&&rx.losses==0);
+    rx.gap=Clock::now()-40ms;
+    for(uint32_t id=11;id<=20;id++){
+        auto f=rx.nextFrame();assert(f&&f->id==id&&f->data[0]==id);
+    }
+    assert(rx.losses==1&&rx.missingSkipped==1&&rx.windowSkipped==0);
+}
+static void boundedPressureKeepsSuccessors(){
+    Engine rx;rx.haveExpected=true;rx.expected=100;rx.token=123;
+    auto first=std::make_unique<Pending>(100,KEY,rs::SHARD*2,1000,10);
+    rx.pending.emplace(100,std::move(first));
+    for(uint32_t id=101;id<100+MAX_PENDING_FRAMES;id++){
+        ingestSingle(rx,id,uint8_t(id));
+        auto f=rx.nextFrame(false);
+        if(id==100+MAX_PENDING_FRAMES-1)assert(f&&f->id==101);
+        else assert(!f);
+    }
+    assert(rx.losses==1&&rx.windowSkipped==1&&rx.partialExpired==0);
+    for(uint32_t id=102;id<100+MAX_PENDING_FRAMES;id++){
+        auto f=rx.nextFrame(false);assert(f&&f->id==id);
+    }
+    assert(rx.pending.empty());
+}
+static void queuedDatagramGraceIsBounded(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    ingestSingle(rx,11,11);
+    rx.gap=Clock::now()-31ms;
+    assert(!rx.nextFrame(true,true));
+    rx.gap=Clock::now()-50ms;
+    auto f=rx.nextFrame(true,true);
+    assert(f&&f->id==11&&rx.losses==1&&rx.missingSkipped==1);
+}
+static void reorderAcrossIdWrap(){
+    Engine rx;rx.haveExpected=true;rx.expected=0xfffffffeu;rx.token=123;
+    ingestSingle(rx,0u,42);
+    ingestSingle(rx,0xffffffffu,41);
+    assert(!rx.nextFrame(false));
+    rx.gap=Clock::now()-40ms;
+    auto a=rx.nextFrame();auto b=rx.nextFrame();
+    assert(a&&a->id==0xffffffffu&&b&&b->id==0u&&rx.losses==1);
+}
+int main(){wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

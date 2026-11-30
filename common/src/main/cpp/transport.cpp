@@ -19,6 +19,8 @@ namespace {
 using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr size_t HEADER=40, MAX_FRAME=4*1024*1024;
+constexpr size_t MAX_PENDING_FRAMES=16;
+constexpr auto QUEUED_DATAGRAM_GRACE=8ms;
 constexpr uint32_t TCP_MAGIC=0x55525034;
 constexpr int KEY=1, CONFIG=2, END=4;
 uint16_t u16(const uint8_t* b){return uint16_t(uint16_t(b[0])<<8|b[1]);}
@@ -215,44 +217,49 @@ struct Engine {
         if(idx>=count||(parity&&idx%k)||n!=HEADER+(parity?rs::SHARD:std::min(rs::SHARD,total-size_t(idx)*rs::SHARD))){invalid++;return;}
         if(!haveExpected){expected=id;haveExpected=true;}
         if(delta(id,expected)<0)return;
-        if(delta(id,expected)>=8){
-            const int skipped=delta(id,expected);
-            pending.clear();expected=id;gap={};losses+=skipped;windowSkipped+=skipped;
-        }
+        // A distance in frame IDs is not the number of buffered frames.
+        // Never clear complete successors just because a gap spans eight IDs.
+        // receiveUdp calls nextFrame after each packet, keeping this map bounded.
         auto it=pending.find(id);
         if(it==pending.end())it=pending.emplace(id,std::make_unique<Pending>(id,flags,total,pts,enc,checksum)).first;
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
         repaired+=f.add(idx,parity,b+HEADER,n-HEADER);
     }
-    std::unique_ptr<Frame> nextFrame(bool allowSkip=true){
+    std::unique_ptr<Frame> nextFrame(bool allowSkip=true,bool queuedDatagrams=false){
         if(!haveExpected)return nullptr;
         auto it=pending.find(expected);
         if(it!=pending.end()&&it->second->complete()){
             auto f=std::make_unique<Frame>(it->second->finish());
             const bool good=crc32(f->data.data(),f->data.size())==it->second->crc;
-            pending.erase(it);expected++;gap={};if(!good){invalid++;losses++;crcFailed++;return nextFrame(allowSkip);}return f;
+            pending.erase(it);expected++;gap={};if(!good){invalid++;losses++;crcFailed++;return nextFrame(allowSkip,queuedDatagrams);}return f;
         }
         auto best=pending.end();
         for(auto p=pending.begin();p!=pending.end();++p){
             if(delta(p->first,expected)>0&&(best==pending.end()||delta(p->first,best->first)<0))best=p;
         }
         auto now=Clock::now();
-        if(best!=pending.end()&&gap==Clock::time_point{})gap=now;
-        bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?100ms:45ms);
-        // A partially received frame has its own bounded FEC assembly deadline.
-        // A later frame alone is not evidence that the earlier frame is unrecoverable.
-        bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>30ms;
-        // A future IDR is not proof of loss: its predecessor may still be
-        // recoverable. Drain queued datagrams before expiring an assembly.
-        if(allowSkip&&(expired||gapExpired)){
+        if(best!=pending.end()&&gap==Clock::time_point{})gap=best->second->first;
+        const auto grace=queuedDatagrams?QUEUED_DATAGRAM_GRACE:0ms;
+        const bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?100ms:45ms)+grace;
+        const bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>30ms+grace;
+        // The map is bounded by the number of assemblies, not the numerical ID
+        // distance. Under pressure skip only to the oldest available successor;
+        // retain all other assemblies, including complete reference pictures.
+        const bool pressure=pending.size()>=MAX_PENDING_FRAMES&&best!=pending.end();
+        if(pressure||(allowSkip&&(expired||gapExpired))){
             const bool partial=it!=pending.end();
             const uint32_t next=best!=pending.end()?best->first:expected+1;
             const int skipped=delta(next,expected);
-            if(partial){pending.erase(it);partialExpired++;}
-            missingSkipped+=skipped-(partial?1:0);
+            if(partial)pending.erase(it);
+            if(pressure&&!(allowSkip&&(expired||gapExpired)))windowSkipped+=skipped;
+            else{
+                if(partial)partialExpired++;
+                missingSkipped+=skipped-(partial?1:0);
+            }
             expected=next;gap={};losses+=skipped;
-            return nextFrame();
+            // Do not turn a non-expiring drain pass into an expiring pass.
+            return nextFrame(allowSkip,queuedDatagrams);
         }
         return nullptr;
     }
@@ -264,12 +271,17 @@ struct Engine {
         for(int i=0;i<256&&Clock::now()<deadline;i++){
             sockaddr_storage from{};socklen_t len=sizeof(from);
             ssize_t n=recvfrom(fd,b.data(),b.size(),MSG_DONTWAIT,reinterpret_cast<sockaddr*>(&from),&len);
+            if(n<0&&errno==EINTR)continue;
             if(n<=0)break;
             if(!sameHost(from,peer)){invalid++;continue;}
             packets++;ingest(b.data(),size_t(n));
             if(auto f=nextFrame(false))return f;
         }
-        return nextFrame();
+        // A time/packet budget can end while the missing shard is already in
+        // the kernel queue. Give it a small bounded grace, never an unbounded wait.
+        pollfd queued{fd,POLLIN,0};
+        const bool backlog=poll(&queued,1,0)>0&&(queued.revents&POLLIN);
+        return nextFrame(true,backlog);
     }
     void resetClient(bool loss){
         closeFd(client);headRead=bodyRead=0;tcpFrame={};partial={};if(loss)losses++;
