@@ -23,8 +23,8 @@ class MainActivity:Activity() {
     private var rejected:String?=null
     private var rejectedPeer:InetSocketAddress?=null
     private var rejectedStop:ByteArray?=null
-    private var peer:InetSocketAddress?=null
-    private var spec:StreamSpec?=null
+    @Volatile private var peer:InetSocketAddress?=null
+    @Volatile private var spec:StreamSpec?=null
     private var playback:Playback?=null
     private var fit:FitFrame?=null
     private var diagnostic:TextView?=null
@@ -122,6 +122,14 @@ class MainActivity:Activity() {
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
                     val arrivedUs=System.nanoTime()/1000
+                    if(j.optString("type")=="probe") {
+                        val id=session; val current=spec
+                        if(id!=null && peer==from && j.optString("session")==id && j.optInt("wire")==Wire.VERSION && current!=null && j.optInt("generation")==current.generation) {
+                            val answer=Wire.control("probeAck",id,org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("id",j.optLong("id")).put("t0",j.optLong("t0")).put("t1",arrivedUs))
+                            runCatching { Wire.send(s,from.address,from.port,answer) }
+                        }
+                        continue
+                    }
                     handler.post { if(active.get() && control===s) onControl(j,from,arrivedUs) }
                 }
             } catch(e:Exception) {

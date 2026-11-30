@@ -64,7 +64,8 @@ internal class SessionReport private constructor(
                 w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
                 w.appendLine("# SenderAge: независимые интервалы смартфона; возраст PTS→выход кодера, P95/P99 отдельных кадров; thermal — Android thermal status (0=none). RTT — последний допустимый замер.")
-                w.appendLine("# Schema=3. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok. Все TX timestamps — монотонное время смартфона, мкс. SenderNet — независимый секундный интервал.")
+                w.appendLine("# Schema=4. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok. Все TX timestamps — монотонное время смартфона, мкс. SenderNet — независимый секундный интервал.")
+                w.appendLine("# Probe: независимый UDP control каждые ~40 мс; sent=id:t0; replies=id:t0:t1(TV):t3; все timestamps мкс monotonic. Ответ без UI-потока. Сопоставлять по id, включая соседние интервалы.")
                 w.appendLine("# nativeTx: интервал native TX worker; datagrams/calls — принятые сокетом пакеты/системные вызовы; partial — частичные batch; blocked — EAGAIN/ENOBUFS; maxGapUs — пауза между успешными batch, maxPaceUs — ожидание pacing, trafficClass — фактический IP TOS/TCLASS (-1 недоступно). Не измеряет передачу по радио.")
                 w.appendLine("# RTP seq holes — предварительные разрывы до учёта поздних пакетов, не окончательные потери; kernel timestamps доступны только при поддержке SO_TIMESTAMPNS. RX/Surface — вывод буфера, не физический показ панели.")
                 w.appendLine("# DiscoveryBroadcast=paused; Wi-Fi lock held не гарантирует активацию аппаратного режима. ID-колонки — границы интервала, среднее ID не имеет диагностического смысла.")
@@ -106,6 +107,11 @@ internal class SessionReport private constructor(
             writer.appendLine("# SenderAge t=${fmt((SystemClock.elapsedRealtime()-start)/1000.0)}s gen=$generation n=${age.count} p95=${fmt(age.p95Us?.div(1000.0))}ms p99=${fmt(age.p99Us?.div(1000.0))}ms max=${fmt(age.maxUs?.div(1000.0))}ms stale=${age.stale} rtt=${fmt(rttUs?.div(1000.0))}ms thermal=${thermal ?: "—"}")
             writer.flush()
         }
+    }
+
+    @Synchronized fun noteProbe(generation:Int,sent:String,replies:String) {
+        if(closed || failed)return
+        writeSafely { writer.appendLine("# Probe gen=$generation sent=[$sent] replies=[$replies]") }
     }
 
     @Synchronized fun noteNetwork(generation:Int, details:String, trace:List<String>) {

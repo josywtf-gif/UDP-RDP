@@ -109,7 +109,7 @@ struct Pending {
 };
 struct Engine {
     sockaddr_storage peer{};socklen_t peerLen=0;
-    uint32_t token=0;bool tcp=false,receiver=false;
+    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
     int64_t partialExpired=0,missingSkipped=0,windowSkipped=0,crcFailed=0;
@@ -120,7 +120,7 @@ struct Engine {
     int64_t rawGapUs=-1,kernelGapUs=-1,kernelLagUs=-1,seqHoles=0,seqBack=0;
     int64_t lateSkippedPackets=0,lateSkippedFrames=0,pendingMax=0,assemblyMaxUs=-1,missingShards=0,maxSkip=0,rxBytes=0;
     int64_t firstSkip=-1,lastSkip=-1,firstDelivered=-1,lastDelivered=-1;
-    Clock::time_point lastPacketAt{};
+    Clock::time_point lastPacketAt{},lastBlackout{};
     int64_t lastKernelUs=0;
     bool haveSeq=false;uint16_t highSeq=0;
     struct Skipped {uint32_t id=0;bool valid=false,seen=false;};
@@ -139,6 +139,7 @@ struct Engine {
     }
     void observePacket(uint16_t sequence,size_t bytes,int64_t kernelUs){
         auto now=Clock::now();
+        const bool kernelBlackout=kernelUs>0&&lastKernelUs>0&&kernelUs-lastKernelUs>=100000&&kernelUs-lastKernelUs<5000000;
         if(lastPacketAt!=Clock::time_point{})
             rawGapUs=std::max<int64_t>(rawGapUs,std::chrono::duration_cast<std::chrono::microseconds>(now-lastPacketAt).count());
         lastPacketAt=now;rxBytes+=bytes;
@@ -152,7 +153,7 @@ struct Engine {
         if(!haveSeq){haveSeq=true;highSeq=sequence;}
         else{
             uint16_t advance=uint16_t(sequence-highSeq);
-            if(advance>0&&advance<0x8000u){seqHoles+=advance-1;highSeq=sequence;}
+            if(advance>0&&advance<0x8000u){if(advance>1&&kernelBlackout)lastBlackout=now;seqHoles+=advance-1;highSeq=sequence;}
             else seqBack++;
         }
     }
@@ -186,7 +187,7 @@ struct Engine {
         if(!receiver){
             // AF41: request the video access category where the Wi-Fi stack/AP honors DSCP.
             // Never require QoS support for streaming to work.
-            int qos=34<<2;const int level=peer.ss_family==AF_INET?IPPROTO_IP:IPPROTO_IPV6;
+            int qos=videoQos?(34<<2):0;const int level=peer.ss_family==AF_INET?IPPROTO_IP:IPPROTO_IPV6;
             const int option=peer.ss_family==AF_INET?IP_TOS:IPV6_TCLASS;
             if(setsockopt(fd,level,option,&qos,sizeof(qos))==0){
                 socklen_t len=sizeof(qos);
@@ -368,7 +369,11 @@ struct Engine {
         if(best!=pending.end()&&gap==Clock::time_point{})gap=best->second->first;
         const auto grace=queuedDatagrams?QUEUED_DATAGRAM_GRACE:0ms;
         const bool expired=it!=pending.end()&&now-it->second->first>(it->second->flags&KEY?KEY_FRAME_WAIT:DELTA_FRAME_WAIT)+grace;
-        const bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>MISSING_FRAME_WAIT+grace;
+        // A confirmed >=100 ms kernel silence followed by a forward RTP hole
+        // is not ordinary reordering. Still allow a bounded catch-up window.
+        const bool blackoutGap=lastBlackout!=Clock::time_point{}&&gap>=lastBlackout&&gap-lastBlackout<=35ms;
+        const auto missingWait=blackoutGap?12ms:MISSING_FRAME_WAIT;
+        const bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>missingWait+grace;
         // The map is bounded by the number of assemblies, not the numerical ID
         // distance. Under pressure skip only to the oldest available successor;
         // retain all other assemblies, including complete reference pictures.
@@ -493,9 +498,9 @@ struct Engine {
 };
 Engine* engine(jlong h){return reinterpret_cast<Engine*>(static_cast<intptr_t>(h));}
 }
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos){
     try{
-        auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;
+        auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->videoQos=videoQos;
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}
         else if(size==16){auto* a=reinterpret_cast<sockaddr_in6*>(&e->peer);a->sin6_family=AF_INET6;a->sin6_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,16,reinterpret_cast<jbyte*>(&a->sin6_addr));e->peerLen=sizeof(*a);}

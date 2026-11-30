@@ -119,7 +119,7 @@ class StreamService:Service() {
                     thread(name="network-setup") {
                         try {
                             host=InetAddress.getByName(i.getStringExtra("ip"))
-                            control=Wire.socket().apply { soTimeout=50 }; video=Wire.socket().apply { sendBufferSize=512*1024 }; audioSocket=Wire.socket()
+                            control=Wire.socket().apply { soTimeout=10 }; video=Wire.socket().apply { sendBufferSize=512*1024 }; audioSocket=Wire.socket()
                             handler.post {
                                 if(!active.get()) { control?.close(); video?.close(); audioSocket?.close(); return@post }
                                 try { reconfigure(bounds.width(),bounds.height()); startControl(); restartAudio() } catch(e:Exception) { fail(e) }
@@ -156,7 +156,7 @@ class StreamService:Service() {
         fun align(v:Double,a:Int)=max(a,(v.toInt()/a)*a)
         val fps=i.getIntExtra("fps",60)
         val candidate=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.asSequence()
-            .filter { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t->t.equals(mime,true) } }
+            .filter { it.isEncoder && it.isHardwareAccelerated && !it.isSoftwareOnly && it.supportedTypes.any { t->t.equals(mime,true) } }
             .mapNotNull { info -> runCatching {
                 val caps=info.getCapabilitiesForType(mime).videoCapabilities
                 val width=align(w*scale,caps.widthAlignment); val height=align(h*scale,caps.heightAlignment)
@@ -192,16 +192,31 @@ class StreamService:Service() {
             if(i.getBooleanExtra("noB",true)) setInteger(MediaFormat.KEY_MAX_B_FRAMES,0)
             if(i.getBooleanExtra("realtime",true)) setInteger(MediaFormat.KEY_PRIORITY,0)
         }
-        val codec=MediaCodec.createByCodecName(info.name)
+        val qpRequested=Build.VERSION.SDK_INT>=31 && i.getStringExtra("transport")=="native" && i.getBooleanExtra("qpGuard",true) &&
+            info.getCapabilitiesForType(mime).isFeatureSupported("qp-bounds")
+        if(qpRequested) format.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,24)
+        var qpConfigured=qpRequested
+        fun configure():MediaCodec {
+            val c=MediaCodec.createByCodecName(info.name)
+            try {
+                check(c.codecInfo.isHardwareAccelerated && !c.codecInfo.isSoftwareOnly) { "Выбран программный кодер ${c.name}" }
+                c.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return c
+            } catch(e:Exception) { runCatching { c.release() };throw e }
+        }
+        val codec=try { configure() } catch(e:Exception) {
+            if(!qpRequested) throw e
+            format.removeKey(MediaFormat.KEY_VIDEO_QP_I_MIN);qpConfigured=false
+            configure()
+        }
         encoder=codec
-        codec.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
         val input=codec.createInputSurface(); surface=input; codec.start()
         val dpi=resources.displayMetrics.densityDpi
         if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,input,null,handler)
         else { display!!.resize(width,height,dpi); display!!.surface=input }
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
         spec?.let { sessionReport?.setStream(it) }
-        sessionReport?.noteEncoder(info.name, generation)
+        sessionReport?.noteEncoder("${codec.name}; canonical=${codec.canonicalName}; hardware=${codec.codecInfo.isHardwareAccelerated}; softwareOnly=${codec.codecInfo.isSoftwareOnly}; vendor=${codec.codecInfo.isVendor}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; inputFormat=${runCatching { codec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
         encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower) }
     }
@@ -239,7 +254,7 @@ class StreamService:Service() {
             var workerNeedsKey=true
             var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
-                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false)
+                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true)
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
                     if(currentSpec.transport=="native" && at-nativeStatsAt>=1000){
@@ -331,6 +346,7 @@ class StreamService:Service() {
                 val index=codec.dequeueOutputBuffer(info,5000)
                 if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val f=codec.outputFormat
+                    sessionReport?.noteEncoder("outputFormat=$f",currentSpec.generation)
                     config=(0..2).mapNotNull { n-> f.getByteBuffer("csd-$n")?.duplicate()?.let { b->ByteArray(b.remaining()).also{b.get(it)} } }.fold(ByteArray(0)){a,b->a+b}
                 } else if(index>=0) {
                     val flags=info.flags
@@ -419,6 +435,10 @@ class StreamService:Service() {
             val data=ByteArray(2048)
             try {
                 var lastStart=0L
+                var lastProbe=0L
+                var probeId=0L
+                val probeSent=ArrayList<String>()
+                val probeReplies=ArrayList<String>()
                 var lastStats=SystemClock.elapsedRealtime()
                 var stats=org.json.JSONArray()
                 val p=DatagramPacket(data,data.size)
@@ -441,6 +461,8 @@ class StreamService:Service() {
                         sessionReport?.noteNetwork(current.generation,
                             "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs nativeTx=[$nativeTxStats]",
                             trace.map { it.line() })
+                        sessionReport?.noteProbe(current.generation,probeSent.joinToString(","),probeReplies.joinToString(","))
+                        probeSent.clear();probeReplies.clear()
                         lastStats=now
                     }
                     if(now-lastStart>=250) {
@@ -448,6 +470,12 @@ class StreamService:Service() {
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg))
                         lastStart=now
+                    }
+                    if(acknowledged && now-lastProbe>=40) {
+                        val t0=System.nanoTime()/1000;val id=++probeId
+                        val probe=Wire.control("probe",session,org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("id",id).put("t0",t0))
+                        if(runCatching { Wire.send(s,h,Wire.CONTROL,probe) }.isSuccess) probeSent.add("$id:$t0")
+                        lastProbe=now
                     }
                     p.length=data.size
                     try {
@@ -457,6 +485,10 @@ class StreamService:Service() {
                         if(p.address==h && j?.optString("session")==session) {
                             if(j.optString("type")=="stop") { sessionReport?.accept(j);endReason="Остановка на телевизоре";handler.post { stopSelf() }; break }
                             if(j.optInt("generation")==spec?.generation) {
+                                if(j.optString("type")=="probeAck" && j.optInt("wire")==Wire.VERSION) {
+                                    val id=j.optLong("id",-1);val t0=j.optLong("t0",-1);val t1=j.optLong("t1",-1)
+                                    if(id>0&&t0>0&&t1>0&&receivedUs>=t0) probeReplies.add("$id:$t0:$t1:$receivedUs")
+                                }
                                 if(j.optString("type")=="ack" && j.optInt("wire")==Wire.VERSION) {
                                     acknowledged=true; lastAck=SystemClock.elapsedRealtime()
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs

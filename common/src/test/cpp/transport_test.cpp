@@ -222,9 +222,21 @@ static void lateSkippedEvidence(){
     assert(rx.seqHoles==2);
     ingestSingle(rx,13,13,4);assert(rx.seqBack==1);
 }
+static void confirmedBlackoutShortensOnlyMissingWait(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    rx.observePacket(10,100,1000000);
+    rx.observePacket(30,100,1170000);
+    assert(rx.lastBlackout!=Clock::time_point{});
+    ingestSingle(rx,12,12,31);
+    assert(!rx.nextFrame());
+    rx.lastBlackout=Clock::now()-15ms;rx.gap=rx.lastBlackout;
+    assert(!rx.nextFrame(true,true)); // queued datagrams still have 8 ms grace
+    rx.lastBlackout=Clock::now()-25ms;rx.gap=rx.lastBlackout;
+    auto f=rx.nextFrame();assert(f&&f->id==12&&rx.losses==2);
+}
 static void pacingChargesElapsedWork(){
     Engine tx;tx.burstBytes=4000;tx.burstPackets=3;tx.burstRate=24000000;
     tx.burstStarted=Clock::now()-10ms;
     tx.finishBurst();assert(tx.nextPacketBurst<Clock::now());
 }
-int main(){batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+int main(){confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
