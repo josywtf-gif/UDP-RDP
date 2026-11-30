@@ -16,7 +16,7 @@ import kotlin.math.*
 class MainActivity:Activity() {
     private lateinit var discovery:Discovery
     private lateinit var updater:Updater
-    private val prefs by lazy { getSharedPreferences("receiver",MODE_PRIVATE) }
+    private var receiverOptions=ReceiverOptions()
     private var control:DatagramSocket?=null
     private val active=AtomicBoolean(false)
     @Volatile private var session:String?=null
@@ -39,18 +39,17 @@ class MainActivity:Activity() {
         val batch=org.json.JSONArray()
         telemetry.forEach { batch.put(it) }
         extra.put("telemetry",batch).put("tvInfo",
-            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${prefs.getBoolean("surface",true)}; VSync=${prefs.getBoolean("balanced_v4",false)}; LowLatency=${prefs.getBoolean("low",true)}; DiscoveryBroadcast=paused; WiFiLockMode=${wifiLockMode()}")
+            "${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${Ui.version(this)}; SurfaceView=${receiverOptions.surface}; VSync=${receiverOptions.balanced}; LowLatency=${receiverOptions.low}; DiscoveryBroadcast=paused; WiFiLockMode=${wifiLockMode()}")
         // Reserve room for the control envelope; avoid IP fragmentation.
         while(batch.length()>1 && extra.toString().toByteArray(Charsets.UTF_8).size>1100)batch.remove(0)
         return extra
     }
     private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
-    @Suppress("DEPRECATION") private fun wifiLockMode():Int = if(Build.VERSION.SDK_INT<34 && prefs.getBoolean("wifi_high_perf",false)) android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF else android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+    @Suppress("DEPRECATION") private fun wifiLockMode():Int = if(Build.VERSION.SDK_INT<34 && receiverOptions.wifiHigh) android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF else android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
     private var output:Surface?=null
     private var ownsOutput=false
     private var lastPacket=0L
     private var dialog:AlertDialog?=null
-    private var settings=false
     private val handler=Handler(Looper.getMainLooper())
     private val watchdog=object:Runnable {
         override fun run() {
@@ -79,38 +78,25 @@ class MainActivity:Activity() {
         window.decorView.systemUiVisibility=if(on) (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY) else 0
     }
     private fun showHome() {
-        settings=false; fullscreen(false)
-        val root=Ui.column(this).apply { gravity=Gravity.CENTER_VERTICAL; setPadding(Ui.dp(this@MainActivity,56),Ui.dp(this@MainActivity,32),Ui.dp(this@MainActivity,56),Ui.dp(this@MainActivity,32)) }
-        root.addView(Ui.text(this,"UDP-RDP Receiver",32f))
-        root.addView(Ui.text(this,"Готов к подключению",28f).apply { setTextColor(Ui.mint) })
-        root.addView(Ui.text(this,"Телевизор: "+Build.MODEL,20f))
-        root.addView(Ui.text(this,"IP: "+Discovery.ip()+"   •   Автообнаружение включено",20f))
-        root.addView(Ui.text(this,"Откройте UDP-RDP на смартфоне и выберите этот телевизор."))
-        val button=Ui.button(this,"Настройки") { showSettings() }; root.addView(button)
-        root.addView(Ui.text(this,"Версия "+Ui.version(this)))
-        setContentView(Ui.scroll(this,root)); button.requestFocus()
-    }
-    private fun showSettings() {
-        settings=true
-        val root=Ui.column(this)
-        root.addView(Ui.text(this,"Настройки ресивера",28f))
-        fun toggle(label:String,key:String,initial:Boolean):Switch {
-            return Switch(this).apply {
-                text=label; textSize=20f; isFocusable=true; isChecked=prefs.getBoolean(key,initial)
-                setOnCheckedChangeListener { _,v -> prefs.edit().putBoolean(key,v).apply() }
-                setPadding(12,12,12,12); root.addView(this)
-            }
+        fullscreen(false)
+        val root=FrameLayout(this).apply { setBackgroundColor(Ui.ink) }
+        val center=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            gravity=Gravity.CENTER
+            setPadding(Ui.dp(this@MainActivity,48),Ui.dp(this@MainActivity,24),Ui.dp(this@MainActivity,48),Ui.dp(this@MainActivity,24))
         }
-        val first=toggle("Принудительный Low Latency","low",true)
-        toggle("SurfaceView (выкл. — TextureView)","surface",true)
-        if(Build.VERSION.SDK_INT<34) toggle("Wi-Fi High Performance вместо Low Latency","wifi_high_perf",false)
-        toggle("Плавность VSync (выкл. — минимальная задержка)","balanced_v4",false)
-        toggle("Диагностика трансляции","diagnostics_v3",true)
-        toggle("Отключить звук","mute",false)
-        root.addView(Ui.text(this,"Версия "+Ui.version(this)))
-        root.addView(Ui.button(this,"Проверить обновления") { updater.check() })
-        root.addView(Ui.button(this,"Назад") { showHome() })
-        setContentView(Ui.scroll(this,root)); first.requestFocus()
+        center.addView(Ui.text(this,"UDP-RDP",34f).apply { gravity=Gravity.CENTER })
+        center.addView(Ui.text(this,"●  Готово к подключению",28f).apply { gravity=Gravity.CENTER;setTextColor(Ui.mint) })
+        center.addView(Ui.text(this,Build.MODEL+"  ·  "+Discovery.ip(),18f).apply { gravity=Gravity.CENTER;setTextColor(0xFFA4B4C1.toInt()) })
+        center.addView(Ui.text(this,"Маяк обнаружения активен",16f).apply { gravity=Gravity.CENTER;setTextColor(0xFFA4B4C1.toInt()) })
+        root.addView(center,FrameLayout.LayoutParams(-1,-1))
+        val update=Ui.button(this,"↻") { updater.check() }.apply {
+            textSize=26f; contentDescription="Проверить обновления";minWidth=0;minimumWidth=0
+        }
+        root.addView(update,FrameLayout.LayoutParams(Ui.dp(this,60),Ui.dp(this,56),Gravity.TOP or Gravity.RIGHT).apply {
+            topMargin=Ui.dp(this@MainActivity,24);rightMargin=Ui.dp(this@MainActivity,32)
+        })
+        setContentView(root);update.requestFocus()
     }
     private fun startControl() {
         thread(name="receiver-control") {
@@ -157,6 +143,7 @@ class MainActivity:Activity() {
         val next=StreamSpec.from(j) ?: return
         lastPacket=SystemClock.elapsedRealtime()
         if(session==null) {
+            receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
@@ -169,7 +156,7 @@ class MainActivity:Activity() {
                 restartPlayback()
             } else {
                 spec=next
-                playback?.audioWanted=next.audio && !prefs.getBoolean("mute",false)
+                playback?.audioWanted=next.audio && !receiverOptions.mute
             }
         }
         playback?.let { p ->
@@ -188,10 +175,10 @@ class MainActivity:Activity() {
         }
     }
     private fun showPlayer() {
-        fullscreen(true); settings=false
+        fullscreen(true)
         val frame=FitFrame(this); fit=frame
         spec?.let { frame.setSize(it.width,it.height) }
-        if(prefs.getBoolean("surface",true)) {
+        if(receiverOptions.surface) {
             val view=SurfaceView(this)
             view.holder.addCallback(object:SurfaceHolder.Callback {
                 override fun surfaceCreated(h:SurfaceHolder) { output=h.surface; ownsOutput=false; restartPlayback() }
@@ -212,7 +199,7 @@ class MainActivity:Activity() {
         val container=FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         container.addView(frame,FrameLayout.LayoutParams(-1,-1))
         diagnostic=null
-        if(prefs.getBoolean("diagnostics_v3",true)) {
+        if(receiverOptions.overlay) {
             diagnostic=TextView(this).apply {
                 text="UDP-RDP · подключение…";textSize=13f;setTextColor(Color.WHITE)
                 setBackgroundColor(0xB0000000.toInt());setPadding(Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,8),Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,8))
@@ -229,7 +216,7 @@ class MainActivity:Activity() {
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         val id=session
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
-        playback=Playback(s,out,address,prefs.getBoolean("low",true),!prefs.getBoolean("mute",false),prefs.getBoolean("balanced_v4",false),refresh,{ networkLoss, requestIdr, overload, fecPressure ->
+        playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure ->
             handler.post {
                 if(session==id && spec?.generation==s.generation) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload).put("fecPressure",fecPressure))
             }
@@ -293,7 +280,7 @@ class MainActivity:Activity() {
                 .setPositiveButton("Да, выйти") { _,_-> stopSession(true) }.create()
             dialog!!.show()
             dialog!!.getButton(AlertDialog.BUTTON_NEGATIVE).requestFocus()
-        } else if(settings) showHome() else super.onBackPressed()
+        } else super.onBackPressed()
     }
 }
 

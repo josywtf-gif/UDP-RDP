@@ -25,6 +25,7 @@ class StreamService:Service() {
     companion object {
         const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"
         @Volatile var running=false; private set
+        @Volatile var targetAddress: String? = null; private set
     }
     private val active=AtomicBoolean(false)
     private val handler=Handler(Looper.getMainLooper())
@@ -39,6 +40,7 @@ class StreamService:Service() {
     private var audioSocket:DatagramSocket?=null
     private var host:InetAddress?=null
     private var options:Intent?=null
+    private var receiverOptions = ReceiverOptions()
     private var session=""
     @Volatile private var sessionReport:SessionReport?=null
     @Volatile private var endReason="Остановка на смартфоне / завершение сервиса"
@@ -104,13 +106,17 @@ class StreamService:Service() {
                 foreground()
                 try {
                     options=i
+                    targetAddress=i.getStringExtra("ip")
+                    receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
+                        i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
+                        i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true))
                     session=UUID.randomUUID().toString()
                     probeOnlyUntil=0L;probeBaselineStarted=false
                     endReason="Остановка на смартфоне / завершение сервиса"
-                    sessionReport=runCatching { SessionReport.open(this,i) }.onFailure {
+                    sessionReport=if(i.getBooleanExtra("saveReport",true)) runCatching { SessionReport.open(this,i) }.onFailure {
                         android.util.Log.e("UDP-RDP","Could not create session report",it)
                         android.widget.Toast.makeText(this,"Не удалось создать отчёт в Download",android.widget.Toast.LENGTH_LONG).show()
-                    }.getOrNull()
+                    }.getOrNull() else null
                     active.set(true); running=true
                     runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:stream").apply { setReferenceCounted(false); acquire() } }
                     val permission=if(Build.VERSION.SDK_INT>=33) i.getParcelableExtra("permission",Intent::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra<Intent>("permission")
@@ -485,7 +491,7 @@ class StreamService:Service() {
                         sessionReport?.noteEncoder("Probe-only endUs=${System.nanoTime()/1000}",current.generation)
                     }
                     if(now-lastStart>=250) {
-                        val msg=current.json().put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
+                        val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg))
                         lastStart=now
@@ -573,7 +579,7 @@ class StreamService:Service() {
         }
     }
     override fun onDestroy() {
-        active.set(false); running=false; encoderToken++; audioToken++
+        active.set(false); running=false; targetAddress=null; encoderToken++; audioToken++
         runCatching { wifiLock?.release() };wifiLock=null
         runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
         video?.close(); audioSocket?.close()

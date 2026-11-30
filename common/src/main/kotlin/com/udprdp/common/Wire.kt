@@ -249,3 +249,24 @@ data class StreamSpec(val codec: String, val width: Int, val height: Int, val fp
         }.getOrNull()?.takeIf { it.codec in listOf("video/avc","video/hevc") && it.width in 16..4096 && it.height in 16..4096 && it.fps in listOf(30,60,90,120) }
     }
 }
+
+/** Receiver preferences are session-scoped, supplied by the sender on START.
+ * Optional fields keep Wire v4 compatible with previously released peers. */
+data class ReceiverOptions(
+    val low: Boolean = true,
+    val surface: Boolean = true,
+    val balanced: Boolean = false,
+    val wifiHigh: Boolean = false,
+    val mute: Boolean = false,
+    val overlay: Boolean = true
+) {
+    fun json() = JSONObject().put("low",low).put("surface",surface)
+        .put("balanced",balanced).put("wifiHigh",wifiHigh).put("mute",mute).put("overlay",overlay)
+    companion object {
+        fun from(j: JSONObject?) = ReceiverOptions(
+            j?.optBoolean("low",true) ?: true, j?.optBoolean("surface",true) ?: true,
+            j?.optBoolean("balanced",false) ?: false, j?.optBoolean("wifiHigh",false) ?: false,
+            j?.optBoolean("mute",false) ?: false, j?.optBoolean("overlay",true) ?: true
+        )
+    }
+}
