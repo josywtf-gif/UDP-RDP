@@ -244,6 +244,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var networkLoss=false
             var pressure=false
             var repairedWindow=0L
+            val nativeLossReasons=LongArray(4)
             var lastRepaired=0
             var previousArrivalUs=0L
             var previousSourceUs=-1L
@@ -289,7 +290,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val ask=waitingKey && (firstRecovery || now-lastRequest>=300)
                 val fecAlert=repairedWindow>=8 && now-lastFecReport>=1000
                 if(ask || networkLoss || pressure || fecAlert) {
-                    requestKey(networkLoss,ask,pressure,fecAlert)
+                    // Recovery and parity feedback are immediate. An isolated lost
+                    // frame is not sufficient evidence of sustained congestion.
+                    requestKey(false,ask,pressure,fecAlert||networkLoss)
                     if(ask){firstRecovery=false;lastRequest=now}
                     if(fecAlert){lastFecReport=now;repairedWindow=0}
                     networkLoss=false;pressure=false
@@ -311,6 +314,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         "Потери $lost · FEC $fix · пропуск $drop · очередь $over · джиттер ${(jitterUs/1000).toInt()} мс\n"+
                         "Битрейт ${actualBitrate/1000000.0} Мбит/с · sender drop $senderDrop · ожидание IDR $waitDrop"
                     val packetCount=packets.getAndSet(0);val invalidCount=invalid.getAndSet(0)
+                    // Report repeated loss to bitrate adaptation separately from IDR.
+                    // A missing frame can require recovery without saturating the LAN.
+                    if(lost>=2 && lost.toLong()*100 >= 3L*(rx.toLong()+lost)) requestKey(true,false,false,true)
+                    val reasons=List<Double?>(4){ i -> if(spec.transport=="native") nativeLossReasons[i].toDouble() else null }
+                    nativeLossReasons.fill(0)
                     android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=$packetCount invalid=$invalidCount")
                     fun value(sum:Long,n:Int):Double?=if(n>0) sum.toDouble()/n/1000.0 else null
                     report(text,elapsed,listOf(
@@ -320,7 +328,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         lost.toDouble(),fix.toDouble(),drop.toDouble(),over.toDouble(),if(legacy) null else jitterUs/1000.0,
                         actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
                         dec*1000.0/elapsed,if(legacy) null else packetCount.toDouble(),if(legacy) null else invalidCount.toDouble()
-                    )+senderStats)
+                    )+senderStats+reasons)
                     lastLog=now
                 }
                 val n=native
@@ -330,6 +338,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     if(stat[0]>0) { losses.addAndGet(stat[0].toInt()); networkGap() }
                     repairs.addAndGet(stat[1].toInt());repairedWindow+=stat[1]
                     packets.addAndGet(stat[2].toInt());invalid.addAndGet(stat[3].toInt())
+                    for(i in nativeLossReasons.indices) nativeLossReasons[i]+=stat.getOrElse(i+4){0L}
                     accept(frame)
                 } else {
                     val a=assembler ?: break

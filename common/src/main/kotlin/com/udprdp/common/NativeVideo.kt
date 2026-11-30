@@ -26,7 +26,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         val id=b.int; val flags=b.int; val pts=b.long; val enc=b.int
         return Frame(id,flags,ByteArray(b.remaining()).also { b.get(it) },pts,enc)
     }
-    /** Interval counters: unrepaired frames, reconstructed shards, received datagrams, discarded/invalid datagrams. */
+    /** Interval counters: lost frames, repaired shards, RX datagrams, invalid datagrams, partial expiry, missing IDs, reorder overflow, CRC failure. */
     fun takeStats():LongArray = statsNative(handle)
     override fun close() { if(handle!=0L) { closeNative(handle); handle=0L } }
 }

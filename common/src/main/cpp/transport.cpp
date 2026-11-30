@@ -43,7 +43,7 @@ int nonblockSocket(int family,int type){
     if(fd<0)return -1;
     if(fcntl(fd,F_SETFL,fcntl(fd,F_GETFL,0)|O_NONBLOCK)<0){close(fd);return -1;}
     fcntl(fd,F_SETFD,FD_CLOEXEC);
-    int size=type==SOCK_STREAM?64*1024:512*1024;
+    int size=type==SOCK_STREAM?64*1024:1024*1024;
     setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&size,sizeof(size));
     size=128*1024;setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&size,sizeof(size));
     if(type==SOCK_STREAM){int one=1;setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));}
@@ -101,6 +101,7 @@ struct Engine {
     uint32_t token=0;bool tcp=false,receiver=false;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
+    int64_t partialExpired=0,missingSkipped=0,windowSkipped=0,crcFailed=0;
     std::map<uint32_t,std::unique_ptr<Pending>> pending;
     bool haveExpected=false;uint32_t expected=0;
     Clock::time_point gap{};
@@ -158,8 +159,14 @@ struct Engine {
         packet[34]=uint8_t(flags);p32(packet.data()+36,checksum);
         auto deadline=Clock::now()+(flags&KEY?120ms:45ms);
         auto pace=Clock::now();size_t burst=0;int burstPackets=0;
-        // Allow a short LAN burst, but avoid sub-packet Java sleeps and unbounded kernel queues.
-        int64_t rate=std::clamp<int64_t>(int64_t(bitrate)*8,80000000,160000000);
+        // Pace small frames more gently, but give a large IDR enough bandwidth to
+        // finish before it creates a backlog. Estimate data AND parity datagrams.
+        const int parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
+        const int groups=(count+k-1)/k;
+        const int64_t wireBits=int64_t(count+groups*parityCount)*(HEADER+rs::SHARD)*8;
+        const int targetMs=(flags&KEY)?25:8;
+        const int64_t rate=std::clamp<int64_t>(
+            std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,120000000);
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
             if(Clock::now()>=deadline)return false;
             if(burstPackets==4){
@@ -185,7 +192,6 @@ struct Engine {
             burst+=size;burstPackets++;return true;
         };
         constexpr int depth=6;
-        const int parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
         for(int window=0;window<count;window+=k*depth){
             int lanes=std::min(depth,(count-window+k-1)/k);
             std::array<rs::Shard,depth> p{},q{},r{};
@@ -209,31 +215,27 @@ struct Engine {
         if(idx>=count||(parity&&idx%k)||n!=HEADER+(parity?rs::SHARD:std::min(rs::SHARD,total-size_t(idx)*rs::SHARD))){invalid++;return;}
         if(!haveExpected){expected=id;haveExpected=true;}
         if(delta(id,expected)<0)return;
-        if(delta(id,expected)>=5){pending.clear();expected=id;gap={};losses++;}
+        if(delta(id,expected)>=8){
+            const int skipped=delta(id,expected);
+            pending.clear();expected=id;gap={};losses+=skipped;windowSkipped+=skipped;
+        }
         auto it=pending.find(id);
         if(it==pending.end())it=pending.emplace(id,std::make_unique<Pending>(id,flags,total,pts,enc,checksum)).first;
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
         repaired+=f.add(idx,parity,b+HEADER,n-HEADER);
     }
-    std::unique_ptr<Frame> nextFrame(){
+    std::unique_ptr<Frame> nextFrame(bool allowSkip=true){
         if(!haveExpected)return nullptr;
         auto it=pending.find(expected);
         if(it!=pending.end()&&it->second->complete()){
             auto f=std::make_unique<Frame>(it->second->finish());
             const bool good=crc32(f->data.data(),f->data.size())==it->second->crc;
-            pending.erase(it);expected++;gap={};if(!good){invalid++;losses++;return nextFrame();}return f;
+            pending.erase(it);expected++;gap={};if(!good){invalid++;losses++;crcFailed++;return nextFrame(allowSkip);}return f;
         }
         auto best=pending.end();
         for(auto p=pending.begin();p!=pending.end();++p){
             if(delta(p->first,expected)>0&&(best==pending.end()||delta(p->first,best->first)<0))best=p;
-            if(delta(p->first,expected)>0&&(p->second->flags&KEY)&&p->second->complete()){
-                auto f=std::make_unique<Frame>(p->second->finish());
-                if(crc32(f->data.data(),f->data.size())!=p->second->crc)continue;
-                uint32_t id=p->first;
-                for(auto q=pending.begin();q!=pending.end();){if(delta(q->first,id)<=0)q=pending.erase(q);else ++q;}
-                expected=id+1;gap={};losses++;return f;
-            }
         }
         auto now=Clock::now();
         if(best!=pending.end()&&gap==Clock::time_point{})gap=now;
@@ -241,15 +243,21 @@ struct Engine {
         // A partially received frame has its own bounded FEC assembly deadline.
         // A later frame alone is not evidence that the earlier frame is unrecoverable.
         bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>30ms;
-        if(expired||gapExpired){
-            if(it!=pending.end())pending.erase(it);
-            expected=best!=pending.end()?best->first:expected+1;gap={};losses++;
+        // A future IDR is not proof of loss: its predecessor may still be
+        // recoverable. Drain queued datagrams before expiring an assembly.
+        if(allowSkip&&(expired||gapExpired)){
+            const bool partial=it!=pending.end();
+            const uint32_t next=best!=pending.end()?best->first:expected+1;
+            const int skipped=delta(next,expected);
+            if(partial){pending.erase(it);partialExpired++;}
+            missingSkipped+=skipped-(partial?1:0);
+            expected=next;gap={};losses+=skipped;
             return nextFrame();
         }
         return nullptr;
     }
     std::unique_ptr<Frame> receiveUdp(){
-        if(auto f=nextFrame())return f;
+        if(auto f=nextFrame(false))return f;
         pollfd p{fd,POLLIN,0};if(poll(&p,1,2)<=0)return nextFrame();
         auto deadline=Clock::now()+3ms;
         std::array<uint8_t,1351> b{};
@@ -259,7 +267,7 @@ struct Engine {
             if(n<=0)break;
             if(!sameHost(from,peer)){invalid++;continue;}
             packets++;ingest(b.data(),size_t(n));
-            if(auto f=nextFrame())return f;
+            if(auto f=nextFrame(false))return f;
         }
         return nextFrame();
     }
@@ -342,8 +350,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_recei
     }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
 }
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle){
-    auto* e=engine(handle);jlong s[4]{};
-    if(e){s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;e->losses=e->repaired=e->packets=e->invalid=0;}
-    jlongArray a=env->NewLongArray(4);if(a)env->SetLongArrayRegion(a,0,4,s);return a;
+    auto* e=engine(handle);jlong s[8]{};
+    if(e){
+        s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;
+        s[4]=e->partialExpired;s[5]=e->missingSkipped;s[6]=e->windowSkipped;s[7]=e->crcFailed;
+        e->losses=e->repaired=e->packets=e->invalid=0;
+        e->partialExpired=e->missingSkipped=e->windowSkipped=e->crcFailed=0;
+    }
+    jlongArray a=env->NewLongArray(8);if(a)env->SetLongArrayRegion(a,0,8,s);return a;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}

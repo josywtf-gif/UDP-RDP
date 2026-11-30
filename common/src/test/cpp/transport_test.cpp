@@ -59,7 +59,7 @@ static void boundedAssembly(){
     auto second=std::make_unique<Pending>(11,0,1,2000,10,crc32(data.data(),1));
     second->add(0,0,data.data(),1);
     rx.pending.emplace(10,std::move(first));rx.pending.emplace(11,std::move(second));
-    auto frame=rx.nextFrame();assert(frame&&frame->id==11&&rx.losses==1);
+    auto frame=rx.nextFrame();assert(frame&&frame->id==11&&rx.losses==1&&rx.partialExpired==1);
     // Entirely missing frames also expire, rather than blocking the stream.
     auto fourth=std::make_unique<Pending>(13,0,1,3000,10,crc32(data.data(),1));
     fourth->add(0,0,data.data(),1);rx.pending.emplace(13,std::move(fourth));
@@ -71,6 +71,32 @@ static void rejectBadCrc(){
     Engine rx;rx.haveExpected=true;rx.expected=1;
     auto p=std::make_unique<Pending>(1,0,1,100,1,0);
     uint8_t b=42;p->add(0,0,&b,1);rx.pending.emplace(1,std::move(p));
-    assert(!rx.nextFrame());assert(rx.losses==1&&rx.invalid==1);
+    assert(!rx.nextFrame());assert(rx.losses==1&&rx.invalid==1&&rx.crcFailed==1);
 }
-int main(){rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
+static void futureIdrPreservesReferences(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;
+    rs::Shard data{};data[0]=42;
+    std::vector<uint8_t> two;two.insert(two.end(),data.begin(),data.end());two.insert(two.end(),data.begin(),data.end());
+    auto first=std::make_unique<Pending>(10,0,rs::SHARD*2,1000,10,crc32(two.data(),two.size()));
+    auto key=std::make_unique<Pending>(11,KEY,1,2000,10,crc32(data.data(),1));
+    first->add(0,0,data.data(),rs::SHARD);
+    key->add(0,0,data.data(),1);
+    rx.pending.emplace(10,std::move(first));rx.pending.emplace(11,std::move(key));
+    assert(!rx.nextFrame());
+    rx.pending.at(10)->first=Clock::now()-60ms;
+    assert(!rx.nextFrame(false)); // drain any already queued data before expiring
+    rx.pending.at(10)->add(1,0,data.data(),rs::SHARD);
+    auto a=rx.nextFrame();auto b=rx.nextFrame();
+    assert(a&&a->id==10&&b&&b->id==11&&rx.losses==0);
+}
+static void countEveryMissingId(){
+    Engine rx;rx.haveExpected=true;rx.expected=20;
+    uint8_t data=7;
+    auto p=std::make_unique<Pending>(24,KEY,1,1000,10,crc32(&data,1));
+    p->add(0,0,&data,1);rx.pending.emplace(24,std::move(p));
+    assert(!rx.nextFrame());
+    rx.gap=Clock::now()-40ms;
+    auto f=rx.nextFrame();
+    assert(f&&f->id==24&&rx.losses==4&&rx.missingSkipped==4);
+}
+int main(){futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

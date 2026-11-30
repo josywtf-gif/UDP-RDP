@@ -200,6 +200,7 @@ class StreamService:Service() {
         var config=ByteArray(0)
         var wasAck=false
         var lastSync=0L
+        var lastKeyOutput=Long.MIN_VALUE
         var bitrate=targetBitrate
         var needsKey=true
         var syncOutstanding=false
@@ -296,7 +297,11 @@ class StreamService:Service() {
                 }
                 // Send the first request promptly, then allow the encoder time to produce
                 // a keyframe instead of creating an IDR storm on every repeated UDP request.
-                if(acknowledged && !(guardEnabled && ageGuard.waitingFresh) && (requestSync.get() || needsKey) && now-lastSync>=(if(syncOutstanding) 500L else 60L)) {
+                // UDP recovery requests sent before the last IDR arrived may
+                // still be in flight. Coalesce them; do not suppress a local reset.
+                if(acknowledged && !(guardEnabled && ageGuard.waitingFresh) && (requestSync.get() || needsKey) &&
+                    (!guardEnabled || needsKey || lastKeyOutput==Long.MIN_VALUE || now-lastKeyOutput>=150L) &&
+                    now-lastSync>=(if(syncOutstanding) 500L else 60L)) {
                     requestSync.set(false)
                     syncOutstanding=runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }.isSuccess
                     lastSync=now
@@ -357,7 +362,7 @@ class StreamService:Service() {
                     if(action==SourceAgeGuard.Action.RESUME && !key) requestSync.set(true)
                     if(needsKey && !key) { sourceDrops.incrementAndGet();continue }
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
-                    if(key) { syncOutstanding=false;requestSync.set(false) }
+                    if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false;requestSync.set(false) }
                     val payload=if(key) Wire.keyUnit(config,bytes) else bytes
                     val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get())
                     val maxAge=(3_000_000_000L/currentSpec.fps).coerceIn(25_000_000L,50_000_000L)
