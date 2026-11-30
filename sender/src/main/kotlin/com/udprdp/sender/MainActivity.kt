@@ -71,7 +71,7 @@ class MainActivity: Activity() {
             })
         }; root.addView(bitrate)
         mode=spinner(root,"Режим битрейта",listOf("CBR","VBR"),"mode")
-        key=spinner(root,"Интервал ключевых кадров",listOf("0.5 с","1 с","2 с"),"key",1)
+        key=spinner(root,"Интервал ключевых кадров",listOf("0.5 с","1 с","2 с","5 с","10 с (игровой)","20 с"),"key_interval_v2",4)
         low=toggle(root,"Low Latency Mode","low",true)
         noB=toggle(root,"Отключить B-кадры","noB",true)
         realtime=toggle(root,"Realtime priority","realtime",true)
@@ -105,7 +105,7 @@ class MainActivity: Activity() {
     override fun onResume() { super.onResume(); updater.resume(); if(StreamService.running) status.text="Трансляция активна" }
     private fun preset(res:Int,rate:Int,mbps:Int) {
         resolution.setSelection(res); fps.setSelection(rate); bitrate.progress=mbps-2
-        mode.setSelection(0); key.setSelection(1); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
+        mode.setSelection(0); key.setSelection(4); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
         save()
     }
     private fun captureIntent():Intent =
@@ -114,7 +114,7 @@ class MainActivity: Activity() {
     private fun save() {
         prefs.edit().putString("ip",ip.text.toString().trim()).putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
-            .putInt("bitrate",bitrate.progress+2).putInt("mode",mode.selectedItemPosition).putInt("key",key.selectedItemPosition)
+            .putInt("bitrate",bitrate.progress+2).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v2",key.selectedItemPosition)
             .putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked).apply()
     }
     private fun begin() {
@@ -139,7 +139,7 @@ class MainActivity: Activity() {
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",ip.text.toString().trim())
             .putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
-            .putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f)[key.selectedItemPosition])
+            .putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",audio.isChecked)
         startForegroundService(i); status.text="Подключение к "+ip.text
     }
