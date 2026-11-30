@@ -37,7 +37,7 @@ internal class SessionReport private constructor(
             val app = context.applicationContext
             val date = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US).format(Date())
             val transport = when(options.getStringExtra("transport") ?: "native") {
-                "native" -> "Native-RTP-UDP-RS-FEC"
+                "native" -> "Adaptive-RTP-UDP-RS-FEC"
                 "native_smooth" -> "RTP-Smooth-UDP-RS-FEC"
                 "tcp" -> "TCP"
                 "legacy" -> "UDP-XOR"
@@ -61,14 +61,14 @@ internal class SessionReport private constructor(
                 w.appendLine("Sender: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?"}")
                 w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; длинная сторона ${options.getIntExtra("cap",1080)}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
                 w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; адаптивный битрейт=${options.getBooleanExtra("adaptive",true)}; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
-                w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; RTP Smooth forces best effort; probeBaseline=${options.getBooleanExtra("probeBaseline",false)}")
+                w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; Adaptive RTP pacing; legacy forced Smooth uses best effort; probeBaseline=${options.getBooleanExtra("probeBaseline",false)}")
                 w.appendLine("Интервал IDR: ${options.getFloatExtra("key",10f)} с")
                 w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
                 w.appendLine("# SenderAge: независимые интервалы смартфона; возраст PTS→выход кодера, P95/P99 отдельных кадров; thermal — Android thermal status (0=none). RTT — последний допустимый замер.")
                 w.appendLine("# Schema=4. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok. Все TX timestamps — монотонное время смартфона, мкс. SenderNet — независимый секундный интервал.")
                 w.appendLine("# Probe: независимый UDP control каждые ~40 мс; sent=id:t0; replies=id:t0:t1(TV):t3; все timestamps мкс monotonic. Ответ без UI-потока. Сопоставлять по id, включая соседние интервалы.")
-                w.appendLine("# nativeTx: интервал native TX worker; datagrams/calls — принятые сокетом пакеты/системные вызовы; partial — частичные batch; blocked — EAGAIN/ENOBUFS; maxGapUs — пауза между успешными batch, maxPaceUs — ожидание pacing, trafficClass — фактический IP TOS/TCLASS (-1 недоступно). Не измеряет передачу по радио.")
+                w.appendLine("# nativeTx: интервал native TX worker; datagrams/calls — принятые сокетом пакеты/системные вызовы; partial — частичные batch; blocked — EAGAIN/ENOBUFS; maxGapUs — пауза между успешными batch, maxPaceUs — ожидание pacing, trafficClass — фактический IP TOS/TCLASS (-1 недоступно); smoothFrames/fastFrames — выбранные стратегии; pacingRateMbps/batch — последняя скорость отправки и размер пачки. Не измеряет передачу по радио.")
                 w.appendLine("# RTP seq holes — предварительные разрывы до учёта поздних пакетов, не окончательные потери; kernel timestamps доступны только при поддержке SO_TIMESTAMPNS. RX/Surface — вывод буфера, не физический показ панели.")
                 w.appendLine("# DiscoveryBroadcast=paused; Wi-Fi lock held не гарантирует активацию аппаратного режима. ID-колонки — границы интервала, среднее ID не имеет диагностического смысла.")
                 w.appendLine()

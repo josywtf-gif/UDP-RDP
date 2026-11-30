@@ -3,7 +3,7 @@ package com.udprdp.common
 /** Only sustained sender/network pressure changes the video bitrate.
  * Decoder queue resets and corrected packets alone do not imply congestion.
  */
-class GameRatePolicy(private val target:Int, codecMin:Int, private val enabled:Boolean) {
+class GameRatePolicy(private val target:Int, codecMin:Int, private val enabled:Boolean, initial:Int=target) {
     private val floor=minOf(target,maxOf(codecMin,3_000_000,(target*60L/100).toInt()))
     private val severeFloor=minOf(target,maxOf(codecMin,2_000_000,target/4))
     private var lastSevere:Long?=null
@@ -11,9 +11,11 @@ class GameRatePolicy(private val target:Int, codecMin:Int, private val enabled:B
     private var lastPressure:Long?=null
     private var lastChange:Long?=null
     private var lastEvent:Long?=null
-    private var rate=target
+    private var rate=if(enabled)initial.coerceIn(minOf(codecMin,target),target) else target
+    private var firstUpdate=true
     fun update(now:Long,networkPressure:Boolean,localPressure:Boolean,severePressure:Boolean=false):Int {
         if(!enabled)return target
+        if(firstUpdate) { firstUpdate=false;if(rate<target) { lastPressure=now;lastChange=now } }
         while(recent.isNotEmpty() && now-recent.first()>2500)recent.removeFirst()
         if(severePressure)lastSevere=now
         if(networkPressure || localPressure || severePressure){

@@ -349,9 +349,8 @@ class MainActivity: Activity() {
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
         adaptive = toggle(video, "Автобитрейт при потерях и перегрузке", "adaptive_native_v3", true)
 
-        val network = section(options, "Сеть", "Транспорт и приоритет пакетов")
-        transport = spinner(network, "Видеотранспорт", listOf("Native RTP/UDP + RS FEC (игровой)", "TCP (диагностика)", "UDP XOR (прежний)", "RTP Smooth · Wi-Fi (новый)"), "transport_v3")
-        videoQos = toggle(network, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
+        val network = section(options, "Сеть", "Адаптивная передача по Wi-Fi")
+        network.full(label("RTP / UDP · Reed–Solomon FEC\nСкорость и размер пачек выбираются автоматически.",13f,mutedColor))
 
         val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
         key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с (игровой)", "20 с", "30 с", "60 с"), "key_interval_v4", 4)
@@ -371,6 +370,9 @@ class MainActivity: Activity() {
         header(appSettings, "Настройки", "Диагностика и приложение", "Назад") { showPage(0) }
         val appOptions = scrolling(appSettings)
         val diagnostic = section(appOptions, "Диагностика", "Показ, отчёт и тест сети", true)
+        // Do not carry an old XOR or forced Smooth preference into the new engine.
+        transport = spinner(diagnostic, "Транспорт для диагностики", listOf("Адаптивный RTP / UDP (обычный режим)", "TCP (тест)"), "transport_v4")
+        videoQos = toggle(diagnostic, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         probeBaseline = toggle(diagnostic, "Тест сети без видео 8 с (только без звука)", "probe_baseline", false)
@@ -442,7 +444,7 @@ class MainActivity: Activity() {
         val res = listOf("До 1440", "1080", "720").getOrElse(resolution.selectedItemPosition) { "—" }
         val rate = fps.selectedItem?.toString() ?: "—"
         val coding = codec.selectedItem?.toString()?.substringBefore(" /") ?: "Нет кодека"
-        val network = listOf("RTP / RS FEC", "TCP", "UDP XOR", "RTP Smooth")
+        val network = listOf("Adaptive RTP / RS FEC", "TCP · тест")
             .getOrElse(transport.selectedItemPosition) { "—" }
         summary.text = "$res · $rate FPS · $coding\n${bitrate.progress + 2} Мбит/с · $network"
         val chosen = selectedProfile()
@@ -545,7 +547,7 @@ class MainActivity: Activity() {
     private fun save() {
         prefs.edit().remove("ip").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
-            .putInt("bitrate_v3",bitrate.progress+2).putInt("transport_v3",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
+            .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
             .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked).putBoolean("audio",audio.isChecked)
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
@@ -585,7 +587,7 @@ class MainActivity: Activity() {
         if(supported.isEmpty()) { pendingAddress=null;refreshConnection();return }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("autoProfile",selectedProfile()==0)
-            .putExtra("transport",listOf("native","tcp","legacy","native_smooth")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
+            .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",audio.isChecked)

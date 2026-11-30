@@ -8,7 +8,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     companion object {
         init { System.loadLibrary("udprdp_native") }
         @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean): Long
-        @JvmStatic private external fun sendNative(handle: Long, id: Int, flags: Int, ptsUs: Long, encodeUs: Int, data: ByteArray, bitrate: Int, fec: Int): Boolean
+        @JvmStatic private external fun sendNative(handle: Long, id: Int, flags: Int, ptsUs: Long, encodeUs: Int, data: ByteArray, bitrate: Int, fec: Int, adaptiveSmooth: Boolean): Boolean
         @JvmStatic private external fun receiveNative(handle: Long): ByteArray?
         @JvmStatic private external fun statsNative(handle: Long): LongArray
         @JvmStatic private external fun closeNative(handle: Long)
@@ -18,8 +18,8 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
             return NativeVideo(h)
         }
     }
-    fun send(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteArray,bitrate:Int,fec:Int=3):Boolean =
-        sendNative(handle,id,flags,ptsUs,encodeUs,data,bitrate,fec)
+    fun send(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteArray,bitrate:Int,fec:Int=3,adaptiveSmooth:Boolean=false):Boolean =
+        sendNative(handle,id,flags,ptsUs,encodeUs,data,bitrate,fec,adaptiveSmooth)
     fun receive(): Frame? {
         val raw = receiveNative(handle) ?: return null
         val b=ByteBuffer.wrap(raw)

@@ -4,6 +4,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GameRatePolicyTest {
+    @Test fun safeStartAndRamp(){
+        assertEquals(5_200_000,LinkBudget.initial(14_000_000,100_000,650,26,8))
+        assertEquals(9_800_000,LinkBudget.initial(14_000_000,100_000,null,null,null))
+        val p=GameRatePolicy(14_000_000,100_000,true,5_200_000)
+        assertEquals(5_200_000,p.update(0,false,false))
+        assertEquals(5_200_000,p.update(2000,false,false))
+        assertTrue(p.update(3000,false,false)>5_200_000)
+    }
+    @Test fun linkUsesBurstEvidenceAndHold(){
+        val l=AdaptiveLink()
+        assertFalse(l.observe(0,8000))
+        assertFalse(l.observe(100,100000))
+        assertFalse(l.smooth(100))
+        assertFalse(l.observe(150,90000))
+        assertTrue(l.observe(200,85000))
+        assertTrue(l.smooth(1000))
+        assertFalse(l.smooth(2800))
+        l.loss(3000);assertTrue(l.smooth(4000))
+    }
     @Test fun repeatedPressureReducesAndRecovers(){
         val p=GameRatePolicy(12_000_000,100_000,true)
         assertEquals(12_000_000,p.update(0,true,false))

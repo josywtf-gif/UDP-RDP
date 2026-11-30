@@ -99,6 +99,9 @@ class StreamService:Service() {
     @Volatile private var attachedGeneration=0
     @Volatile private var attachedAtMs=0L
     private var startupRetried=false
+    @Volatile private var peerRxMbps:Int?=null
+    @Volatile private var handshakeRttMs:Long?=null
+    @Volatile private var smoothPackets=false
     private data class EncoderChoice(val info:MediaCodecInfo,val mode:VideoMode)
     private var selectedEncoder:EncoderChoice?=null
     private val videoSequence=java.util.concurrent.atomic.AtomicLong()
@@ -154,6 +157,8 @@ class StreamService:Service() {
                     reply.optString("nonce")!=nonce || reply.optInt("wire")!=Wire.VERSION ||
                     reply.optInt("capSchema")!=CodecNegotiation.SCHEMA)continue
                 val accepted=reply.optJSONArray("accepted") ?: continue
+                peerRxMbps=reply.optInt("rxLinkMbps",-1).takeIf { it>0 }
+                handshakeRttMs=(SystemClock.elapsedRealtime()-lastSend).takeIf { it in 0..250 }
                 val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
                 val acceptedIndices=available.indices.filter { it in indices }
                 val choice=if(options?.getBooleanExtra("autoProfile",false)==true && acceptedIndices.isNotEmpty()) {
@@ -172,6 +177,7 @@ class StreamService:Service() {
             }
         }
         // Old receivers do not implement capability queries. Preserve v4 interoperability.
+        peerRxMbps=null;handshakeRttMs=null
         return available.first() to "no capability reply; local hardware fallback"
     }
     private fun scheduleConfiguration(w:Int,h:Int) {
@@ -282,7 +288,8 @@ class StreamService:Service() {
         encoder=null; surface=null
         val requestedBitrate=if(i.getBooleanExtra("autoProfile",false)) {
             val pixels=width.toLong()*height*fps
-            val avc=(pixels*0.30).toInt().coerceIn(4_000_000,20_000_000)
+            val ceiling=i.getIntExtra("bitrate",14_000_000).coerceIn(4_000_000,20_000_000)
+            val avc=(pixels*0.30).toInt().coerceIn(4_000_000,ceiling)
             if(mime=="video/hevc") (avc*0.8).toInt() else avc
         } else i.getIntExtra("bitrate",12000000)
         val requestedCap=i.getIntExtra("cap",1080).coerceAtLeast(1)
@@ -292,7 +299,13 @@ class StreamService:Service() {
         val fpsRatio=min(1.0,fps.toDouble()/requestedFps)
         val targetBitrate=(if(i.getBooleanExtra("autoProfile",false)) requestedBitrate else (requestedBitrate*ratio*ratio*fpsRatio).toInt()).coerceAtLeast(minOf(2_000_000,requestedBitrate))
             .coerceIn(vc.bitrateRange.lower,vc.bitrateRange.upper)
-        actualBitrate=targetBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
+        @Suppress("DEPRECATION") val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
+        val txMbps=if(Build.VERSION.SDK_INT>=29)wifi?.txLinkSpeedMbps?.takeIf { it>0 } else null
+        val initialBitrate=if(i.getBooleanExtra("adaptive",true) && i.getStringExtra("transport") in listOf("native","native_smooth"))
+            LinkBudget.initial(targetBitrate,vc.bitrateRange.lower,txMbps,peerRxMbps,handshakeRttMs) else targetBitrate
+        smoothPackets=false
+        actualBitrate=initialBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
+        sessionReport?.noteEncoder("LinkBudget txPhyMbps=$txMbps; rxPhyMbps=$peerRxMbps; handshakeMs=$handshakeRttMs; initial=$initialBitrate; ceiling=$targetBitrate",generation+1)
         // Operating rate is a resource/performance hint, not the capture frame rate.
         // Opt-in only: some codecs advertise high-rate support but reject the hint.
         val requestedOperatingRate=if(i.getBooleanExtra("encoder_headroom",false) &&
@@ -300,7 +313,7 @@ class StreamService:Service() {
         var configuredOperatingRate=requestedOperatingRate
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
+            setInteger(MediaFormat.KEY_BIT_RATE,initialBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE,fps); setInteger(MediaFormat.KEY_OPERATING_RATE,requestedOperatingRate)
             setFloat("max-fps-to-encoder",fps.toFloat())
             // Native streaming does not need synthetic repeats of a static screen.
@@ -352,7 +365,7 @@ class StreamService:Service() {
         spec?.let { sessionReport?.setStream(it) }
         sessionReport?.noteEncoder("${codec.name}; canonical=${codec.canonicalName}; hardware=${codec.codecInfo.isHardwareAccelerated}; softwareOnly=${codec.codecInfo.isSoftwareOnly}; vendor=${codec.codecInfo.isVendor}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; inputFormat=${runCatching { codec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
-        encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower) }
+        encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower,initialBitrate) }
     }
     // Do not feed the first picture into an encoder whose receiver is not ready yet.
     // Attach once per generation, on the projection owner thread.
@@ -367,13 +380,13 @@ class StreamService:Service() {
         }.onFailure { fail(it) }
     }
     private data class OutgoingVideo(val bytes:ByteArray,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int)
-    private fun drain(codec:MediaCodec,token:Int,targetBitrate:Int,codecMin:Int) {
+    private fun drain(codec:MediaCodec,token:Int,targetBitrate:Int,codecMin:Int,initialBitrate:Int) {
         val info=MediaCodec.BufferInfo()
         var config=ByteArray(0)
         var wasAck=false
         var lastSync=0L
         var lastKeyOutput=Long.MIN_VALUE
-        var bitrate=targetBitrate
+        var bitrate=initialBitrate
         var needsKey=true
         var syncOutstanding=false
         val currentSpec=spec ?: return
@@ -383,7 +396,7 @@ class StreamService:Service() {
         val recoveryPolicy=SourceRecoveryPolicy()
         var lastRecoveryRequestMs:Long?=null
         val fecPolicy=FecPolicy()
-        val ratePolicy=GameRatePolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true)
+        val ratePolicy=GameRatePolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true,initialBitrate)
         val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
         val sendEpoch=AtomicInteger()
         val sendFailed=AtomicBoolean(false)
@@ -403,7 +416,7 @@ class StreamService:Service() {
                     val at=SystemClock.elapsedRealtime()
                     if(currentSpec.isNativeUdp && at-nativeStatsAt>=1000){
                         native?.takeStats()?.let { s ->
-                            if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]}"
+                            if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]},smoothFrames=${s.getOrElse(34){0L}},fastFrames=${s.getOrElse(35){0L}},pacingRateMbps=${s.getOrElse(36){0L}},batch=${s.getOrElse(37){0L}}"
                         }
                         nativeStatsAt=at
                     }
@@ -422,7 +435,7 @@ class StreamService:Service() {
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
                     if(token==encoderToken)videoSequence.incrementAndGet()
                     val sent=try {
-                        if(native!=null) native.send(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.bytes,unit.bitrate,fecLevel)
+                        if(native!=null) native.send(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.bytes,unit.bitrate,fecLevel,smoothPackets && start-unit.queuedNs<8_000_000L && sendQueue.isEmpty())
                         else { sendFrame(id,unit.bytes,unit.flags,unit.bitrate,token); true }
                     } catch(_:java.io.IOException) { false }
                     val end=System.nanoTime()
@@ -491,7 +504,7 @@ class StreamService:Service() {
                     val network=networkPressure.getAndSet(false)
                     val severe=severeNetworkPressure.getAndSet(false)
                     val local=localPressure.getAndSet(false)
-                    fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false)||network)
+                    fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false))
                     // No video traffic while waiting for fresh output is not a clean-link sample.
                     if(!guardEnabled || !ageGuard.waitingFresh) {
                         val next=ratePolicy.update(now,network,local,severe)
@@ -603,6 +616,7 @@ class StreamService:Service() {
                 var lastStart=0L
                 var controlGeneration=-1
                 var highRttCount=0
+                var link=AdaptiveLink()
                 var remoteRecovering=false
                 var lastProbe=0L
                 var probeId=0L
@@ -615,8 +629,9 @@ class StreamService:Service() {
                     val current=spec ?: break
                     val now=SystemClock.elapsedRealtime()
                     if(controlGeneration!=current.generation) {
-                        controlGeneration=current.generation;lastAck=now;lastStart=0L;highRttCount=0;remoteRecovering=false
+                        controlGeneration=current.generation;lastAck=now;lastStart=0L;highRttCount=0;remoteRecovering=false;link=AdaptiveLink()
                     }
+                    smoothPackets=link.smooth(now)
                     val silence=now-lastAck
                     if(silence>=RecoveryWatch.TIMEOUT_MS) {
                         handler.post { fail(IllegalStateException("Связь с приёмником не восстановлена за 15 секунд")) };break
@@ -673,7 +688,13 @@ class StreamService:Service() {
                             if(j.optInt("generation")==spec?.generation) {
                                 if(j.optString("type")=="probeAck" && j.optInt("wire")==Wire.VERSION) {
                                     val id=j.optLong("id",-1);val t0=j.optLong("t0",-1);val t1=j.optLong("t1",-1)
-                                    if(id>0&&t0>0&&t1>0&&receivedUs>=t0) probeReplies.add("$id:$t0:$t1:$receivedUs")
+                                    if(id>0&&t0>0&&t1>0&&receivedUs>=t0) {
+                                        probeReplies.add("$id:$t0:$t1:$receivedUs")
+                                        if(current.isNativeUdp && link.observe(now,receivedUs-t0)) {
+                                            networkPressure.set(true)
+                                            if(receivedUs-t0>=100_000L)severeNetworkPressure.set(true)
+                                        }
+                                    }
                                 }
                                 if(j.optString("type")=="ack" && j.optInt("wire")==Wire.VERSION) {
                                     if(!probeBaselineStarted && options?.getBooleanExtra("probeBaseline",false)==true && !audioEnabled) {
@@ -715,7 +736,7 @@ class StreamService:Service() {
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
                                     if(j.optBoolean("requestIdr",true)) { idrRx.incrementAndGet();requestSync.set(true) }
-                                    if(j.optBoolean("networkLoss")) { networkPressure.set(true);fecPressure.set(true) }
+                                    if(j.optBoolean("networkLoss")) { networkPressure.set(true);fecPressure.set(true);link.loss(now) }
                                     if(j.optBoolean("fecPressure")) fecPressure.set(true)
                                     // Receiver-only decode queue pressure is not sender congestion.
                                 }

@@ -188,6 +188,7 @@ struct Engine {
     int64_t burstRate=0;
     int64_t txDatagrams=0,txCalls=0,txPartial=0,txBlocked=0,txMaxGapUs=-1,txMaxPaceUs=0;
     int64_t txTrafficClass=-1;
+    int64_t txSmoothFrames=0,txFastFrames=0,txPacingRateMbps=0,txBatchSize=0;
     Clock::time_point lastTx{};
     void finishBurst(){
         if(!burstPackets)return;
@@ -256,7 +257,7 @@ struct Engine {
         }
         return n==0;
     }
-    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3){
+    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false){
         if(!n||n>MAX_FRAME||(flags&~(KEY|CONFIG)))return false;
         const uint32_t checksum=crc32(data,n);
         if(tcp){
@@ -280,13 +281,21 @@ struct Engine {
         // more headroom than the old 10/32 ms target and 90 Mbit/s ceiling.
         // Bursts remain bounded; no unbounded socket queue or retransmission.
         const int targetMs=(flags&KEY)?14:6;
-        if(smooth&&previousTxPts&&pts>previousTxPts){
+        if(previousTxPts&&pts>previousTxPts){
             const auto dt=pts-previousTxPts;
             if(dt>=7000&&dt<=60000)cadenceUs=(cadenceUs*3+int64_t(dt))/4;
         }
         previousTxPts=pts;
-        const int64_t rate=smooth?smoothRate(wireBits,bitrate,cadenceUs,(flags&KEY)!=0):std::clamp<int64_t>(
-            std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,(flags&KEY)?240000000:180000000);
+        const bool key=(flags&KEY)!=0;
+        // Keep large IDRs on the low-latency path; a late IDR blocks every dependent frame.
+        const bool gentle=smooth||(adaptiveSmooth&&!key);
+        const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?240000000:180000000);
+        // Bound additional delay to a few milliseconds, even on a 24 FPS source.
+        const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/10));
+        const int64_t rate=smooth?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
+        const size_t batchLimit=gentle?4:TX_BATCH;
+        if(gentle)txSmoothFrames++;else txFastFrames++;
+        txPacingRateMbps=rate/1000000;txBatchSize=batchLimit;
         std::array<std::array<uint8_t,HEADER+rs::SHARD>,TX_BATCH> batch{};
         std::array<iovec,TX_BATCH> vectors{};
         std::array<mmsghdr,TX_BATCH> messages{};
@@ -331,7 +340,7 @@ struct Engine {
             auto& m=messages[used];m={};
             m.msg_hdr.msg_name=&peer;m.msg_hdr.msg_namelen=peerLen;
             m.msg_hdr.msg_iov=&vectors[used];m.msg_hdr.msg_iovlen=1;
-            return ++used<(smooth?4:TX_BATCH)||flush();
+            return ++used<batchLimit||flush();
         };
         constexpr int depth=6;
         for(int window=0;window<count;window+=k*depth){
@@ -540,13 +549,13 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative
         return jlong(reinterpret_cast<intptr_t>(e.release()));
     }catch(...){return 0;}
 }
-extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jbyteArray bytes,jint bitrate,jint fec){
+extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jbyteArray bytes,jint bitrate,jint fec,jboolean adaptiveSmooth){
     auto* e=engine(handle);if(!e)return JNI_FALSE;
     jsize n=env->GetArrayLength(bytes);if(n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
     // One JNI copy per access unit, no pinning of the Java heap during socket writes.
     try{
         std::vector<uint8_t> data(n);env->GetByteArrayRegion(bytes,0,n,reinterpret_cast<jbyte*>(data.data()));
-        return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data.data(),data.size(),bitrate,fec)?JNI_TRUE:JNI_FALSE;
+        return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data.data(),data.size(),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;
     }catch(...){return JNI_FALSE;}
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle){
@@ -561,7 +570,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_recei
     }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
 }
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle){
-    auto* e=engine(handle);jlong s[34]{};
+    auto* e=engine(handle);jlong s[38]{};
     if(e){
         s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;
         s[4]=e->partialExpired;s[5]=e->missingSkipped;s[6]=e->windowSkipped;s[7]=e->crcFailed;
@@ -580,8 +589,10 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_stats
         e->firstSkip=e->lastSkip=e->firstDelivered=e->lastDelivered=-1;
         s[27]=e->txDatagrams;s[28]=e->txCalls;s[29]=e->txPartial;s[30]=e->txBlocked;
         s[31]=e->txMaxGapUs;s[32]=e->txMaxPaceUs;s[33]=e->txTrafficClass;
+        s[34]=e->txSmoothFrames;s[35]=e->txFastFrames;s[36]=e->txPacingRateMbps;s[37]=e->txBatchSize;
+        e->txSmoothFrames=e->txFastFrames=0;
         e->txDatagrams=e->txCalls=e->txPartial=e->txBlocked=e->txMaxPaceUs=0;e->txMaxGapUs=-1;
     }
-    jlongArray a=env->NewLongArray(34);if(a)env->SetLongArrayRegion(a,0,34,s);return a;
+    jlongArray a=env->NewLongArray(38);if(a)env->SetLongArrayRegion(a,0,38,s);return a;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}
