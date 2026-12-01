@@ -137,9 +137,6 @@ class StreamService:Service() {
     @Volatile private var attachedAtMs=0L
     private var startupRetried=false
     private var sourceRecoveryCount=0
-    // Keep the normal operating rate; try supported headroom only after
-    // sustained source degradation, never on a healthy capture.
-    private var sourceHeadroom=false
     private var lastSourceRecoveryMs=0L
     private var virtualWidth=0
     private var virtualHeight=0
@@ -454,9 +451,10 @@ class StreamService:Service() {
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
         sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
-        // A 2x operating-rate hint is conditional, not a higher capture FPS.
-        // The size/rate capability is necessary but does not guarantee improvement.
-        val wantsHeadroom=sourceHeadroom || i.getBooleanExtra("encoder_headroom",false)
+        // Reserve hardware processing headroom before the first frame in
+        // native 60 FPS streams; do not increase the negotiated capture FPS.
+        val wantsHeadroom=(fps==60 && i.getStringExtra("transport") in listOf("native","native_smooth")) ||
+            i.getBooleanExtra("encoder_headroom",false)
         val requestedOperatingRate=if(wantsHeadroom &&
             runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
         var configuredOperatingRate=requestedOperatingRate
@@ -499,6 +497,14 @@ class StreamService:Service() {
         fun configure():MediaCodec {
             if(i.getBooleanExtra("asyncEncoder",true)&&!asyncRejected){
                 try{return configureAttempt(true)}catch(e:Exception){
+                    if(configuredOperatingRate>fps) {
+                        configuredOperatingRate=fps
+                        format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
+                        sessionReport?.noteEncoder("Encoder headroom rejected; retry same async mode at $fps: ${e.message}",generation+1)
+                        try{return configureAttempt(true)}catch(retry:Exception){
+                            sessionReport?.noteEncoder("Async retry rejected: ${retry.message}",generation+1)
+                        }
+                    }
                     asyncRejected=true
                     sessionReport?.noteEncoder("Async configure rejected; synchronous fallback: ${e.message}",generation+1)
                 }
@@ -578,7 +584,7 @@ class StreamService:Service() {
         if(!active.get() || token!=encoderToken || spec?.generation!=gen ||
             !acknowledged || attachedGeneration!=gen || configurationInFlight ||
             pendingResize!=null || wantedW!=sourceW || wantedH!=sourceH ||
-            !captureVisible || videoCongested || health.severeWindows<3) return
+            !captureVisible || videoCongested || health.severeWindows<SourceHealthMonitor.RECOVERY_WINDOWS) return
         val now=SystemClock.elapsedRealtime()
         if(attachedAtMs<=0L || now-attachedAtMs<3000L) return
         if(sourceRecoveryCount>=2 || (lastSourceRecoveryMs>0L && now-lastSourceRecoveryMs<30_000L)) {
@@ -590,18 +596,9 @@ class StreamService:Service() {
         }
         sourceRecoveryCount++
         lastSourceRecoveryMs=now
-        // On the first recovery, request headroom only if the negotiated
-        // hardware mode advertises support for twice the requested frame rate.
-        // On the second, preserve that hint and change only the output API.
-        if(sourceRecoveryCount==1) {
-            val choice=selectedEncoder
-            sourceHeadroom=choice!=null && runCatching {
-                val m=choice.mode
-                choice.info.getCapabilitiesForType(m.mime).videoCapabilities
-                    .areSizeAndRateSupported(m.width,m.height,(m.fps*2).toDouble())
-            }.getOrDefault(false)
-        } else if(encoderOutput!=null)asyncRejected=true
-        sessionReport?.noteEncoder("SourceRecovery attempt=$sourceRecoveryCount; old=${health.old}/${health.valid}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; headroomRequested=$sourceHeadroom; asyncNext=${!asyncRejected && options?.getBooleanExtra("asyncEncoder",true)==true}",gen)
+        // The log shows negligible callback delay during source degradation.
+        // Do not change the codec API based on timestamp age alone.
+        sessionReport?.noteEncoder("SourceRecovery attempt=$sourceRecoveryCount; old=${health.old}/${health.valid}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; asyncNext=${!asyncRejected && options?.getBooleanExtra("asyncEncoder",true)==true}",gen)
         runCatching { reconfigure(sourceW,sourceH,"source_age_recovery") }.onFailure { fail(it) }
     }
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int):AutoCloseable {
@@ -867,7 +864,7 @@ class StreamService:Service() {
                             SystemClock.elapsedRealtime()-attachedAtMs>=3000L) {
                             sourceHealth.observe(drainedNs/1000L,info.presentationTimeUs,callbackUs)?.let { health ->
                                 if(reportEnabled)sessionReport?.noteEncoder("SourceHealth: frames=${health.frames}; valid=${health.valid}; old=${health.old}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; outputSpanUs=${health.outputSpanUs}; ptsSpanUs=${health.ptsSpanUs}; maxOutputGapUs=${health.maxOutputGapUs}; maxPtsGapUs=${health.maxPtsGapUs}; backwards=${health.backwards}; callbackMaxUs=${health.callbackMaxUs}; severeWindows=${health.severeWindows}",currentSpec.generation)
-                                if(health.severeWindows>=3)handler.post { recoverSlowSource(token,currentSpec.generation,health) }
+                                if(health.severeWindows>=SourceHealthMonitor.RECOVERY_WINDOWS)handler.post { recoverSlowSource(token,currentSpec.generation,health) }
                             }
                         } else sourceHealth.reset()
                         // A failed send can invalidate the chain while this

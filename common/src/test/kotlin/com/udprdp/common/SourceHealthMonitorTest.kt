@@ -17,7 +17,16 @@ class SourceHealthMonitorTest {
     @Test fun transient() {
         val w=samples(SourceHealthMonitor(),140,40_000,{if(it<30)750_000 else 30_000})
         assertEquals(1,w.first().severeWindows);assertEquals(0,w.last().severeWindows)
-        assertTrue(w.none{it.severeWindows>=3})
+        assertTrue(w.none{it.severeWindows>=SourceHealthMonitor.RECOVERY_WINDOWS})
+    }
+    @Test fun sustainedModerateAgeDetectedBeforeHalfSecond() {
+        val w=samples(SourceHealthMonitor(),110,20_000,{180_000})
+        assertEquals(2,w[1].severeWindows)
+        assertTrue(w[1].severeWindows>=SourceHealthMonitor.RECOVERY_WINDOWS)
+    }
+    @Test fun isolatedSpikeDoesNotTrigger() {
+        val w=samples(SourceHealthMonitor(),160,20_000,{if(it%30==0)400_000 else 25_000})
+        assertTrue(w.all{it.severeWindows==0})
     }
     @Test fun slowCallback() {
         assertTrue(samples(SourceHealthMonitor(),100,48_000,{750_000},30_000).all{it.severeWindows==0})

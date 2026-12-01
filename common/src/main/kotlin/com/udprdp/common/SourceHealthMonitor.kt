@@ -3,6 +3,10 @@ package com.udprdp.common
 /** Drain-owner only. Measures timestamp age, not pure hardware encode latency.
  * Never drops references. Slow but fresh or quiet content is not a failure. */
 class SourceHealthMonitor {
+    companion object {
+        const val STALE_AGE_US=150_000L
+        const val RECOVERY_WINDOWS=2
+    }
     data class Sample(val frames:Int,val valid:Int,val old:Int,val minAgeUs:Long,
         val maxAgeUs:Long,val outputSpanUs:Long,val ptsSpanUs:Long,
         val maxOutputGapUs:Long,val maxPtsGapUs:Long,val backwards:Int,
@@ -45,7 +49,7 @@ class SourceHealthMonitor {
             val age=nowUs-ptsUs
             if(age in 0L..10_000_000L) {
                 valid++;minAge=minOf(minAge,age);maxAge=maxOf(maxAge,age)
-                if(age>=500_000L)old++
+                if(age>=STALE_AGE_US)old++
             }
         }
         val span=nowUs-start
