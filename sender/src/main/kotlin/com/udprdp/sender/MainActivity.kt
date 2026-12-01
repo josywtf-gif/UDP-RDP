@@ -70,6 +70,8 @@ class MainActivity: Activity() {
     private val fieldColor = Ui.field
     private val brightAccent = Ui.mint
     private val ambient=AmbientBackground()
+    private var statusInset=0
+    private val headerBars=mutableListOf<LinearLayout>()
     private var foregroundPage=false
     private lateinit var screen: LinearLayout
     private lateinit var home: FrameLayout
@@ -448,12 +450,18 @@ class MainActivity: Activity() {
 
     private fun header(parent:FrameLayout,body:LinearLayout,title:String,subtitle:String,buttonText:String,callback:()->Unit) {
         val scroll=body.parent as ElasticScrollView
-        val overlay=stack()
-        val bar=line().apply {
-            setPadding(dp(18),dp(12),dp(18),dp(12))
+        // One translucent scrim covers status icons, title and the fading lower edge.
+        val overlay=stack().apply {
             background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xF5080B0A.toInt(),0xEC080B0A.toInt(),0xD9080B0A.toInt()))
+                intArrayOf(0x78080B0A,0x68080B0A,0x48080B0A,0x00080B0A)).apply {
+                setColors(intArrayOf(0x78080B0A,0x68080B0A,0x48080B0A,0x00080B0A),
+                    floatArrayOf(0f,0.42f,0.74f,1f))
+            }
         }
+        val bar=line().apply {
+            setPadding(dp(18),statusInset+dp(12),dp(18),dp(12))
+        }
+        headerBars.add(bar)
         fun headerButton(icon:Int,description:String)=Ui.iconButton(this,icon,description,callback)
         if(buttonText!="⚙") {
             bar.addView(headerButton(com.udprdp.common.R.drawable.ui_back,"Назад"),
@@ -470,9 +478,7 @@ class MainActivity: Activity() {
         overlay.full(bar)
         overlay.addView(View(this).apply {
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xD9080B0A.toInt(),0x80080B0A.toInt(),0x30080B0A,0x00080B0A))
-        },LinearLayout.LayoutParams(-1,dp(28)))
+        },LinearLayout.LayoutParams(-1,dp(24)))
         parent.addView(overlay,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         // Measure the actual header (including font scaling), never hide the first card.
         overlay.addOnLayoutChangeListener { _,_,top,_,bottom,_,_,_,_ ->
@@ -500,14 +506,38 @@ class MainActivity: Activity() {
             background=ambient
             isFocusableInTouchMode = true
         }
-        if (Build.VERSION.SDK_INT >= 30) {
-            window.setDecorFitsSystemWindows(false)
-            screen.setOnApplyWindowInsetsListener { view, insets ->
-                val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                val ime = insets.getInsets(WindowInsets.Type.ime())
-                view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
-                insets
+        // Edge-to-edge: the same background and scrim are visible behind the status bar.
+        @Suppress("DEPRECATION")
+        window.statusBarColor=Color.TRANSPARENT
+        window.isStatusBarContrastEnforced=false
+        if(Build.VERSION.SDK_INT>=30)window.setDecorFitsSystemWindows(false)
+        else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+        }
+        screen.setOnApplyWindowInsetsListener { view,insets ->
+            val left:Int;val top:Int;val right:Int;val bottom:Int
+            if(Build.VERSION.SDK_INT>=30) {
+                val bars=insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val ime=insets.getInsets(WindowInsets.Type.ime())
+                left=bars.left;top=bars.top;right=bars.right;bottom=maxOf(bars.bottom,ime.bottom)
+            } else {
+                @Suppress("DEPRECATION")
+                left=insets.systemWindowInsetLeft
+                @Suppress("DEPRECATION")
+                top=insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                right=insets.systemWindowInsetRight
+                // The legacy window already fits the navigation bar.
+                bottom=0
             }
+            if(view.paddingLeft!=left || view.paddingTop!=0 || view.paddingRight!=right || view.paddingBottom!=bottom)
+                view.setPadding(left,0,right,bottom)
+            if(statusInset!=top) {
+                statusInset=top
+                headerBars.forEach { it.setPadding(dp(18),top+dp(12),dp(18),dp(12)) }
+            }
+            insets
         }
         home = FrameLayout(this)
         screen.addView(home, LinearLayout.LayoutParams(-1, -1))

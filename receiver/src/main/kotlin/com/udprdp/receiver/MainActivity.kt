@@ -1,6 +1,7 @@
 package com.udprdp.receiver
 
 import android.app.*
+import android.animation.ValueAnimator
 import android.content.*
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -20,6 +21,8 @@ import kotlin.math.*
 class MainActivity:Activity() {
     private lateinit var discovery:Discovery
     private lateinit var updater:Updater
+    private val homeAmbient=AmbientBackground()
+    private var homeResumed=false
     private var receiverOptions=ReceiverOptions()
     @Volatile private var control:DatagramSocket?=null
     private val controlEpoch=java.util.concurrent.atomic.AtomicInteger()
@@ -183,28 +186,76 @@ class MainActivity:Activity() {
         replyWorker.queue.clear();telemetryWorker.queue.clear()
         super.onStop()
     }
-    override fun onResume() { super.onResume(); updater.resume() }
+    override fun onResume() {
+        super.onResume();homeResumed=true
+        homeAmbient.setAnimating(session==null && ValueAnimator.areAnimatorsEnabled())
+        updater.resume()
+    }
+    override fun onPause() {
+        homeResumed=false;homeAmbient.setAnimating(false)
+        super.onPause()
+    }
     private fun fullscreen(on:Boolean) {
         window.decorView.systemUiVisibility=if(on) (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY) else 0
     }
     private fun showHome() {
         fullscreen(false)
-        val root=FrameLayout(this).apply { setBackgroundColor(Ui.ink) }
-        val center=LinearLayout(this).apply {
+        val root=FrameLayout(this).apply { background=homeAmbient }
+        val page=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
-            gravity=Gravity.CENTER
-            setPadding(Ui.dp(this@MainActivity,48),Ui.dp(this@MainActivity,24),Ui.dp(this@MainActivity,48),Ui.dp(this@MainActivity,24))
+            gravity=Gravity.CENTER_HORIZONTAL
+            setPadding(Ui.dp(this@MainActivity,32),Ui.dp(this@MainActivity,18),Ui.dp(this@MainActivity,32),Ui.dp(this@MainActivity,18))
         }
-        center.addView(Ui.text(this,"UDP-RDP",34f).apply { gravity=Gravity.CENTER })
-        center.addView(Ui.text(this,"●  Готово к подключению",28f).apply { gravity=Gravity.CENTER;setTextColor(Ui.mint) })
-        center.addView(Ui.text(this,Build.MODEL+"  ·  "+Discovery.ip(),18f).apply { gravity=Gravity.CENTER;setTextColor(Ui.muted) })
-        center.addView(Ui.text(this,"Маяк обнаружения активен",16f).apply { gravity=Gravity.CENTER;setTextColor(Ui.muted) })
-        root.addView(center,FrameLayout.LayoutParams(-1,-1))
-        val update=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_refresh,"Проверить обновления") { updater.check() }
-        root.addView(update,FrameLayout.LayoutParams(Ui.dp(this,60),Ui.dp(this,56),Gravity.TOP or Gravity.RIGHT).apply {
-            topMargin=Ui.dp(this@MainActivity,24);rightMargin=Ui.dp(this@MainActivity,32)
+        val header=LinearLayout(this).apply {
+            orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+        }
+        val title=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        title.addView(Ui.text(this,"UDP-RDP",27f).apply {
+            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
+            setPadding(0,0,0,0)
         })
-        setContentView(root);update.requestFocus()
+        title.addView(Ui.text(this,"Локальная трансляция экрана",13f).apply {
+            setTextColor(Ui.muted);setPadding(0,Ui.dp(this@MainActivity,3),0,0)
+        })
+        header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
+        val update=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_refresh,"Проверить обновления") { updater.check() }
+        header.addView(update,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))
+        page.addView(header,LinearLayout.LayoutParams(-1,-2))
+        val center=FrameLayout(this)
+        val card=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL
+            background=Ui.shape(this@MainActivity,0xD91B201E.toInt(),20,Ui.outline)
+            setPadding(Ui.dp(this@MainActivity,26),Ui.dp(this@MainActivity,16),Ui.dp(this@MainActivity,26),Ui.dp(this@MainActivity,16))
+        }
+        val logo=ImageView(this).apply {
+            setImageResource(com.udprdp.receiver.R.drawable.receiver_icon)
+            scaleType=ImageView.ScaleType.FIT_CENTER
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        card.addView(logo,LinearLayout.LayoutParams(Ui.dp(this,68),Ui.dp(this,68)))
+        card.addView(Ui.text(this,"Готово к подключению",23f).apply {
+            gravity=Gravity.CENTER;setTextColor(Ui.mint)
+            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
+        })
+        card.addView(Ui.text(this,"Откройте UDP-RDP на смартфоне в той же сети.",14f).apply {
+            gravity=Gravity.CENTER;setTextColor(Ui.muted)
+        })
+        val info=TextView(this).apply {
+            text=Build.MODEL+"  ·  "+Discovery.ip()
+            textSize=14f;gravity=Gravity.CENTER;setTextColor(Color.WHITE)
+            background=Ui.shape(this@MainActivity,Ui.field,14,Ui.outline)
+            setPadding(Ui.dp(this@MainActivity,14),Ui.dp(this@MainActivity,10),Ui.dp(this@MainActivity,14),Ui.dp(this@MainActivity,10))
+        }
+        card.addView(info,LinearLayout.LayoutParams(-1,-2).apply { topMargin=Ui.dp(this@MainActivity,6) })
+        card.addView(Ui.text(this,"●  Маяк обнаружения активен",12f).apply {
+            gravity=Gravity.CENTER;setTextColor(Ui.mint)
+        })
+        center.addView(card,FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
+        page.addView(center,LinearLayout.LayoutParams(-1,0,1f))
+        root.addView(page,FrameLayout.LayoutParams(-1,-1))
+        setContentView(root)
+        homeAmbient.setAnimating(homeResumed && session==null && ValueAnimator.areAnimatorsEnabled())
+        update.requestFocus()
     }
     private fun startControl() {
         val token=controlEpoch.incrementAndGet()
@@ -349,6 +400,7 @@ class MainActivity:Activity() {
         if(oldPlayer!=null)oldPlayer.close(done) else Playback.afterLifecycle(done)
     }
     private fun showPlayer() {
+        homeAmbient.setAnimating(false)
         fullscreen(true)
         val frame=FitFrame(this); fit=frame
         spec?.let { frame.setSize(it.width,it.height) }

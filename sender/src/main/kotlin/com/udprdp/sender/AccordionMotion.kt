@@ -7,6 +7,7 @@ import android.content.Context
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.LinearLayout
@@ -25,6 +26,12 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
     private val limit=120f*resources.displayMetrics.density
     private var pull=0f
     private var gesture=false
+    private val slop=ViewConfiguration.get(context).scaledTouchSlop
+    private var downX=0f
+    private var downY=0f
+    private var shortPage=false
+    private var shortDrag=false
+    private var multiTouch=false
 
     private fun updatePull(child:View) {
         val magnitude=limit*(1f-exp(-abs(pull)*0.72f/limit))
@@ -36,14 +43,18 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
         if(event.actionMasked==MotionEvent.ACTION_DOWN) {
             touchGeneration++
             gesture=true
+            shortPage=!canScrollVertically(-1) && !canScrollVertically(1)
+            shortDrag=false;multiTouch=false
+            downX=event.x;downY=event.y
             child?.animate()?.cancel()
             val offset=child?.translationY ?: 0f
             val fraction=(abs(offset)/limit).coerceIn(0f,0.98f)
             pull=if(offset==0f)0f else -limit*ln(1f-fraction)/0.72f*(if(offset<0f)-1f else 1f)
         }
+        if(event.actionMasked==MotionEvent.ACTION_POINTER_DOWN)multiTouch=true
         val handled=super.dispatchTouchEvent(event)
         if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL) {
-            gesture=false;pull=0f
+            gesture=false;pull=0f;shortDrag=false;shortPage=false
             if(child!=null && child.translationY!=0f) {
                 if(ValueAnimator.areAnimatorsEnabled())child.animate().translationY(0f)
                     .setDuration(340L).setInterpolator(OvershootInterpolator(0.65f)).start()
@@ -52,6 +63,47 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
         }
         return handled
     }
+
+    // ScrollView may decline to intercept any drag when its scroll range is zero.
+    // Intercept only vertical gestures after touch slop, leaving taps and sliders alone.
+    private fun isShortVerticalDrag(event:MotionEvent):Boolean {
+        if(!shortPage || multiTouch || !ValueAnimator.areAnimatorsEnabled())return false
+        val dx=abs(event.x-downX);val dy=abs(event.y-downY)
+        return dy>slop && dy>dx*1.15f
+    }
+
+    override fun onInterceptTouchEvent(event:MotionEvent):Boolean {
+        if(!shortPage || !ValueAnimator.areAnimatorsEnabled())return super.onInterceptTouchEvent(event)
+        if(event.actionMasked==MotionEvent.ACTION_MOVE && isShortVerticalDrag(event)) {
+            shortDrag=true
+            return true
+        }
+        return false
+    }
+
+    override fun onTouchEvent(event:MotionEvent):Boolean {
+        if(!shortPage || !ValueAnimator.areAnimatorsEnabled())return super.onTouchEvent(event)
+        when(event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> return true
+            MotionEvent.ACTION_MOVE -> {
+                if(!shortDrag && isShortVerticalDrag(event))shortDrag=true
+                if(shortDrag && !multiTouch) {
+                    val dy=event.y-downY
+                    pull=if(dy>=0f)(dy-slop).coerceAtLeast(0f) else (dy+slop).coerceAtMost(0f)
+                    getChildAt(0)?.let { updatePull(it) }
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if(!shortDrag && !multiTouch)performClick()
+                return true
+            }
+            else -> return true
+        }
+    }
+
+    override fun performClick():Boolean=super.performClick()
 
     override fun overScrollBy(deltaX:Int,deltaY:Int,scrollX:Int,scrollY:Int,scrollRangeX:Int,
         scrollRangeY:Int,maxOverScrollX:Int,maxOverScrollY:Int,isTouchEvent:Boolean):Boolean {

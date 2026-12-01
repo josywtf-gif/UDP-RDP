@@ -1,4 +1,4 @@
-package com.udprdp.sender
+package com.udprdp.common
 
 import android.graphics.Canvas
 import android.graphics.Color
@@ -16,7 +16,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /** Subtle ambient backdrop: cached shaders, at most 20 updates/s, no work while streaming. */
-internal class AmbientBackground:Drawable() {
+class AmbientBackground:Drawable() {
     private val base=Paint()
     private val green=Paint()
     private val graphite=Paint()
