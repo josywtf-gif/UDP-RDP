@@ -32,18 +32,6 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
     private var shortPage=false
     private var shortDrag=false
     private var multiTouch=false
-    private val accordionAnimators=mutableSetOf<ValueAnimator>()
-    private val pausedForTouch=mutableSetOf<ValueAnimator>()
-
-    fun trackAccordion(animation:ValueAnimator) { accordionAnimators.add(animation) }
-    fun untrackAccordion(animation:ValueAnimator) {
-        accordionAnimators.remove(animation);pausedForTouch.remove(animation)
-    }
-    private fun resumeAccordions() {
-        val pending=pausedForTouch.toList()
-        pausedForTouch.clear()
-        pending.forEach { if(it.isStarted && it.isPaused)it.resume() }
-    }
 
     private fun updatePull(child:View) {
         val magnitude=limit*(1f-exp(-abs(pull)*0.72f/limit))
@@ -54,14 +42,6 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
         val child=getChildAt(0)
         if(event.actionMasked==MotionEvent.ACTION_DOWN) {
             touchGeneration++
-            // Stop layout changes before dispatching DOWN to a nested card. A tap
-            // on a just-opened panel must retain the same hit target until UP.
-            resumeAccordions()
-            accordionAnimators.toList().forEach { animation ->
-                if(animation.isStarted && !animation.isPaused) {
-                    animation.pause();pausedForTouch.add(animation)
-                }
-            }
             gesture=true
             shortPage=!canScrollVertically(-1) && !canScrollVertically(1)
             shortDrag=false;multiTouch=false
@@ -74,7 +54,6 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
         if(event.actionMasked==MotionEvent.ACTION_POINTER_DOWN)multiTouch=true
         val handled=super.dispatchTouchEvent(event)
         if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL) {
-            resumeAccordions()
             gesture=false;pull=0f;shortDrag=false;shortPage=false
             if(child!=null && child.translationY!=0f) {
                 if(ValueAnimator.areAnimatorsEnabled())child.animate().translationY(0f)
@@ -95,9 +74,6 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
 
     override fun onInterceptTouchEvent(event:MotionEvent):Boolean {
         if(!shortPage || !ValueAnimator.areAnimatorsEnabled())return super.onInterceptTouchEvent(event)
-        // Clear native ScrollView drag state when crossing from a long page to a short one.
-        if(event.actionMasked==MotionEvent.ACTION_DOWN || event.actionMasked==MotionEvent.ACTION_UP ||
-            event.actionMasked==MotionEvent.ACTION_CANCEL)super.onInterceptTouchEvent(event)
         if(event.actionMasked==MotionEvent.ACTION_MOVE && isShortVerticalDrag(event)) {
             shortDrag=true
             return true
@@ -152,7 +128,6 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
 
     override fun onDetachedFromWindow() {
         getChildAt(0)?.let { it.animate().cancel();it.translationY=0f }
-        resumeAccordions()
         gesture=false;pull=0f
         super.onDetachedFromWindow()
     }
@@ -175,13 +150,11 @@ internal class AccordionPanel(context:Context):LinearLayout(context) {
  * transitions. Move the selected heading towards the viewport top on the same timeline. */
 internal class AccordionMotion {
     private var animator:ValueAnimator?=null
-    private var animatorScroll:ElasticScrollView?=null
     private var releaseAnchor:(()->Unit)?=null
     private var settle:(()->Unit)?=null
 
     fun finish() {
-        animator?.let { animatorScroll?.untrackAccordion(it);it.end() }
-        animatorScroll=null
+        animator?.end()
         settle?.invoke()
         settle=null;animator=null
         releaseAnchor?.invoke();releaseAnchor=null
@@ -218,8 +191,7 @@ internal class AccordionMotion {
 
     fun show(panels:List<LinearLayout>,open:LinearLayout?,anchor:View?) {
         // Interrupt an in-flight transition without snapping to its old target.
-        animator?.let { animatorScroll?.untrackAccordion(it);it.removeAllListeners();it.cancel() }
-        animator=null;animatorScroll=null
+        animator?.removeAllListeners();animator?.cancel();animator=null
         settle=null
         releaseAnchor?.invoke();releaseAnchor=null
         fun finalState() {
@@ -297,14 +269,10 @@ internal class AccordionMotion {
             }
             addListener(object:AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation:Animator) {
-                    (animation as? ValueAnimator)?.let { animatorScroll?.untrackAccordion(it) }
-                    animatorScroll=null
                     settle?.invoke();settle=null;animator=null
                 }
             })
-            animatorScroll=scroll
-            scroll?.trackAccordion(this)
+            start()
         }
-        animator?.start()
     }
 }

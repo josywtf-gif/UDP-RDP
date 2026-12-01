@@ -84,7 +84,7 @@ class MainActivity: Activity() {
     private val presetBodies=mutableListOf<LinearLayout>()
     private val presetArrows=mutableListOf<TextView>()
     private val presetMotion=AccordionMotion()
-    private data class Section(val body:LinearLayout,val arrow:ImageButton,val title:String)
+    private data class Section(val body:LinearLayout,val arrow:ImageButton,val title:String,var open:Boolean=false)
     private val sections=mutableMapOf<LinearLayout,MutableList<Section>>()
     private val sectionMotions=mutableMapOf<LinearLayout,AccordionMotion>()
     private lateinit var appOptions:LinearLayout
@@ -267,7 +267,7 @@ class MainActivity: Activity() {
             presetCards[index].background=shape(panelColor,20,if(selected)accentColor else borderColor)
             presetHeads[index].setTextColor(if(selected)brightAccent else Color.WHITE)
             presetArrows[index].rotation=if(selected)180f else 0f
-            presetCards[index].isSelected=selected
+            // Keep selection visual and local: ViewGroup.setSelected propagates to descendants.
         }
         presetMotion.show(presetBodies,presetBodies.getOrNull(selectedPreset),anchor)
     }
@@ -303,8 +303,8 @@ class MainActivity: Activity() {
         if(animate && ValueAnimator.areAnimatorsEnabled())
             entry.arrow.animate().rotation(if(open)180f else 0f).setDuration(220L).start()
         else entry.arrow.rotation=if(open)180f else 0f
-        entry.arrow.isSelected=open
-        (entry.body.parent as? View)?.isSelected=open
+        // Accordion state is independent of Android's inherited selected state.
+        entry.open=open
         entry.arrow.contentDescription=if(open)"Свернуть раздел "+entry.title else "Раскрыть раздел "+entry.title
     }
     private fun toggleSection(parent:LinearLayout,entry:Section,anchor:View) {
@@ -312,7 +312,7 @@ class MainActivity: Activity() {
         presetMotion.finish()
         val group=sections[parent] ?: return
         val motion=sectionMotions.getOrPut(parent){AccordionMotion()}
-        val next=if(entry.arrow.isSelected)null else entry.body
+        val next=if(entry.open)null else entry.body
         group.forEach { setSectionArrow(it,it.body===next,true) }
         motion.show(group.map{it.body},next,anchor)
     }
