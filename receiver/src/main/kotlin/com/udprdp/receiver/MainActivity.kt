@@ -258,9 +258,15 @@ class MainActivity:Activity() {
             val current=spec ?: return
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
-                spec=next; fit?.setSize(next.width,next.height)
+                spec=next
                 compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
-                restartPlayback()
+                // A decoder connected to the previous buffer queue may retain
+                // vendor-specific geometry after a portrait/landscape change.
+                // Destroy that queue before publishing a ready decoder/ACK.
+                if(current.width!=next.width || current.height!=next.height || current.codec!=next.codec) {
+                    android.util.Log.i("UDP-RDP","Surface rebuild: gen ${current.generation}->${next.generation}; ${current.width}x${current.height}->${next.width}x${next.height}")
+                    rebuildPlayerSurface()
+                } else restartPlayback()
             } else {
                 spec=next
                 playback?.audioWanted=next.audio && !receiverOptions.mute
@@ -288,6 +294,18 @@ class MainActivity:Activity() {
             }
         }
     }
+    /** Invalidate old callbacks before replacing the output. TextureView
+     * Surfaces are ours; SurfaceView Surfaces belong to their holders. */
+    private fun rebuildPlayerSurface() {
+        val oldOutput=output
+        val oldOwned=ownsOutput
+        fit=null
+        playbackToken++
+        playback?.close();playback=null
+        output=null;ownsOutput=false
+        if(oldOwned)oldOutput?.release()
+        showPlayer()
+    }
     private fun showPlayer() {
         fullscreen(true)
         val frame=FitFrame(this); fit=frame
@@ -295,18 +313,34 @@ class MainActivity:Activity() {
         if(receiverOptions.surface) {
             val view=SurfaceView(this)
             view.holder.addCallback(object:SurfaceHolder.Callback {
-                override fun surfaceCreated(h:SurfaceHolder) { output=h.surface; ownsOutput=false; restartPlayback() }
+                override fun surfaceCreated(h:SurfaceHolder) {
+                    if(fit!==frame || session==null)return
+                    output=h.surface; ownsOutput=false; restartPlayback()
+                }
                 override fun surfaceChanged(h:SurfaceHolder,format:Int,w:Int,hgt:Int) {}
-                override fun surfaceDestroyed(h:SurfaceHolder) { playbackToken++;playback?.close(); playback=null; output=null }
+                override fun surfaceDestroyed(h:SurfaceHolder) {
+                    if(fit!==frame)return
+                    playbackToken++;playback?.close();playback=null;output=null;ownsOutput=false
+                }
             })
             frame.addView(view)
         } else {
             val view=TextureView(this)
             view.surfaceTextureListener=object:TextureView.SurfaceTextureListener {
-                override fun onSurfaceTextureAvailable(t:SurfaceTexture,w:Int,h:Int) { output=Surface(t); ownsOutput=true; restartPlayback() }
+                override fun onSurfaceTextureAvailable(t:SurfaceTexture,w:Int,h:Int) {
+                    if(fit!==frame || session==null)return
+                    output=Surface(t);ownsOutput=true;restartPlayback()
+                }
                 override fun onSurfaceTextureSizeChanged(t:SurfaceTexture,w:Int,h:Int) {}
                 override fun onSurfaceTextureUpdated(t:SurfaceTexture) {}
-                override fun onSurfaceTextureDestroyed(t:SurfaceTexture):Boolean { playbackToken++;playback?.close(); playback=null; output?.release(); output=null; ownsOutput=false; return true }
+                override fun onSurfaceTextureDestroyed(t:SurfaceTexture):Boolean {
+                    if(fit===frame) {
+                        playbackToken++;playback?.close();playback=null
+                        if(ownsOutput)output?.release()
+                        output=null;ownsOutput=false
+                    }
+                    return true
+                }
             }
             frame.addView(view)
         }

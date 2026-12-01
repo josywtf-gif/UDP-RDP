@@ -92,7 +92,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
                     decoderLowLatency=hints.lowLatency && runCatching { info.getCapabilitiesForType(spec.codec).isFeatureSupported("low-latency") }.getOrDefault(false)
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; adaptiveDirect=$balanced; advertisedLowLatency=$decoderLowLatency"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; advertisedLowLatency=$decoderLowLatency"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -281,11 +281,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         slots.reset();previousRefresh=hz
                                     }
                                     pacer.updateRefreshRate(hz)
-                                    // Vendor codecs without advertised low latency use PTS-only
-                                    // film pacing, avoiding speculative display phase reservations.
-                                    val phase=if(decoderLowLatency)vsync.get() else 0L
-                                    val remaining=budget.pacingBudget(captureAge,now-m.arrivalNs)
-                                    val proposed=pacer.target(now,sourcePts,phase,balanced,late,remaining,adaptiveDirect=true)
+                                    // Fast sources use bounded PTS timing rather than
+                                    // always-direct release or a second software VSync slot.
+                                    // Film sources may still use the real display phase.
+                                    val timing=PlaybackTimingPolicy.choose(spec.fps,pacer.estimatedFps,
+                                        decoderLowLatency,vsync.get(),budget.pacingBudget(captureAge,now-m.arrivalNs))
+                                    val phase=timing.phaseNs
+                                    val remaining=timing.budgetNs
+                                    val proposed=pacer.target(now,sourcePts,phase,balanced,late,remaining)
                                     val target=if(pacer.lastDirect || proposed<=now+1_000_000L)now
                                         else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
                                     val timed=target>now+1_000_000L

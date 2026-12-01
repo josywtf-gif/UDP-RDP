@@ -100,6 +100,40 @@ class FramePacerTest {
         assertFalse(p.lastAligned)
     }
 
+    @Test fun balancedFastTimingSmoothsJitterWithTwelveMillisecondCap() {
+        val p=FramePacer(60,60f)
+        var previous=0L
+        var maxGap=0L
+        var timed=0
+        repeat(120) { i ->
+            val pts=1_000_000L+i*16_667L
+            val now=pts*1000+12_000_000L+if(i%2==0)0L else 9_000_000L
+            val timing=PlaybackTimingPolicy.choose(60,p.estimatedFps,true,now-1_000_000L,17_000_000L)
+            assertEquals(0L,timing.phaseNs)
+            assertEquals(12_000_000L,timing.budgetNs)
+            val due=p.target(now,pts,timing.phaseNs,true,remainingNs=timing.budgetNs)
+            assertTrue(due in now..now+12_000_000L)
+            if(due>now)timed++
+            if(i>60)maxGap=maxOf(maxGap,due-previous)
+            previous=due
+        }
+        assertTrue(timed>0)
+        assertTrue(maxGap<22_000_000L)
+    }
+
+    @Test fun timingPolicyPreservesFilmPhaseAndLateFrameBypass() {
+        val timing=PlaybackTimingPolicy.choose(60,24f,true,123L,17_000_000L)
+        assertEquals(123L,timing.phaseNs)
+        assertEquals(17_000_000L,timing.budgetNs)
+        assertEquals(0L,PlaybackTimingPolicy.choose(60,24f,false,123L,17_000_000L).phaseNs)
+        assertEquals(0L,PlaybackTimingPolicy.choose(60,60f,true,123L,0L).budgetNs)
+        assertEquals(8_333_333L,PlaybackTimingPolicy.choose(120,120f,true,123L,17_000_000L).budgetNs)
+        val p=FramePacer(60,60f)
+        val now=1_025_000_000L
+        assertEquals(now,p.target(now,1_000_000L,0,true,late=true,remainingNs=12_000_000L))
+        assertEquals(now,p.target(now,1_016_667L,0,false,remainingNs=12_000_000L))
+    }
+
     @Test fun highRefreshBudgetNeverExceedsOneSourceFrame() {
         val p=FramePacer(120,120f)
         repeat(100) { i ->
