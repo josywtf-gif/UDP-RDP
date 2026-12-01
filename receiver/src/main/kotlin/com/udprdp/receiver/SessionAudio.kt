@@ -72,7 +72,7 @@ class SessionAudio(private val host:InetAddress) {
             val queue=AudioJitterBuffer(AudioPlayoutBudget.MAX_FRAMES)
             val renderer=Thread.currentThread()
             receiver=thread(name="audio-rx") {
-                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
                 val bytes=ByteArray(Wire.MTU)
                 val packet=DatagramPacket(bytes,bytes.size)
                 val header=ByteBuffer.wrap(bytes)
@@ -135,7 +135,9 @@ class SessionAudio(private val host:InetAddress) {
                 underruns=current
                 // Keep AudioTrack running through short and long holes. Only
                 // synthesize one 5 ms packet when real PCM cannot meet the deadline.
+                val oldTarget=target
                 target=minOf(budget.update(now/1_000_000L,starved),maximumTarget)
+                if(target!=oldTarget)drift.resetWindow()
                 audioTargetFrames.set(target)
                 audioBudgetFrames.set(budget.totalFrames)
                 // Reserve room for capture bursts beside hardware-owned PCM.
@@ -150,7 +152,9 @@ class SessionAudio(private val host:InetAddress) {
                             audioConcealed.addAndGet(AudioJitterBuffer.FRAMES)
                             if(starvation) {
                                 audioStarveFrames.addAndGet(AudioJitterBuffer.FRAMES)
+                                val before=target
                                 target=minOf(budget.update(now/1_000_000L,true),maximumTarget)
+                                if(target!=before)drift.resetWindow()
                                 audioBudgetFrames.set(budget.totalFrames)
                                 audioTargetFrames.set(target)
                             }
@@ -161,7 +165,9 @@ class SessionAudio(private val host:InetAddress) {
                         if(primeAt==0L)primeAt=now
                     }
                 }
-                audioDiscard.addAndGet(queue.takeDiscarded());audioMissing.addAndGet(queue.takeMissing())
+                val discarded=queue.takeDiscarded()
+                if(discarded>0)drift.resetWindow()
+                audioDiscard.addAndGet(discarded);audioMissing.addAndGet(queue.takeMissing())
                 var progress=false
                 if(remaining>0 && q<target) {
                     val allowed=minOf(remaining,(target-q)*4)
@@ -185,6 +191,7 @@ class SessionAudio(private val host:InetAddress) {
                 }
                 if(started && now-lastDrift>=20_000_000L) {
                     lastDrift=now
+                    if(starved)drift.resetWindow()
                     drift.sample((total-target+1080).coerceAtLeast(0))?.let { rate ->
                         if(audioRateSupported.get()==1 && rate!=audioRate.get()) {
                             if(runCatching{t.setPlaybackRate(rate)}.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)

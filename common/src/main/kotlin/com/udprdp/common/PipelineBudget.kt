@@ -8,6 +8,11 @@ class PipelineBudget(fps:Int) {
     val keyQueueNs=(period*4).coerceIn(40_000_000L,120_000_000L)
     val decodeQueueNs=(period*3).coerceIn(25_000_000L,50_000_000L)
     val catchUpNs=period*2
+    // Network reordering may legitimately consume part of this budget. Do not
+    // grant a second full latency window after native assembly completes.
+    val deltaAgeNs=(period*7).coerceIn(100_000_000L,180_000_000L)
+    fun decodeDeadline(assembledNs:Long,firstPacketNs:Long):Long =
+        minOf(assembledNs+decodeQueueNs,firstPacketNs+deltaAgeNs)
     private val totalNs=(period*4).coerceIn(55_000_000L,100_000_000L)
     fun pacingBudget(captureAgeUs:Long,localAgeNs:Long):Long {
         val remainingLocal=(decodeQueueNs-localAgeNs).coerceAtLeast(0)

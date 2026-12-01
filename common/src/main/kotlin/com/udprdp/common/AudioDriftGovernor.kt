@@ -8,7 +8,8 @@ class AudioDriftGovernor(private val targetFrames:Int=780,private val maxFrames:
     private var correction=0
     private var direction=0
     private var stableWindows=0
-    fun reset(){sum=0;count=0;correction=0;direction=0;stableWindows=0}
+    fun resetWindow(){sum=0;count=0;direction=0;stableWindows=0}
+    fun reset(){resetWindow();correction=0}
     fun sample(queuedFrames:Int):Int? {
         sum+=queuedFrames.coerceIn(0,maxFrames);count++
         if(count<50)return null

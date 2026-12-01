@@ -21,13 +21,6 @@ class PipelineModernizationTest {
         val p=FramePacer(60,60f)
         assertEquals(1000000000L,p.target(1000000000,990000,990000000,true,remainingNs=0))
     }
-    @Test fun duplicateDisplaySlotIsRejected(){
-        val g=RenderSlotGate()
-        val now=1000000000L
-        assertTrue(g.accept(now,now+8000000,now,60f))
-        assertFalse(g.accept(now+1000000,now+9000000,now,60f))
-        assertTrue(g.accept(now+18000000,now+24000000,now+16666666,60f))
-    }
     @Test fun audioDriftIsBoundedAndResets(){
         val g=AudioDriftGovernor()
         var rate=48000

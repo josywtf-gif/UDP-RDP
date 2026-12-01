@@ -80,6 +80,7 @@ bool sameHost(const sockaddr_storage& a,const sockaddr_storage& b){
 struct Frame {
     uint32_t id=0,flags=0;uint64_t pts=0;int32_t enc=-1;
     std::vector<uint8_t> data;
+    Clock::time_point firstPacket{};
 };
 struct Group {
     unsigned mask=0,parity=0;
@@ -127,7 +128,7 @@ struct Pending {
     }
     Frame finish(std::vector<uint8_t> reuse={}){
         static_assert(sizeof(rs::Shard)==rs::SHARD,"Shard storage must be contiguous");
-        Frame f;f.id=id;f.flags=flags|END;f.pts=pts;f.enc=enc;f.data=std::move(reuse);f.data.resize(total);
+        Frame f;f.id=id;f.flags=flags|END;f.pts=pts;f.enc=enc;f.data=std::move(reuse);f.data.resize(total);f.firstPacket=first;
         memcpy(f.data.data(),data.data(),total);
         return f;
     }
@@ -517,14 +518,17 @@ struct Engine {
             for(auto q=pending.begin();q!=pending.end();++q){
                 if(delta(q->first,expected)<=0 || !(q->second->flags&KEY) || !q->second->complete())continue;
                 if(key!=pending.end()&&delta(q->first,key->first)>=0)continue;
-                auto candidate=std::make_unique<Frame>(q->second->finish());
-                if(crc32(candidate->data.data(),candidate->data.size())==q->second->crc){
+                // Verify contiguous shard storage before allocating an AU. Only the
+                // selected recovery key needs to be copied into a Frame.
+                const auto* raw=reinterpret_cast<const uint8_t*>(q->second->data.data());
+                if(crc32(raw,q->second->total)==q->second->crc){
                     // Retain only the chosen verified picture, not every candidate.
                     if(key!=pending.end())key->second->verifiedFrame.reset();
-                    q->second->verifiedFrame=std::move(candidate);key=q;
+                    key=q;
                 }
             }
             if(key!=pending.end()){
+                key->second->verifiedFrame=std::make_unique<Frame>(key->second->finish(std::move(rxScratch)));
                 const uint32_t id=key->first;
                 const int skipped=delta(id,expected);
                 int complete=0,partial=0;
@@ -675,7 +679,7 @@ struct Engine {
                 bodyRead+=size_t(n);
                 if(bodyRead==tcpFrame.data.size()){
                     auto f=std::make_unique<Frame>(std::move(tcpFrame));
-                    headRead=bodyRead=0;partial={};packets++;
+                    f->firstPacket=partial;headRead=bodyRead=0;partial={};packets++;
                     if(crc32(f->data.data(),f->data.size())!=tcpCrc){invalid++;resetClient(true);return nullptr;}
                     if(haveExpected&&f->id!=expected)losses++;
                     expected=f->id+1;haveExpected=true;return f;
@@ -738,8 +742,9 @@ extern "C" JNIEXPORT jint JNICALL Java_com_udprdp_common_NativeVideo_stageReceiv
         e->stagedRx=e->tcp?e->receiveTcp():e->receiveUdp();
         if(!e->stagedRx)return 0;
         const auto& f=*e->stagedRx;
-        const jlong h[4]={jlong(f.id),jlong(f.flags),jlong(f.pts),jlong(f.enc)};
-        env->SetLongArrayRegion(meta,0,4,h);
+        const jlong age=f.firstPacket==Clock::time_point{}?0:std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-f.firstPacket).count());
+        const jlong h[5]={jlong(f.id),jlong(f.flags),jlong(f.pts),jlong(f.enc),age};
+        env->SetLongArrayRegion(meta,0,std::min<jsize>(5,env->GetArrayLength(meta)),h);
         return jint(f.data.size());
     }catch(...){e->stagedRx.reset();e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return 0;}
 }

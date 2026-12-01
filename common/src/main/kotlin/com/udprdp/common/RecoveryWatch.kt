@@ -5,7 +5,13 @@ package com.udprdp.common
  * Once confirmed, only a new picture clears it. Control loss has its own deadline.
  */
 class RecoveryWatch {
-    companion object { const val SHOW_MS=1500L;const val TIMEOUT_MS=15000L }
+    companion object {
+        const val SHOW_MS=1500L;const val TIMEOUT_MS=15000L
+        /** Packet loss alone does not justify restarting hardware. */
+        fun decoderStallEvidence(now:Long,lastRx:Long,awaitingKey:Boolean,inputFailures:Int,lastFailure:Long):Boolean =
+            lastRx>0L && now-lastRx in 0L..1000L &&
+                (!awaitingKey || (inputFailures>=3 && lastFailure>0L && now-lastFailure in 0L..2000L))
+    }
     data class State(val recovering:Boolean,val expired:Boolean,val videoStalled:Boolean)
     private var lastControl=0L
     private var remoteLostSince:Long?=null

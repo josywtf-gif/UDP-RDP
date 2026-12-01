@@ -45,18 +45,18 @@ class MainActivity:Activity() {
     private var telemetryStart=0L
     private var lastTelemetryReply=0L
     private var lastTelemetrySeq=0L
-    private var resourceSampler:ProcessResourceSampler?=null // reply worker only
+    private var resourceSampler:ProcessResourceSampler?=null // telemetry worker only
     private var samplerToken=-1L
     private var lastResourceRequest=0L
     private val resourceResult=java.util.concurrent.atomic.AtomicReference<List<Double?>?>(null)
     private var resourceToken=0L
     private fun resourceTelemetry(now:Long):List<Double?> {
-        // Only the already existing reply worker samples resources. Never
+        // The independent telemetry worker samples resources. Never
         // call allocator statistics from the network/codec hot path.
-        if(now-lastResourceRequest>=5000&&!replyWorker.isShutdown){
+        if(now-lastResourceRequest>=5000&&!telemetryWorker.isShutdown){
             lastResourceRequest=now
             val token=resourceToken
-            replyWorker.execute {
+            telemetryWorker.execute {
                 if(samplerToken!=token||resourceSampler==null){
                     samplerToken=token;resourceSampler=ProcessResourceSampler()
                 }else {
@@ -133,7 +133,7 @@ class MainActivity:Activity() {
         if(state.recovering || rendered==0L || now-rendered>1000L)healthySince=0L else if(healthySince==0L)healthySince=now
         if(healthySince>0 && now-healthySince>=10_000L)runtimeAttempts=0
         val stallAge=recovery.videoStallAge(now)
-        val evidence=player?.let { it.lastRxMs>0 && now-it.lastRxMs<1000 }==true
+        val evidence=player?.let { RecoveryWatch.decoderStallEvidence(now,it.lastRxMs,it.awaitingKey,it.inputRecoveryStreak,it.lastInputFailureMs) }==true
         if((state.videoStalled || (state.recovering && rendered==0L)) && !sourceBlocked && evidence && stallAge>=4000L+runtimeAttempts*3000L && runtimeAttempts<2 && output?.isValid==true) {
             runtimeAttempts++;decoderRestarted=true;compatibilityAttempt=runtimeAttempts>=2
             recovery.retryPlayback(now)
@@ -179,7 +179,7 @@ class MainActivity:Activity() {
     override fun onStop() {
         stopSession(true)
         handler.removeCallbacks(watchdog); active.set(false); controlEpoch.incrementAndGet(); control?.close();control=null; discovery.stop()
-        replyWorker.queue.clear()
+        replyWorker.queue.clear();telemetryWorker.queue.clear()
         super.onStop()
     }
     override fun onResume() { super.onResume(); updater.resume() }
@@ -253,14 +253,17 @@ class MainActivity:Activity() {
     // heartbeat/telemetry/IDR. Independent probe replies remain immediate.
     private val replyWorker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(32),
         { task -> Thread(task,"receiver-control-reply") },ThreadPoolExecutor.DiscardOldestPolicy())
+    private val telemetryWorker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(4),
+        { task -> Thread(task,"receiver-telemetry") },ThreadPoolExecutor.DiscardOldestPolicy())
     override fun onDestroy(){
-        replyWorker.shutdownNow()
+        replyWorker.shutdownNow();telemetryWorker.shutdownNow()
         super.onDestroy()
     }
     private fun reply(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
         val s=control ?: return; val p=peer ?: return; val id=session ?: return
         val bytes=Wire.control(kind,id,extra)
-        if(!replyWorker.isShutdown)replyWorker.execute { if(!s.isClosed)runCatching { Wire.send(s,p.address,p.port,bytes) } }
+        val worker=if(kind=="telemetry"||kind=="videoDiag")telemetryWorker else replyWorker
+        if(!worker.isShutdown)worker.execute { if(!s.isClosed)runCatching { Wire.send(s,p.address,p.port,bytes) } }
     }
     private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long) {
         val id=j.optString("session")
@@ -312,17 +315,19 @@ class MainActivity:Activity() {
             p.actualBitrate=j.optInt("actualBitrate",0);p.sourceDrops=j.optInt("sourceDrops",0)
             p.senderStats=List(8){ index -> j.optJSONArray("senderStats")?.optDouble(index,Double.NaN)?.takeIf { it.isFinite()&&it>=0 } }
             if(j.has("clockOffsetUs")) { p.clockOffsetUs=j.optLong("clockOffsetUs");p.clockRttUs=j.optLong("clockRttUs",-1) }
-            if(p.ready) {
-                reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
-                    .put("decoderInfo",(decoderHistory+" "+p.decoderInfo).trim().takeLast(480))
-                    .put("recovering",recoveryVisible).put("audioReady",sessionAudio?.playing==true)
-                    .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
-                val now=SystemClock.elapsedRealtime()
-                if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){
-                    lastTelemetrySeq=telemetrySeq;lastTelemetryReply=now
-                    reply("telemetry",attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION)))
-                }
-            }
+        }
+        // Control liveness is independent of codec/Surface initialization. The
+        // sender attaches capture only once the current decoder actually is ready.
+        val currentPlayer=playback
+        // Older senders ignore heartbeat and still wait for a ready ACK.
+        reply(if(currentPlayer?.ready==true)"ack" else "heartbeat",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
+            .put("decoderInfo",(decoderHistory+" "+currentPlayer?.decoderInfo.orEmpty()).trim().takeLast(480))
+            .put("decoderReady",currentPlayer?.ready==true).put("decoderEpoch",playbackToken)
+            .put("recovering",recoveryVisible || currentPlayer?.ready!=true).put("audioReady",sessionAudio?.playing==true)
+            .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
+        if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){
+            lastTelemetrySeq=telemetrySeq;lastTelemetryReply=now
+            reply("telemetry",attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION)))
         }
     }
     /** Invalidate old callbacks before replacing the output. TextureView

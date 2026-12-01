@@ -5,7 +5,7 @@ import java.nio.ByteBuffer
 
 /** Each handle belongs exclusively to its network worker. No JNI call can race close(). */
 class NativeVideo private constructor(private var handle: Long) : AutoCloseable {
-    private val metadata=LongArray(4)
+    private val metadata=LongArray(5)
     private val stats=LongArray(40)
     companion object {
         init { System.loadLibrary("udprdp_native") }
@@ -37,9 +37,10 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     fun receivePooled(pool:VideoBufferPool):VideoAccessUnit? {
         val size=stageReceiveNative(handle,metadata)
         if(size<=0)return null
-        val lease=try {pool.acquire(size)} catch(t:Throwable){copyReceiveNative(handle,null,0);throw t}
+        val lease=try {pool.tryAcquire(size)} catch(t:Throwable){copyReceiveNative(handle,null,0);throw t}
+        if(lease==null){copyReceiveNative(handle,null,0);return null}
         if(!copyReceiveNative(handle,lease.buffer,size)){lease.close();return null}
-        return VideoAccessUnit(metadata[0].toInt(),metadata[1].toInt(),metadata[2],metadata[3].toInt(),lease.buffer,lease)
+        return VideoAccessUnit(metadata[0].toInt(),metadata[1].toInt(),metadata[2],metadata[3].toInt(),lease.buffer,lease,metadata[4].coerceIn(0L,2_000_000L))
     }
     /** Interval counters: lost frames, repaired shards, RX datagrams, invalid datagrams, partial expiry, missing IDs, reorder overflow, CRC failure, kernel socket drops (-1 if unavailable), actual RX buffer bytes, full UDP receive batches. */
     /** Borrowed worker-owned array: consume before the next call. */

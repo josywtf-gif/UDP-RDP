@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Overflow is fatal for this generation: never silently lose references. */
 internal class EncoderOutput:MediaCodec.Callback(),AutoCloseable {
     private data class Event(val index:Int,val info:MediaCodec.BufferInfo?=null,val format:MediaFormat?=null,val availableNs:Long=0L)
-    private val worker=HandlerThread("encoder-callback",Process.THREAD_PRIORITY_DISPLAY).apply{start()}
+    private val worker=HandlerThread("encoder-callback",Process.THREAD_PRIORITY_DEFAULT).apply{start()}
     private val queue=ArrayBlockingQueue<Event>(32)
     private val closed=AtomicBoolean()
     private val failure=AtomicReference<Throwable?>()

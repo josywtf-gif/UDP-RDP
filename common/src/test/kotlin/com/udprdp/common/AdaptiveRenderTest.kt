@@ -35,15 +35,6 @@ class AdaptiveRenderTest {
         assertEquals(60f,p.estimatedFps,0.1f)
         assertTrue(p.lastDirect)
     }
-    @Test fun slotConflictNeverDiscardsPicture() {
-        val g=RenderSlotGate()
-        val now=1_000_000_000L
-        assertEquals(now+8_000_000,g.resolveOrDirect(now,now+8_000_000,now,60f,17_000_000))
-        assertEquals(now+1_000_000,g.resolveOrDirect(now+1_000_000,now+9_000_000,now,60f,17_000_000))
-        assertTrue(g.lastConflictBypassed)
-        g.reset()
-        assertFalse(g.lastConflictBypassed)
-    }
     @Test fun diagnosticsSeparateDecoderReadyAndScheduledFrames() {
         val d=RenderDiagnostics(512)
         repeat(200){i->

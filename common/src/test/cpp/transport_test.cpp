@@ -21,6 +21,7 @@ static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false){
     reader.join();
     assert(frame);assert(frame->id==1);assert(frame->flags==(flags|END));
     assert(frame->pts==1234567);assert(frame->enc==789);assert(frame->data==bytes);
+    assert(frame->firstPacket!=Clock::time_point{}&&frame->firstPacket<=Clock::now());
 }
 static void batchedLargeFrame(){
     Engine rx,tx;rx.receiver=true;rx.token=tx.token=123;
@@ -318,6 +319,7 @@ static void fastVerifiedKeyRecovery(){
     ingestSingle(rx,11,11);
     uint8_t value=42;
     auto key=std::make_unique<Pending>(12,KEY,1,2000,10,crc32(&value,1));
+    key->first=Clock::now()-30ms;const auto first=key->first;
     key->add(0,0,&value,1);rx.pending.emplace(12,std::move(key));
     rx.gap=Clock::now()-25ms;
     assert(!rx.nextFrame(false));
@@ -325,6 +327,7 @@ static void fastVerifiedKeyRecovery(){
     rx.gap=Clock::now()-35ms;
     auto f=rx.nextFrame();
     assert(f&&f->id==12&&rx.losses==1&&rx.fastRecovery==1&&rx.dependencyDiscard==1);
+    assert(f->firstPacket==first&&f->data[0]==value);
 }
 static void highCadenceBacklogDeadline(){
     Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;

@@ -48,9 +48,9 @@ class RenderDiagnostics(private val maxPending:Int=128) {
         previousRelease=atNs
     }
 
-    @Synchronized fun rendered(ptsUs:Long,renderNs:Long,deliveryNs:Long) {
+    @Synchronized fun rendered(ptsUs:Long,renderNs:Long,deliveryNs:Long):Boolean {
         val target=pending.remove(ptsUs)
-        if(target==null || renderNs<=0) { unmatched++;return }
+        if(target==null || renderNs<=0) { unmatched++;return false }
         matched++
         if(previousRender>0 && renderNs<=previousRender)reordered++
         else {
@@ -59,6 +59,7 @@ class RenderDiagnostics(private val maxPending:Int=128) {
         }
         if(late.size<1024)late.add((renderNs-target).coerceAtLeast(0))
         if(dispatch.size<1024 && deliveryNs>=renderNs)dispatch.add(deliveryNs-renderNs)
+        return true
     }
 
     /** First three columns preserve the previous telemetry schema. 1% low
