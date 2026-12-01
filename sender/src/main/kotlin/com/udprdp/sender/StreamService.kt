@@ -118,7 +118,9 @@ class StreamService:Service() {
         val result=ArrayList<EncoderChoice>()
         for(limit in resolutions) for(rate in rates) for(mime in codecs) {
             val scale=min(1.0,limit.toDouble()/max(w,h))
-            for(info in encoders) {
+            for(info in encoders.sortedByDescending {
+                CodecNegotiation.performanceScore(it,VideoMode(mime,(w*scale).toInt(),(h*scale).toInt(),rate))
+            }) {
                 if(!info.supportedTypes.any { it.equals(mime,true) })continue
                 val choice=runCatching {
                     val vc=info.getCapabilitiesForType(mime).videoCapabilities
@@ -177,7 +179,8 @@ class StreamService:Service() {
                 return available[choice] to "confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice"
             }
         }
-        // Old receivers do not implement capability queries. Preserve v4 interoperability.
+        // A missing capability reply may be transient; START still requires
+        // the matching wire version, so incompatible older peers cannot mix packets.
         peerRxMbps=null;handshakeRttMs=null
         return available.first() to "no capability reply; local hardware fallback"
     }
@@ -410,8 +413,7 @@ class StreamService:Service() {
         val guardEnabled=currentSpec.isNativeUdp
         val recoveryPolicy=SourceRecoveryPolicy()
         var lastRecoveryRequestMs:Long?=null
-        val fecPolicy=FecPolicy()
-        val ratePolicy=GameRatePolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true,initialBitrate)
+        val ratePolicy=AdaptiveStreamPolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true,initialBitrate)
         val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
         val sendEpoch=AtomicInteger()
         val sendFailed=AtomicBoolean(false)
@@ -538,13 +540,15 @@ class StreamService:Service() {
                     val severe=severeNetworkPressure.getAndSet(false)
                     val local=localPressure.getAndSet(false)
                     val lost=confirmedLoss.getAndSet(false)
-                    fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false))
-                    // No video traffic while waiting for fresh output is not a clean-link sample.
-                    if(!rateApplyFailed && (!guardEnabled || !ageGuard.waitingFresh)) {
-                        val next=ratePolicy.update(now,network,local,severe,lost,activeTraffic && now-lastPictureMs<=250)
+                    val decision=ratePolicy.update(now,network,local,severe,lost,
+                        fecPressure.getAndSet(false),activeTraffic && now-lastPictureMs<=250,
+                        !guardEnabled || !ageGuard.waitingFresh)
+                    fecLevel=decision.parity
+                    if(!rateApplyFailed) {
+                        val next=decision.bitrate
                         val previous=bitrate
                         if(next!=previous && changeRate(next)) {
-                            sessionReport?.noteEncoder("RatePolicy $previous->$next; network=$network local=$local severe=$severe loss=$lost activeTraffic=$activeTraffic",currentSpec.generation)
+                            sessionReport?.noteEncoder("RatePolicy $previous->$next; network=$network local=$local severe=$severe loss=$lost activeTraffic=$activeTraffic parity=$fecLevel",currentSpec.generation)
                         }
                     }
                 }
@@ -820,12 +824,16 @@ class StreamService:Service() {
                 record=AudioRecord.Builder().setAudioPlaybackCaptureConfig(capture).setAudioFormat(format).setBufferSizeInBytes(max(3840,min)).build()
                 record.startRecording()
                 val pcm=ByteArray(960)
+                val bytes=ByteArray(16+pcm.size)
+                val header=ByteBuffer.wrap(bytes)
+                val packet=DatagramPacket(bytes,0,requireNotNull(host),Wire.AUDIO)
                 while(active.get() && token==audioToken) {
                     val n=record.read(pcm,0,pcm.size,AudioRecord.READ_BLOCKING)
                     if(n<=0) continue
                     if(active.get() && token==audioToken && audioEnabled && acknowledged && SystemClock.elapsedRealtime()>=probeOnlyUntil && n%4==0) {
-                        val bytes=ByteBuffer.allocate(16+n).putInt(Wire.MAGIC).putInt(audioId.incrementAndGet()).putLong(SystemClock.elapsedRealtimeNanos()).put(pcm,0,n).array()
-                        runCatching { Wire.send(audioSocket!!,host!!,Wire.AUDIO,bytes) }
+                        header.clear();header.putInt(Wire.MAGIC).putInt(audioId.incrementAndGet()).putLong(SystemClock.elapsedRealtimeNanos()).put(pcm,0,n)
+                        packet.length=16+n
+                        runCatching { audioSocket?.send(packet) }
                     }
                 }
             } catch(e:Exception) { android.util.Log.w("UDP-RDP","Audio capture unavailable",e) }
@@ -848,9 +856,13 @@ class StreamService:Service() {
         runCatching { projection?.unregisterCallback(callback); projection?.stop() }
         val report=sessionReport;sessionReport=null
         if(report!=null) {
-            val saved=report.finish(endReason)
-            val message=if(saved!=null) "Отчёт сохранён: Download/$saved" else "Не удалось сохранить отчёт в Download"
-            android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
+            val app=applicationContext
+            report.finish(endReason) { saved ->
+                Handler(Looper.getMainLooper()).post {
+                    val message=if(saved!=null) "Отчёт сохранён: Download/$saved" else "Не удалось сохранить отчёт в Download"
+                    android.widget.Toast.makeText(app,message,android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
         }
         stopForeground(STOP_FOREGROUND_REMOVE); super.onDestroy()
     }

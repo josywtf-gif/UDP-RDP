@@ -292,6 +292,43 @@ static void adaptivePacingRoundTrip(){
     assert(frames.size()==4&&rx.losses==0);
     for(size_t i=0;i<frames.size();i++)assert(frames[i].id==i+1&&frames[i].data==bytes);
 }
+static void compactSingleShardParity(){
+    Engine rx;rx.token=123;
+    std::array<uint8_t,HEADER+500> p{};
+    p[0]=0x80;p[1]=96;p32(p.data()+8,rx.token);p32(p.data()+12,1);
+    p32(p.data()+16,500);p64(p.data()+20,1000);p[35]=1;
+    for(size_t i=HEADER;i<p.size();i++)p[i]=uint8_t(i*7);
+    p32(p.data()+36,crc32(p.data()+HEADER,500));
+    rx.ingest(p.data(),p.size());
+    auto f=rx.nextFrame();
+    assert(f&&f->data.size()==500&&rx.repaired==1&&rx.invalid==0);
+    assert(std::equal(f->data.begin(),f->data.end(),p.begin()+HEADER));
+    assert(parityBytes(rs::SHARD*10+123,10)==123);
+    assert(parityBytes(rs::SHARD*10+123,0)==rs::SHARD);
+}
+static void fastVerifiedKeyRecovery(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    ingestSingle(rx,11,11);
+    uint8_t value=42;
+    auto key=std::make_unique<Pending>(12,KEY,1,2000,10,crc32(&value,1));
+    key->add(0,0,&value,1);rx.pending.emplace(12,std::move(key));
+    rx.gap=Clock::now()-25ms;
+    assert(!rx.nextFrame(false));
+    assert(!rx.nextFrame(true,true)); // queued datagrams deserve grace
+    rx.gap=Clock::now()-35ms;
+    auto f=rx.nextFrame();
+    assert(f&&f->id==12&&rx.losses==1&&rx.fastRecovery==1&&rx.dependencyDiscard==1);
+}
+static void highCadenceBacklogDeadline(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    rx.cadenceSamples=20;rx.rxCadenceUs=16667;
+    for(uint32_t id=11;id<=13;id++)ingestSingle(rx,id,uint8_t(id));
+    rx.gap=Clock::now()-35ms;assert(!rx.nextFrame());
+    rx.gap=Clock::now()-47ms;
+    auto f=rx.nextFrame();
+    assert(f&&f->id==11&&rx.losses==1);
+}
 int main(){
+    compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
     partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
     adaptiveRecoveryDeadlineBounds();roundTrip(false,true);assert(smoothRate(400000,8000000,40000,false)<smoothRate(400000,8000000,16667,false));assert(smoothRate(10000000,12000000,16667,true)==140000000);confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

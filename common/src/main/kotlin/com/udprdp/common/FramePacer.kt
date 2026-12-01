@@ -121,9 +121,12 @@ class FramePacer(fps:Int,refreshRate:Float) {
         val due=if(late || phaseOffset==Long.MIN_VALUE)now else sourceNs+phaseOffset
         lastBypassed=late || due<now-2_000_000L
         val aligned=if(late)null else align(now,due,vsyncNs,step)
-        val target=aligned ?: maxOf(now,lastTarget,due).coerceAtMost(now+maxWaitNs)
+        val target=if(late)now else aligned ?: maxOf(now,lastTarget,due).coerceAtMost(now+maxWaitNs)
         lastAligned=aligned!=null
-        lastAlignedTarget=aligned ?: 0L
+        // A fallback does not erase the last real display slot until it is
+        // past; otherwise the next frame may select the same future slot.
+        if(aligned!=null)lastAlignedTarget=aligned
+        else if(lastAlignedTarget<=now)lastAlignedTarget=0L
         if(lastBypassed)lateFrames++
         lastTarget=target;lastWaitNs=target-now
         return target

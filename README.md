@@ -4,7 +4,7 @@ Screen and internal game audio from Android to Android TV over local Wi-Fi.
 ## Installation
 Download both APKs from [Releases](https://github.com/josywtf-gif/UDP-RTP/releases).
 Install UDP-RDP-sender.apk on the phone and UDP-RDP-receiver.apk on the television.
-Update both apps together: the v3 handshake is not compatible with v2.
+Update both apps together: Wire v5 changes native short-block FEC and is not compatible with older wire versions.
 Open the receiver first, then choose its IP on the sender and grant screen capture permission.
 Use a trusted LAN with client isolation disabled. Manual IP does not bypass true client isolation.
 
@@ -46,3 +46,6 @@ The phone automatically records the TV's diagnostic samples to `Download/UDP-RDP
 Both apps must be updated together. The native RTP header is now 40 bytes (adds a frame CRC-32); TCP framing is 36 bytes. UDP sends up to three parity shards per block, uses six-way interleaving and an 18 ms reorder grace period. Delta protection adapts between two and three parity shards; keyframes always use three. CRC failure is discarded and triggers safe recovery. No retransmissions in UDP. Android MediaCodec does not expose a portable reference-picture invalidation API; recovery remains at a keyframe, now with explicit decoder resync and throttled repeat IDR requests. Sender congestion and receiver decode overload are treated separately; repaired shards affect FEC rather than bitrate alone. Reports include sender FPS, IDRs, send failures, peak send/queue time and frame size. Small heartbeat ACKs are separate from telemetry. Stop messages are retried, including on rejected-session heartbeats. Legacy metrics without timestamps are marked unavailable.
 
 Report filenames identify the selected video transport: `Native-RTP-UDP-RS-FEC`, `TCP`, or `UDP-XOR`. The timestamp keeps separate sessions distinguishable.
+
+## Native transport v5 / pipeline update
+Both APKs must be updated together. RS parity for a short final group is transmitted at the longest data-shard length in that group (zero padding is implicit); parity count and CRC validation are retained. The native receiver may recover at a complete CRC-verified IDR after a bounded gap grace and uses a shorter backlog deadline only for measured high cadence with multiple complete successors. The previous long recovery windows remain for sparse or progressing frames. JNI reuses sender scratch storage and a worker-owned statistics array; RX payload no longer needs a second Kotlin copy. Session reports use a bounded independent I/O worker; dropped report events are counted. PCM writes are bounded to 30 ms of queued sample frames, partial writes get a short retry budget, and one short missing packet may be concealed with silence. These changes do not guarantee physical panel latency; hardware tests remain necessary.

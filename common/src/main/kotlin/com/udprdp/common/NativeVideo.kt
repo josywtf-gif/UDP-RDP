@@ -1,16 +1,17 @@
 package com.udprdp.common
 
 import java.net.InetAddress
-import java.nio.ByteBuffer
 
 /** Each handle belongs exclusively to its network worker. No JNI call can race close(). */
 class NativeVideo private constructor(private var handle: Long) : AutoCloseable {
+    private val metadata=LongArray(4)
+    private val stats=LongArray(40)
     companion object {
         init { System.loadLibrary("udprdp_native") }
         @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean): Long
         @JvmStatic private external fun sendNative(handle: Long, id: Int, flags: Int, ptsUs: Long, encodeUs: Int, data: ByteArray, bitrate: Int, fec: Int, adaptiveSmooth: Boolean): Boolean
-        @JvmStatic private external fun receiveNative(handle: Long): ByteArray?
-        @JvmStatic private external fun statsNative(handle: Long): LongArray
+        @JvmStatic private external fun receiveNative(handle: Long, metadata: LongArray): ByteArray?
+        @JvmStatic private external fun statsNative(handle: Long, stats: LongArray)
         @JvmStatic private external fun closeNative(handle: Long)
         fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false): NativeVideo {
             val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth")
@@ -21,12 +22,11 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     fun send(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteArray,bitrate:Int,fec:Int=3,adaptiveSmooth:Boolean=false):Boolean =
         sendNative(handle,id,flags,ptsUs,encodeUs,data,bitrate,fec,adaptiveSmooth)
     fun receive(): Frame? {
-        val raw = receiveNative(handle) ?: return null
-        val b=ByteBuffer.wrap(raw)
-        val id=b.int; val flags=b.int; val pts=b.long; val enc=b.int
-        return Frame(id,flags,ByteArray(b.remaining()).also { b.get(it) },pts,enc)
+        val payload=receiveNative(handle,metadata) ?: return null
+        return Frame(metadata[0].toInt(),metadata[1].toInt(),payload,metadata[2],metadata[3].toInt())
     }
     /** Interval counters: lost frames, repaired shards, RX datagrams, invalid datagrams, partial expiry, missing IDs, reorder overflow, CRC failure, kernel socket drops (-1 if unavailable), actual RX buffer bytes, full UDP receive batches. */
-    fun takeStats():LongArray = statsNative(handle)
+    /** Borrowed worker-owned array: consume before the next call. */
+    fun takeStats():LongArray { statsNative(handle,stats);return stats }
     override fun close() { if(handle!=0L) { closeNative(handle); handle=0L } }
 }

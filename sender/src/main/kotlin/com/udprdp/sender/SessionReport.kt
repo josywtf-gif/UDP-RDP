@@ -17,11 +17,15 @@ import java.io.BufferedWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 
 /**
  * Writes an incremental UTF-8 session report into MediaStore Downloads.
- * Only the sender's control worker appends; synchronized finish also handles
- * local stop, remote stop, projection revocation and connection errors.
+ * Producers only enqueue bounded work. Formatting, flushing, summary and
+ * MediaStore publication all belong to one background writer.
  */
 internal class SessionReport private constructor(
     private val context: Context,
@@ -66,7 +70,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
                 w.appendLine("# SenderAge: независимые интервалы смартфона; возраст PTS→выход кодера, P95/P99 отдельных кадров; thermal — Android thermal status (0=none). RTT — последний допустимый замер.")
-                w.appendLine("# Schema=6. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok;codecOutputUs;dequeueWaitUs. Все TX timestamps — монотонное время смартфона, мкс. PTS→codecOutput включает захват/ожидание/кодирование; queuedUs−codecOutputUs включает копирование и release буфера; dequeueWaitUs — длительность вызова dequeue, не аппаратное кодирование. SenderNet — независимый секундный интервал.")
+                w.appendLine("# Schema=7. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok;codecOutputUs;dequeueWaitUs. Все TX timestamps — монотонное время смартфона, мкс. PTS→codecOutput включает захват/ожидание/кодирование; queuedUs−codecOutputUs включает копирование и release буфера; dequeueWaitUs — длительность вызова dequeue, не аппаратное кодирование. SenderNet — независимый секундный интервал.")
                 w.appendLine("# Probe: независимый UDP control каждые ~40 мс; sent=id:t0; replies=id:t0:t1(TV):t3; все timestamps мкс monotonic. Ответ без UI-потока. Сопоставлять по id, включая соседние интервалы.")
                 w.appendLine("# nativeTx: интервал native TX worker; datagrams/calls — принятые сокетом пакеты/системные вызовы; partial — частичные batch; blocked — EAGAIN/ENOBUFS; maxGapUs — пауза между успешными batch, maxPaceUs — ожидание pacing, trafficClass — фактический IP TOS/TCLASS (-1 недоступно); smoothFrames/fastFrames — выбранные стратегии; pacingRateMbps/batch — последняя скорость отправки и размер пачки. Не измеряет передачу по радио.")
                 w.appendLine("# RTP seq holes — предварительные разрывы до учёта поздних пакетов, не окончательные потери; kernel timestamps доступны только при поддержке SO_TIMESTAMPNS. RX/Surface — вывод буфера, не физический показ панели.")
@@ -85,50 +89,61 @@ internal class SessionReport private constructor(
     }
     private val start = SystemClock.elapsedRealtime()
     private val metrics = SessionMetrics.Accumulator()
-    private var closed = false
+    private data class Finish(val reason:String,val at:Long,val callback:(String?)->Unit)
+    private val events=ArrayBlockingQueue<()->Unit>(128)
+    private val dropped=AtomicInteger()
+    @Volatile private var finishing:Finish?=null
     private var failed = false
     private var lastGeneration = -1
     private var receiverInfo = ""
 
-    @Synchronized fun setStream(spec: StreamSpec) {
-        if(closed || failed || spec.generation == lastGeneration) return
+    @Synchronized private fun enqueue(action:()->Unit) {
+        if(finishing!=null)return
+        if(!events.offer(action))dropped.incrementAndGet()
+    }
+
+    fun setStream(spec: StreamSpec)=enqueue {
+        if(failed || spec.generation == lastGeneration)return@enqueue
         lastGeneration = spec.generation
         writeSafely {
             writer.appendLine("# Поток ${spec.generation}: ${spec.width}x${spec.height}, ${spec.fps} FPS, ${spec.codec}, ${spec.transport}, audio=${spec.audio}")
-            writer.flush()
         }
     }
 
-    @Synchronized fun noteEncoder(name: String, generation: Int) {
-        if(closed || failed) return
+    fun noteEncoder(name: String, generation: Int)=enqueue {
+        if(failed)return@enqueue
         writeSafely { writer.appendLine("# Encoder $generation: $name") }
     }
 
-    @Synchronized fun noteSender(generation: Int, age: SourceAgeWindow.Snapshot, rttUs: Long?, thermal: Int?) {
-        if(closed || failed) return
+    fun noteSender(generation: Int, age: SourceAgeWindow.Snapshot, rttUs: Long?, thermal: Int?) {
+        val at=SystemClock.elapsedRealtime()
+        enqueue {
+        if(failed)return@enqueue
         writeSafely {
-            writer.appendLine("# SenderAge t=${fmt((SystemClock.elapsedRealtime()-start)/1000.0)}s gen=$generation n=${age.count} p95=${fmt(age.p95Us?.div(1000.0))}ms p99=${fmt(age.p99Us?.div(1000.0))}ms max=${fmt(age.maxUs?.div(1000.0))}ms stale=${age.stale} rtt=${fmt(rttUs?.div(1000.0))}ms thermal=${thermal ?: "—"}")
-            writer.flush()
+            writer.appendLine("# SenderAge t=${fmt((at-start)/1000.0)}s gen=$generation n=${age.count} p95=${fmt(age.p95Us?.div(1000.0))}ms p99=${fmt(age.p99Us?.div(1000.0))}ms max=${fmt(age.maxUs?.div(1000.0))}ms stale=${age.stale} rtt=${fmt(rttUs?.div(1000.0))}ms thermal=${thermal ?: "—"}")
         }
     }
 
-    @Synchronized fun noteProbe(generation:Int,sent:String,replies:String) {
-        if(closed || failed)return
+    }
+    fun noteProbe(generation:Int,sent:String,replies:String)=enqueue {
+        if(failed)return@enqueue
         writeSafely { writer.appendLine("# Probe gen=$generation sent=[$sent] replies=[$replies]") }
     }
 
-    @Synchronized fun noteNetwork(generation:Int, details:String, trace:List<String>) {
-        if(closed || failed)return
+    fun noteNetwork(generation:Int, details:String, trace:List<String>) {
+        val at=SystemClock.elapsedRealtime()
+        enqueue {
+        if(failed)return@enqueue
         writeSafely {
-            writer.appendLine("# SenderNet t=${fmt((SystemClock.elapsedRealtime()-start)/1000.0)}s gen=$generation $details")
+            writer.appendLine("# SenderNet t=${fmt((at-start)/1000.0)}s gen=$generation $details")
             trace.forEach { writer.appendLine("# TX $it") }
-            writer.flush()
         }
     }
 
+    }
     private var lastDecoderInfo=""
-    @Synchronized fun accept(message: JSONObject) {
-        if(closed || failed) return
+    fun accept(message: JSONObject)=enqueue {
+        if(failed)return@enqueue
         val tv = message.optString("tvInfo").take(240)
         if(tv.isNotBlank() && tv != receiverInfo) {
             receiverInfo = tv
@@ -137,15 +152,15 @@ internal class SessionReport private constructor(
         val decoder=message.optString("decoderInfo").take(480)
         if(decoder.isNotBlank() && decoder!=lastDecoderInfo) {
             lastDecoderInfo=decoder
-            writeSafely { writer.appendLine("# Receiver decoder: $decoder");writer.flush() }
+            writeSafely { writer.appendLine("# Receiver decoder: $decoder") }
         }
         val receiverError=message.optString("receiverError").take(360)
-        if(receiverError.isNotBlank()) writeSafely { writer.appendLine("# Receiver error: $receiverError");writer.flush() }
-        val batch = message.optJSONArray("telemetry") ?: return
+        if(receiverError.isNotBlank()) writeSafely { writer.appendLine("# Receiver error: $receiverError") }
+        val batch = message.optJSONArray("telemetry") ?: return@enqueue
         for(i in 0 until minOf(batch.length(), 8)) {
             val row = batch.optJSONArray(i) ?: continue
             // Old releases had 27, 31 or 34 metric columns. New schema is append-only.
-            if(row.length() !in listOf(4 + SessionMetrics.labels.size, 70, 62, 31, 35, 38)) continue
+            if(row.length() !in listOf(4 + SessionMetrics.labels.size, 81, 70, 62, 31, 35, 38)) continue
             val seq = row.optLong(0, -1)
             val elapsed = row.optLong(1, -1)
             val duration = row.optLong(2, -1)
@@ -158,7 +173,6 @@ internal class SessionReport private constructor(
             writeSafely {
                 writer.appendLine(listOf(seq.toString(), fmt(elapsed/1000.0), duration.toString(), generation.toString()).joinToString("; ") +
                     "; " + values.joinToString("; ") { fmt(it) })
-                writer.flush()
             }
         }
     }
@@ -171,15 +185,37 @@ internal class SessionReport private constructor(
         }
     }
 
-    @Synchronized fun finish(reason: String): String? {
-        if(closed) return null
-        closed = true
+    // Never block a media/control thread or Activity teardown on storage.
+    @Synchronized fun finish(reason:String,callback:(String?)->Unit) {
+        if(finishing==null)finishing=Finish(reason,SystemClock.elapsedRealtime(),callback)
+    }
+
+    @Suppress("unused")
+    private val worker=thread(name="session-report-io") {
+        runCatching { android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND) }
+        var flushed=SystemClock.elapsedRealtime()
+        while(true){
+            val action=events.poll(100,TimeUnit.MILLISECONDS)
+            if(action!=null)writeSafely { action() }
+            val now=SystemClock.elapsedRealtime()
+            if(now-flushed>=1000){writeSafely { writer.flush() };flushed=now}
+            val end=finishing
+            if(end!=null&&events.isEmpty()){
+                val saved=publish(end)
+                runCatching { end.callback(saved) }
+                break
+            }
+        }
+    }
+
+    private fun publish(end:Finish):String? {
         try {
             if(!failed) {
                 writer.appendLine()
                 writer.appendLine("ИТОГ СЕССИИ")
-                writer.appendLine("Длительность на смартфоне: ${fmt((SystemClock.elapsedRealtime()-start)/1000.0)} с")
-                writer.appendLine("Причина окончания: $reason")
+                writer.appendLine("Длительность на смартфоне: ${fmt((end.at-start)/1000.0)} с")
+                writer.appendLine("Причина окончания: ${end.reason}")
+                writer.appendLine("Report queue: dropped events=${dropped.get()}")
                 writer.appendLine("Получено замеров: ${metrics.samples}; пропущено в последовательности: ${metrics.missing}")
                 writer.appendLine("Последняя неполная секунда и потерянные финальные UDP-замеры могут отсутствовать.")
                 if(metrics.samples == 0L) writer.appendLine("Нет телеметрии ТВ. Проверьте, что обновлены оба приложения.")
@@ -189,7 +225,6 @@ internal class SessionReport private constructor(
                     val span = if(range.count > 0) "${fmt(range.min)} — ${fmt(range.max)}" else "—"
                     writer.appendLine("$label | $span | ${fmt(range.mean)} | ${range.count}")
                 }
-                writer.flush()
             }
         } catch(e: Exception) {
             failed = true

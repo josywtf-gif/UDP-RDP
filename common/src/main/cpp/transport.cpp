@@ -40,6 +40,11 @@ void p32(uint8_t* b,uint32_t v){p16(b,uint16_t(v>>16));p16(b+2,uint16_t(v));}
 void p64(uint8_t* b,uint64_t v){p32(b,uint32_t(v>>32));p32(b+4,uint32_t(v));}
 int32_t delta(uint32_t a,uint32_t b){return static_cast<int32_t>(a-b);}
 int groupSize(int flags){return flags&KEY?6:10;}
+// Wire v5: the last group may have only a short shard. Its parity has
+// exactly the longest data-shard length in that group; implicit zero padding.
+size_t parityBytes(size_t total,int groupStart){
+    return std::min(rs::SHARD,total-size_t(groupStart)*rs::SHARD);
+}
 int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
     const int64_t budgetUs=key?std::clamp<int64_t>(cadenceUs*3/4,12000,30000):std::clamp<int64_t>(cadenceUs*3/5,7000,24000);
     // Include repair overhead and leave room for encoder peaks, but avoid the 180/240 Mbps bursts.
@@ -126,6 +131,12 @@ struct Engine {
     int64_t rawGapUs=-1,kernelGapUs=-1,kernelLagUs=-1,seqHoles=0,seqBack=0;
     int64_t lateSkippedPackets=0,lateSkippedFrames=0,pendingMax=0,assemblyMaxUs=-1,missingShards=0,maxSkip=0,rxBytes=0;
     int64_t firstSkip=-1,lastSkip=-1,firstDelivered=-1,lastDelivered=-1;
+    int64_t fastRecovery=0,dependencyDiscard=0;
+    uint64_t lastDeliveredPts=0;
+    uint32_t lastDeliveredId=0;
+    int64_t rxCadenceUs=0;
+    int cadenceSamples=0;
+    std::vector<uint8_t> txScratch; // network-thread-owned reusable JNI copy
     Clock::time_point lastPacketAt{},lastBlackout{};
     int64_t lastKernelUs=0;
     bool haveSeq=false;uint16_t highSeq=0;
@@ -288,7 +299,8 @@ struct Engine {
         auto deadline=Clock::now()+(flags&KEY?120ms:45ms);
         const int parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
         const int groups=(count+k-1)/k;
-        const int64_t wireBits=int64_t(count+groups*parityCount)*(HEADER+rs::SHARD)*8;
+        const int64_t parityPayload=int64_t(groups-1)*rs::SHARD+parityBytes(n,(groups-1)*k);
+        const int64_t wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
         // Bound pacing to a fraction of a 60 Hz frame. Large access units need
         // more headroom than the old 10/32 ms target and 90 Mbit/s ceiling.
         // Bursts remain bounded; no unbounded socket queue or retransmission.
@@ -366,7 +378,7 @@ struct Engine {
                 if(!emit(index,0,data+offset,len))return false;
             }
             for(int parity=1;parity<=parityCount;parity++)for(int l=0;l<lanes;l++)
-                if(!emit(window+l*k,parity,(parity==1?p[l]:parity==2?q[l]:r[l]).data(),rs::SHARD))return false;
+                if(!emit(window+l*k,parity,(parity==1?p[l]:parity==2?q[l]:r[l]).data(),parityBytes(n,window+l*k)))return false;
         }
         return flush();
     }
@@ -376,7 +388,7 @@ struct Engine {
         uint64_t pts=u64(b+20);int32_t enc=int32_t(u32(b+28));int idx=u16(b+32),parity=b[35];uint32_t checksum=u32(b+36);
         if(!total||total>MAX_FRAME||(flags&~(KEY|CONFIG))||parity>3){invalid++;return;}
         int count=int((total+rs::SHARD-1)/rs::SHARD),k=groupSize(flags);
-        if(idx>=count||(parity&&idx%k)||n!=HEADER+(parity?rs::SHARD:std::min(rs::SHARD,total-size_t(idx)*rs::SHARD))){invalid++;return;}
+        if(idx>=count||(parity&&idx%k)||n!=HEADER+parityBytes(total,idx)){invalid++;return;}
         observePacket(u16(b+2),n,kernelUs);
         if(!haveExpected){expected=id;haveExpected=true;}
         if(delta(id,expected)<0){
@@ -411,6 +423,14 @@ struct Engine {
             }
             pending.erase(it);expected++;gap={};
             if(!good){invalid++;losses++;crcFailed++;rememberSkip(f->id,1);return nextFrame(allowSkip,queuedDatagrams);}
+            if(lastDeliveredPts && delta(f->id,lastDeliveredId)==1 && f->pts>lastDeliveredPts){
+                const auto dt=f->pts-lastDeliveredPts;
+                if(dt>=5000&&dt<=90000){
+                    rxCadenceUs=cadenceSamples?(rxCadenceUs*7+int64_t(dt))/8:int64_t(dt);
+                    if(cadenceSamples<1000)cadenceSamples++;
+                }
+            }
+            lastDeliveredPts=f->pts;lastDeliveredId=f->id;
             if(firstDelivered<0)firstDelivered=f->id;
             lastDelivered=f->id;return f;
         }
@@ -421,11 +441,52 @@ struct Engine {
         auto now=Clock::now();
         if(best!=pending.end()&&gap==Clock::time_point{})gap=best->second->first;
         const auto grace=queuedDatagrams?QUEUED_DATAGRAM_GRACE:0ms;
-        const bool expired=it!=pending.end()&&now-it->second->first>partialWait(*it->second,now)+grace;
+        // A complete, CRC-verified random-access picture is a safe recovery
+        // point. Preserve contiguous references first and drain queued data
+        // before skipping an older hole; never skip to an unverified key.
+        if(allowSkip && best!=pending.end() && now-gap>=20ms+grace){
+            auto key=pending.end();
+            for(auto q=pending.begin();q!=pending.end();++q){
+                if(delta(q->first,expected)<=0 || !(q->second->flags&KEY) || !q->second->complete())continue;
+                if(key!=pending.end()&&delta(q->first,key->first)>=0)continue;
+                auto candidate=q->second->finish();
+                if(crc32(candidate.data.data(),candidate.data.size())==q->second->crc)key=q;
+            }
+            if(key!=pending.end()){
+                const uint32_t id=key->first;
+                const int skipped=delta(id,expected);
+                int complete=0,partial=0;
+                for(auto q=pending.begin();q!=pending.end();){
+                    if(delta(q->first,expected)>=0&&delta(q->first,id)<0){
+                        if(q->second->complete())complete++;
+                        else{partial++;missingShards+=q->second->count-q->second->received;}
+                        q=pending.erase(q);
+                    }else ++q;
+                }
+                rememberSkip(expected,skipped);
+                losses+=skipped-complete;partialExpired+=partial;
+                missingSkipped+=skipped-complete-partial;
+                dependencyDiscard+=complete;fastRecovery++;
+                expected=id;gap={};
+                return nextFrame(allowSkip,queuedDatagrams);
+            }
+        }
+        // On a measured high-cadence stream, several complete successors
+        // with no progress at the hole indicate a growing latency backlog.
+        // Leave the normal long recovery window intact for sparse/video and
+        // progressing/key assemblies.
+        int readySuccessors=0;
+        for(const auto& q:pending)if(delta(q.first,expected)>0&&q.second->complete())readySuccessors++;
+        const bool highCadence=cadenceSamples>=12&&rxCadenceUs>=5000&&rxCadenceUs<=22000&&readySuccessors>=3;
+        const auto partialLimit=it!=pending.end() ?
+            ((highCadence&&!(it->second->flags&KEY)&&now-it->second->lastProgress>12ms)?
+                std::min(partialWait(*it->second,now),45ms):partialWait(*it->second,now)):0ms;
+        const bool expired=it!=pending.end()&&now-it->second->first>partialLimit+grace;
         // A confirmed >=100 ms kernel silence followed by a forward RTP hole
         // is not ordinary reordering. Still allow a bounded catch-up window.
         const bool blackoutGap=lastBlackout!=Clock::time_point{}&&gap>=lastBlackout&&gap-lastBlackout<=35ms;
-        const auto missingWait=blackoutGap?12ms:recoveryWait(false,true,now);
+        const auto missingWait=blackoutGap?12ms:(highCadence?
+            std::min(recoveryWait(false,true,now),45ms):recoveryWait(false,true,now));
         const bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>missingWait+grace;
         // The map is bounded by the number of assemblies, not the numerical ID
         // distance. Under pressure skip only to the oldest available successor;
@@ -567,23 +628,27 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNat
     jsize n=env->GetArrayLength(bytes);if(n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
     // One JNI copy per access unit, no pinning of the Java heap during socket writes.
     try{
-        std::vector<uint8_t> data(n);env->GetByteArrayRegion(bytes,0,n,reinterpret_cast<jbyte*>(data.data()));
+        auto& data=e->txScratch;data.resize(size_t(n));
+        env->GetByteArrayRegion(bytes,0,n,reinterpret_cast<jbyte*>(data.data()));
+        if(env->ExceptionCheck())return JNI_FALSE;
         return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data.data(),data.size(),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;
     }catch(...){return JNI_FALSE;}
 }
-extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle){
+extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle,jlongArray meta){
     auto* e=engine(handle);if(!e)return nullptr;
     try{
         auto f=e->tcp?e->receiveTcp():e->receiveUdp();if(!f)return nullptr;
-        uint8_t h[20];p32(h,f->id);p32(h+4,f->flags);p64(h+8,f->pts);p32(h+16,uint32_t(f->enc));
-        jbyteArray out=env->NewByteArray(jsize(sizeof(h)+f->data.size()));if(!out)return nullptr;
-        env->SetByteArrayRegion(out,0,sizeof(h),reinterpret_cast<jbyte*>(h));
-        env->SetByteArrayRegion(out,sizeof(h),jsize(f->data.size()),reinterpret_cast<jbyte*>(f->data.data()));
+        if(!meta||env->GetArrayLength(meta)<4)return nullptr;
+        const jlong h[4]={jlong(f->id),jlong(f->flags),jlong(f->pts),jlong(f->enc)};
+        jbyteArray out=env->NewByteArray(jsize(f->data.size()));if(!out)return nullptr;
+        env->SetLongArrayRegion(meta,0,4,h);
+        env->SetByteArrayRegion(out,0,jsize(f->data.size()),reinterpret_cast<jbyte*>(f->data.data()));
         return out;
     }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
 }
-extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle){
-    auto* e=engine(handle);jlong s[38]{};
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle,jlongArray out){
+    if(!out||env->GetArrayLength(out)<40)return;
+    auto* e=engine(handle);jlong s[40]{};
     if(e){
         s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;
         s[4]=e->partialExpired;s[5]=e->missingSkipped;s[6]=e->windowSkipped;s[7]=e->crcFailed;
@@ -605,7 +670,9 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_common_NativeVideo_stats
         s[34]=e->txSmoothFrames;s[35]=e->txFastFrames;s[36]=e->txPacingRateMbps;s[37]=e->txBatchSize;
         e->txSmoothFrames=e->txFastFrames=0;
         e->txDatagrams=e->txCalls=e->txPartial=e->txBlocked=e->txMaxPaceUs=0;e->txMaxGapUs=-1;
+        s[38]=e->fastRecovery;s[39]=e->dependencyDiscard;
+        e->fastRecovery=e->dependencyDiscard=0;
     }
-    jlongArray a=env->NewLongArray(38);if(a)env->SetLongArrayRegion(a,0,38,s);return a;
+    env->SetLongArrayRegion(out,0,40,s);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}

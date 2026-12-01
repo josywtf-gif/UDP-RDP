@@ -50,8 +50,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 info.supportedTypes.any { it.equals(spec.codec,true) } &&
                 runCatching { info.getCapabilitiesForType(spec.codec).videoCapabilities.isSizeSupported(spec.width,spec.height) }.getOrDefault(false)
         }.distinctBy { it.canonicalName }
-        val ordered=supported.take(1)+supported.drop(1).sortedByDescending { info ->
-            runCatching { info.getCapabilitiesForType(spec.codec).videoCapabilities.areSizeAndRateSupported(spec.width,spec.height,spec.fps.toDouble()) }.getOrDefault(false)
+        val mode=VideoMode(spec.codec,spec.width,spec.height,spec.fps)
+        val ordered=supported.sortedByDescending { info ->
+            (if(CodecNegotiation.supports(info,mode))10 else 0)+CodecNegotiation.performanceScore(info,mode)
         }
         val candidates=ordered.sortedByDescending { it.name==preferredDecoder?.substringBefore("|") }
         check(candidates.isNotEmpty()) { "Нет аппаратного декодера ${spec.codec} ${spec.width}×${spec.height}" }
@@ -105,8 +106,13 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile var actualBitrate=0
     @Volatile var sourceDrops=0
     @Volatile var senderStats:List<Double?> = List(8){null}
-    private var video:DatagramSocket?=null
-    private var audio:DatagramSocket?=null
+    @Volatile private var video:DatagramSocket?=null
+    @Volatile private var audio:DatagramSocket?=null
+    private val audioMissing=AtomicInteger()
+    private val audioPartial=AtomicInteger()
+    private val audioDiscard=AtomicInteger()
+    private val audioFlushes=AtomicInteger()
+    private val audioQueuePeak=AtomicInteger()
     private var vt:Thread?=null
     private var at:Thread?=null
     private val vsync=AtomicLong()
@@ -383,6 +389,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var socketDrops:Long?=null
             var socketBuffer:Long?=null
             var fullBatches=0L
+            var fastRecovery=0L
+            var dependencyDiscard=0L
             val nativeTiming=LongArray(16){-1L}
             var maxArrivalGapUs=0L;var maxPtsGapUs=0L;var rxKeys=0;var idrRequests=0
             var lastRepaired=0
@@ -506,7 +514,13 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
                         dec*1000.0/elapsed,if(legacy) null else packetCount.toDouble(),if(legacy) null else invalidCount.toDouble()
                     )+senderStats+reasons+timing+frameTiming+pacingTiming.snapshot()+renderTiming.snapshot()+listOf(
-                        alignedFrames.getAndSet(0).toDouble(),currentRefreshRate.toDouble().takeIf { it.isFinite() && it>0 }))
+                        alignedFrames.getAndSet(0).toDouble(),currentRefreshRate.toDouble().takeIf { it.isFinite() && it>0 },
+                        if(spec.isNativeUdp)fastRecovery.toDouble() else null,
+                        if(spec.isNativeUdp)dependencyDiscard.toDouble() else null,
+                        audioMissing.getAndSet(0).toDouble(),audioPartial.getAndSet(0).toDouble(),
+                        audioDiscard.getAndSet(0).toDouble(),audioFlushes.getAndSet(0).toDouble(),
+                        audioQueuePeak.getAndSet(0)/48.0))
+                    fastRecovery=0;dependencyDiscard=0
                     lastLog=now
                 }
                 val n=native
@@ -520,6 +534,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     stat.getOrNull(8)?.takeIf { it>=0 }?.let { socketDrops=(socketDrops ?: 0L)+it }
                     stat.getOrNull(9)?.takeIf { it>0 }?.let { socketBuffer=it }
                     fullBatches+=stat.getOrElse(10){0L}
+                    fastRecovery+=stat.getOrElse(38){0L}
+                    dependencyDiscard+=stat.getOrElse(39){0L}
                     for(i in nativeTiming.indices){
                         val v=stat.getOrNull(i+11)?.takeIf { it>=0 } ?: continue
                         nativeTiming[i]=when(i){
@@ -568,10 +584,29 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val t=track
             t.play()
             var written=0L; var lastSeq:Int?=null; var baseTime=0L; var baseRemote=0L
-            fun flush() { t.pause(); t.flush(); t.play(); written=0L }
+            fun flush() { t.pause(); t.flush(); t.play(); written=0L;audioFlushes.incrementAndGet() }
+            fun queued():Int=AudioQueuePolicy.queuedFrames(written,t.playbackHeadPosition)
+            fun writeBounded(bytes:ByteArray,offset:Int,length:Int) {
+                val deadline=System.nanoTime()+3_000_000L
+                var done=0
+                while(active.get()&&audioWanted&&done<length&&System.nanoTime()<deadline){
+                    val allowed=AudioQueuePolicy.allowedBytes(queued(),length-done)
+                    if(allowed==0)break
+                    val n=t.write(bytes,offset+done,allowed,AudioTrack.WRITE_NON_BLOCKING)
+                    if(n<0)break
+                    if(n==0){LockSupport.parkNanos(200_000L);continue}
+                    done+=n;written+=n/4
+                    if(done<length)audioPartial.incrementAndGet()
+                }
+                if(done<length)audioDiscard.addAndGet((length-done)/4)
+                val q=queued()
+                while(true){val old=audioQueuePeak.get();if(q<=old||audioQueuePeak.compareAndSet(old,q))break}
+            }
             val b=ByteArray(Wire.MTU)
+            val silence=ByteArray(960)
+            val p=DatagramPacket(b,b.size)
             while(active.get()) {
-                val p=DatagramPacket(b,b.size)
+                p.length=b.size
                 try { s.receive(p) } catch(_:SocketTimeoutException) {
                     if(!audioWanted && written!=0L) { flush();baseTime=0L }
                     continue
@@ -580,16 +615,24 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val bb=ByteBuffer.wrap(b,0,p.length)
                 if(bb.int!=Wire.MAGIC) continue
                 val seq=bb.int; val stamp=bb.long
-                if(lastSeq?.let { seq-it<=0 }==true) continue
+                val previous=lastSeq
+                val advance=if(previous==null)1 else seq-previous
+                if(advance<=0)continue
                 lastSeq=seq
-                if(!audioWanted) { if(written!=0L) flush(); baseTime=0L; continue }
+                if(!audioWanted) { if(written!=0L) flush();baseTime=0L;continue }
+                if(previous!=null&&advance>1)audioMissing.addAndGet((advance-1).coerceAtMost(10000))
                 val now=SystemClock.elapsedRealtimeNanos()
                 if(baseTime==0L || now-baseTime-(stamp-baseRemote)<0) { baseTime=now; baseRemote=stamp }
-                if(now-baseTime-(stamp-baseRemote)>30_000_000L) { flush(); baseTime=now; baseRemote=stamp; continue }
-                val played=t.playbackHeadPosition.toLong() and 0xffffffffL
-                if(written-played>1440) flush()
-                val n=t.write(b,16,p.length-16,AudioTrack.WRITE_NON_BLOCKING)
-                if(n>0) written+=n/4
+                if(now-baseTime-(stamp-baseRemote)>30_000_000L) {
+                    flush();baseTime=now;baseRemote=stamp
+                    audioDiscard.addAndGet((p.length-16)/4);continue
+                }
+                if(queued()>AudioQueuePolicy.MAX_FRAMES)flush()
+                // Conceal only a single short missing packet and only when
+                // the playout queue is low; never accumulate a silence backlog.
+                if(advance==2&&queued()<240&&p.length-16<=silence.size)
+                    writeBounded(silence,0,p.length-16)
+                writeBounded(b,16,p.length-16)
             }
         } catch(e:Exception) { if(active.get()) android.util.Log.w("UDP-RDP","Audio playback",e) }
         finally { audio?.close(); runCatching { track?.stop() }; runCatching { track?.release() } }

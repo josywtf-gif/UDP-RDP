@@ -27,6 +27,16 @@ object CodecNegotiation {
         info.supportedTypes.any { it.equals(mode.mime,true) } &&
             info.getCapabilitiesForType(mode.mime).videoCapabilities.areSizeAndRateSupported(mode.width,mode.height,mode.fps.toDouble())
     }.getOrDefault(false)
+    /** Performance points are an optional vendor hint, never a compatibility gate.
+     * Rank covered modes first; absent/empty points must not exclude hardware. */
+    fun performanceScore(info:MediaCodecInfo,mode:VideoMode):Int = runCatching {
+        if(!info.supportedTypes.any { it.equals(mode.mime,true) })return@runCatching -2
+        val points=info.getCapabilitiesForType(mode.mime).videoCapabilities.supportedPerformancePoints
+        if(points.isNullOrEmpty())0
+        else if(points.any { it.covers(MediaCodecInfo.VideoCapabilities.PerformancePoint(mode.width,mode.height,mode.fps)) })1
+        else -1
+    }.getOrDefault(0)
+
     fun answer(request:JSONObject,decoders:List<MediaCodecInfo>):JSONObject {
         val modes=request.optJSONArray("modes")
         val accepted=JSONArray()
