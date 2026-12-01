@@ -3,6 +3,52 @@ package com.udprdp.common
 /** Source-clock pacing with a bounded delay, never accumulating vsync rounding error.
  * Learn actual capture cadence from PTS, not network arrival times. */
 class FramePacer(fps:Int,refreshRate:Float) {
+    private val maxWaitNs=(1_000_000_000L/fps.coerceAtLeast(1)+333_334L).coerceIn(5_000_000L,17_000_000L)
+    private val minBudgetNs=minOf(8_000_000L,maxWaitNs)
+    private var displayPeriodNs=0L
+    private var lastAlignedTarget=0L
+    var lastAligned=false
+        private set
+    var lastBypassed=false
+        private set
+    init { updateRefreshRate(refreshRate) }
+
+    /** Refresh changes invalidate display phase, but not the source clock. */
+    fun updateRefreshRate(hz:Float) {
+        val period=if(hz.isFinite() && hz in 20f..240f) (1_000_000_000.0/hz).toLong() else 0L
+        if(period==0L || displayPeriodNs==0L ||
+            kotlin.math.abs(period-displayPeriodNs)>displayPeriodNs/100) {
+            displayPeriodNs=period;lastAlignedTarget=0L
+        }
+    }
+
+    /** Quantize only against a recent Choreographer timestamp. Keep the same
+     * display phase for integer refresh/source ratios, never extend the wait
+     * beyond one source-frame budget. Unavailable/stale phase uses PTS only. */
+    private fun align(now:Long,due:Long,vsync:Long,stepUs:Long):Long? {
+        val p=displayPeriodNs
+        if(p<=0 || vsync<=0 || now-vsync !in -1_000_000L..(p*3))return null
+        val earliest=maxOf(now+1_000_000L,lastTarget,
+            if(lastAlignedTarget>0)lastAlignedTarget+p/2 else 0L)
+        val deadline=now+maxWaitNs
+        if(earliest>deadline)return null
+        val nearest=vsync+Math.floorDiv(due-vsync+p/2,p)*p
+        val first=vsync+Math.floorDiv(earliest-vsync+p-1,p)*p
+        var candidate=maxOf(first,nearest)
+        if(estimatedFps>0f && lastAlignedTarget>0L) {
+            val sourcePeriod=1_000_000_000.0/estimatedFps
+            val ratio=sourcePeriod/p
+            val slots=kotlin.math.round(ratio).toLong()
+            val next=lastAlignedTarget+slots*p
+            if(slots>=1 && kotlin.math.abs(ratio-slots)<0.035 &&
+                kotlin.math.abs(stepUs*1000.0-sourcePeriod)<sourcePeriod*0.18 &&
+                next in earliest..deadline && kotlin.math.abs(next-due)<=p/2+2_000_000L) {
+                // Use the nearest current phase in case of tiny clock drift.
+                candidate=vsync+Math.floorDiv(next-vsync+p/2,p)*p
+            }
+        }
+        return candidate.takeIf { it in earliest..deadline }
+    }
     private val intervals=LongArray(16)
     private var count=0
     private var cursor=0
@@ -13,14 +59,14 @@ class FramePacer(fps:Int,refreshRate:Float) {
     private var transitCount=0
     private var transitCursor=0
     private var phaseOffset=Long.MIN_VALUE
-    private var budgetNs=8_000_000L
+    private var budgetNs=minBudgetNs
     var lastWaitNs=0L
         private set
     var lateFrames=0L
         private set
     private fun resetTimeline() {
         transitCount=0;transitCursor=0;phaseOffset=Long.MIN_VALUE
-        budgetNs=8_000_000L;lastTarget=0;lastWaitNs=0
+        budgetNs=minBudgetNs;lastTarget=0;lastWaitNs=0;lastAlignedTarget=0;lastAligned=false;lastBypassed=false
     }
     private var lastTarget=0L
     private var fastRun=0
@@ -63,18 +109,22 @@ class FramePacer(fps:Int,refreshRate:Float) {
             val sorted=transit.copyOf(transitCount).apply { sort() }
             val baseline=sorted[0]
             val p90=sorted[(sorted.size-1)*9/10]
-            val wantedBudget=(4_000_000L+p90-baseline).coerceIn(8_000_000L,17_000_000L)
+            val wantedBudget=(4_000_000L+p90-baseline).coerceIn(minBudgetNs,maxWaitNs)
             budgetNs=if(wantedBudget>budgetNs) minOf(wantedBudget,budgetNs+1_000_000L)
                 else maxOf(wantedBudget,budgetNs-250_000L)
             val wantedOffset=baseline+budgetNs
             phaseOffset=if(phaseOffset==Long.MIN_VALUE)wantedOffset
                 else phaseOffset+(wantedOffset-phaseOffset).coerceIn(-500_000L,1_000_000L)
         }
-        // Large stalls must not shift the timeline on every delayed picture.
-        // Surface/SurfaceFlinger handles the final display-vsync quantization.
+        // Never delay an already stale frame just to reach a display slot.
+        // The PTS timeline remains continuous even when phase is unavailable.
         val due=if(late || phaseOffset==Long.MIN_VALUE)now else sourceNs+phaseOffset
-        val target=maxOf(now,lastTarget,due).coerceAtMost(now+17_000_000L)
-        if(late || due<now-2_000_000L)lateFrames++
+        lastBypassed=late || due<now-2_000_000L
+        val aligned=if(late)null else align(now,due,vsyncNs,step)
+        val target=aligned ?: maxOf(now,lastTarget,due).coerceAtMost(now+maxWaitNs)
+        lastAligned=aligned!=null
+        lastAlignedTarget=aligned ?: 0L
+        if(lastBypassed)lateFrames++
         lastTarget=target;lastWaitNs=target-now
         return target
     }

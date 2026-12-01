@@ -53,6 +53,35 @@ class GameRatePolicyTest {
         val fixed=GameRatePolicy(12_000_000,100_000,false)
         assertEquals(12_000_000,fixed.update(0,true,false,true))
     }
+    @Test fun isolatedSevereEventCannotCutAgainOnCleanTick() {
+        val p=GameRatePolicy(12_000_000,100_000,true)
+        val reduced=p.update(0,true,false,true)
+        assertEquals(9_000_000,reduced)
+        assertEquals(reduced,p.update(750,false,false))
+        assertEquals(reduced,p.update(1000,false,false))
+        assertEquals(reduced,p.update(1500,false,false))
+    }
+
+    @Test fun staleOrdinaryPressureCannotTriggerDelayedCut() {
+        val p=GameRatePolicy(12_000_000,100_000,true,10_000_000)
+        p.update(0,true,false)
+        p.update(250,true,false)
+        p.update(500,true,false)
+        assertEquals(10_000_000,p.update(1500,false,false))
+        assertTrue(p.update(1750,true,false)<10_000_000)
+    }
+
+    @Test fun cleanProbeAfterBurstIsNotAnotherCongestionVote() {
+        val link=AdaptiveLink()
+        repeat(12){link.observe(it*40L,8000)}
+        link.observe(500,110000)
+        link.observe(540,115000)
+        assertTrue(link.observe(580,120000))
+        assertTrue(link.severe(580))
+        assertFalse(link.observe(900,8000))
+        assertFalse(link.observe(1000,8000))
+    }
+
     @Test fun fecAdapts(){
         val p=FecPolicy()
         assertEquals(3,p.update(0,false))

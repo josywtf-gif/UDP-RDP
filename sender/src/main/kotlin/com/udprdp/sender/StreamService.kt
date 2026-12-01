@@ -67,8 +67,8 @@ class StreamService:Service() {
     private val sendMaxUs=AtomicInteger()
     private val sendQueueMaxUs=AtomicInteger()
     private val maxFrameBytes=AtomicInteger()
-    private data class TxTrace(val gen:Int,val id:Int,val ptsUs:Long,val queuedUs:Long,val startUs:Long,val endUs:Long,val bytes:Int,val key:Boolean,val ok:Boolean){
-        fun line()="$gen;${id.toUInt()};$ptsUs;$queuedUs;$startUs;$endUs;$bytes;${if(key)1 else 0};${if(ok)1 else 0}"
+    private data class TxTrace(val gen:Int,val id:Int,val ptsUs:Long,val queuedUs:Long,val startUs:Long,val endUs:Long,val bytes:Int,val key:Boolean,val ok:Boolean,val outputUs:Long,val dequeueWaitUs:Long){
+        fun line()="$gen;${id.toUInt()};$ptsUs;$queuedUs;$startUs;$endUs;$bytes;${if(key)1 else 0};${if(ok)1 else 0};$outputUs;$dequeueWaitUs"
     }
     // Never block codec/network workers on storage. Overflow is explicitly logged.
     private val txTrace=ArrayBlockingQueue<TxTrace>(256)
@@ -389,7 +389,7 @@ class StreamService:Service() {
             sessionReport?.noteEncoder("Capture surface attached after decoder ACK",gen)
         }.onFailure { fail(it) }
     }
-    private data class OutgoingVideo(val bytes:ByteArray,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int)
+    private data class OutgoingVideo(val bytes:ByteArray,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val outputNs:Long,val dequeueWaitUs:Long)
     private fun drain(codec:MediaCodec,token:Int,targetBitrate:Int,codecMin:Int,initialBitrate:Int) {
         val info=MediaCodec.BufferInfo()
         var config=ByteArray(0)
@@ -461,7 +461,7 @@ class StreamService:Service() {
                         android.util.Log.i("UDP-RDP","Sustained high-FPS send budget pressure")
                     }
                     maxCounter(sendMaxUs,((end-start)/1000).toInt())
-                    if(!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.bytes.size,key,sent)))txTraceLost.incrementAndGet()
+                    if(!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.bytes.size,key,sent,unit.outputNs/1000,unit.dequeueWaitUs)))txTraceLost.incrementAndGet()
                     if(!sent) {
                         sendFailures.incrementAndGet()
                         sourceDrops.addAndGet(1+sendQueue.size);sendEpoch.incrementAndGet(); sendQueue.clear(); sendFailed.set(true); localPressure.set(true); requestSync.set(true)
@@ -491,12 +491,19 @@ class StreamService:Service() {
                 if(active.get() && token==encoderToken) handler.post { fail(e) }
             } finally { native?.close() }
         }
-        fun changeRate(next:Int) {
-            if(next==bitrate) return
-            if(runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,next) }) }.isSuccess) {
+        var rateApplyFailed=false
+        fun changeRate(next:Int):Boolean {
+            if(next==bitrate)return true
+            val result=runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,next) }) }
+            if(result.isSuccess) {
                 bitrate=next;actualBitrate=next;rateChanges.incrementAndGet()
                 android.util.Log.i("UDP-RDP","Adaptive video bitrate: $bitrate")
+                return true
             }
+            // Do not hammer a vendor encoder that rejects live rate changes.
+            rateApplyFailed=true
+            sessionReport?.noteEncoder("Live bitrate change rejected; keeping $bitrate: ${result.exceptionOrNull()?.message}",currentSpec.generation)
+            return false
         }
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         try {
@@ -533,11 +540,11 @@ class StreamService:Service() {
                     val lost=confirmedLoss.getAndSet(false)
                     fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false))
                     // No video traffic while waiting for fresh output is not a clean-link sample.
-                    if(!guardEnabled || !ageGuard.waitingFresh) {
+                    if(!rateApplyFailed && (!guardEnabled || !ageGuard.waitingFresh)) {
                         val next=ratePolicy.update(now,network,local,severe,lost,activeTraffic && now-lastPictureMs<=250)
-                        if(next!=bitrate) {
-                            sessionReport?.noteEncoder("RatePolicy $bitrate->$next; network=$network local=$local severe=$severe loss=$lost activeTraffic=$activeTraffic",currentSpec.generation)
-                            changeRate(next)
+                        val previous=bitrate
+                        if(next!=previous && changeRate(next)) {
+                            sessionReport?.noteEncoder("RatePolicy $previous->$next; network=$network local=$local severe=$severe loss=$lost activeTraffic=$activeTraffic",currentSpec.generation)
                         }
                     }
                 }
@@ -552,6 +559,7 @@ class StreamService:Service() {
                     idrCodec.incrementAndGet();lastSync=now
                     if(!syncOutstanding)requestSync.set(true)
                 }
+                val dequeueStartNs=System.nanoTime()
                 val index=codec.dequeueOutputBuffer(info,5000)
                 if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val f=codec.outputFormat
@@ -610,7 +618,7 @@ class StreamService:Service() {
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
                     if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false;requestSync.set(false) }
                     val payload=if(key) Wire.keyUnit(config,bytes) else bytes
-                    val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get())
+                    val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get(),outputNs,(outputNs-dequeueStartNs)/1000)
                     val maxAge=(3_000_000_000L/currentSpec.fps).coerceIn(25_000_000L,50_000_000L)
                     val oldest=sendQueue.peek()
                     if((oldest!=null && queuedNs-oldest.queuedNs>maxAge) || !sendQueue.offer(unit)) {
@@ -650,6 +658,8 @@ class StreamService:Service() {
                 var remoteRecovering=false
                 var lastProbe=0L
                 var probeId=0L
+                var lastAcceptedProbeMs=0L
+                val pendingProbes=LinkedHashMap<Long,Long>()
                 val probeSent=ArrayList<String>()
                 val probeReplies=ArrayList<String>()
                 var lastStats=SystemClock.elapsedRealtime()
@@ -660,6 +670,7 @@ class StreamService:Service() {
                     val now=SystemClock.elapsedRealtime()
                     if(controlGeneration!=current.generation) {
                         controlGeneration=current.generation;lastAck=now;lastStart=0L;highRttCount=0;remoteRecovering=false;link=AdaptiveLink()
+                        pendingProbes.clear();lastAcceptedProbeMs=0L
                     }
                     smoothPackets=link.smooth(now)
                     val silence=now-lastAck
@@ -705,7 +716,11 @@ class StreamService:Service() {
                     if(acknowledged && now-lastProbe>=40) {
                         val t0=System.nanoTime()/1000;val id=++probeId
                         val probe=Wire.control("probe",session,org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("id",id).put("t0",t0))
-                        if(runCatching { Wire.send(s,h,Wire.CONTROL,probe) }.isSuccess) probeSent.add("$id:$t0")
+                        if(runCatching { Wire.send(s,h,Wire.CONTROL,probe) }.isSuccess) {
+                            probeSent.add("$id:$t0")
+                            pendingProbes[id]=t0
+                            if(pendingProbes.size>128)pendingProbes.remove(pendingProbes.keys.first())
+                        }
                         lastProbe=now
                     }
                     p.length=data.size
@@ -720,9 +735,19 @@ class StreamService:Service() {
                                     val id=j.optLong("id",-1);val t0=j.optLong("t0",-1);val t1=j.optLong("t1",-1)
                                     if(id>0&&t0>0&&t1>0&&receivedUs>=t0) {
                                         probeReplies.add("$id:$t0:$t1:$receivedUs")
-                                        if(current.isNativeUdp && link.observe(now,receivedUs-t0)) {
-                                            networkPressure.set(true)
-                                            if(receivedUs-t0>=100_000L)severeNetworkPressure.set(true)
+                                        // Preserve duplicate/late replies in the trace, but never
+                                        // let them count twice as congestion evidence.
+                                        if(pendingProbes[id]==t0) {
+                                            pendingProbes.remove(id)
+                                            val rtt=receivedUs-t0
+                                            val receivedMs=SystemClock.elapsedRealtime()
+                                            if(rtt in 1..2_000_000L) {
+                                                lastAcceptedProbeMs=receivedMs
+                                                if(current.isNativeUdp && link.observe(receivedMs,rtt)) {
+                                                    networkPressure.set(true)
+                                                    if(link.severe(receivedMs))severeNetworkPressure.set(true)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -747,7 +772,10 @@ class StreamService:Service() {
                                     if(attachedGeneration!=ackGeneration && SystemClock.elapsedRealtime()>=probeOnlyUntil)handler.post { attachCapture(ackGeneration) }
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
-                                    if(t0>0 && t1>0 && t2>=t1 && rtt>=0) {
+                                    // Native has an independent 40ms probe path. ACKs are
+                                    // a fallback, not a second vote for the same Wi-Fi burst.
+                                    if(t0>0 && t1>0 && t2>=t1 && rtt>=0 &&
+                                        (!current.isNativeUdp || now-lastAcceptedProbeMs>=1000)) {
                                         val baseline=bestClockRttUs
                                         if(rtt>=maxOf(35_000L,if(baseline==Long.MAX_VALUE)35_000L else baseline*3)) {
                                             highRttCount++

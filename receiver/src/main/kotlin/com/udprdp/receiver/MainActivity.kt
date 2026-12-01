@@ -326,7 +326,8 @@ class MainActivity:Activity() {
                     while(telemetry.size>3) telemetry.removeFirst()
                 }
             }
-        },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null)) { e ->
+        },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
+            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz }) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
                     val info=playback?.decoderInfo.orEmpty()

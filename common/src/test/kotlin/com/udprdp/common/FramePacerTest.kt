@@ -63,6 +63,52 @@ class FramePacerTest {
         }
         assertTrue(maxGap<20_000_000L)
     }
+    @Test fun recentVsyncAlignsAndRefreshChangeDoesNotExtendBudget() {
+        val p=FramePacer(60,60f)
+        val period=16_666_666L
+        var aligned=0
+        repeat(120) { i ->
+            val pts=1_000_000L+i*16_667L
+            val now=pts*1000+10_000_000L+(i%3)*1_000_000L
+            val phase=now/period*period
+            val due=p.target(now,pts,phase,true)
+            assertTrue(due in now..now+17_000_000L)
+            if(p.lastAligned) {
+                aligned++
+                assertEquals(0L,(due-phase)%period)
+            }
+        }
+        assertTrue(aligned>60)
+        p.updateRefreshRate(120f)
+        val now=3_040_000_000L
+        val newPeriod=8_333_333L
+        val phase=now/newPeriod*newPeriod
+        val due=p.target(now,3_000_000L,phase,true)
+        assertTrue(due in now..now+17_000_000L)
+        if(p.lastAligned)assertEquals(0L,(due-phase)%newPeriod)
+    }
+
+    @Test fun staleVsyncFallsBackAndLateFrameBypasses() {
+        val p=FramePacer(60,60f)
+        val now=1_100_000_000L
+        val due=p.target(now,1_000_000L,now-200_000_000L,true)
+        assertFalse(p.lastAligned)
+        assertTrue(due in now..now+17_000_000L)
+        val later=now+20_000_000L
+        assertEquals(later,p.target(later,1_016_667L,later-2_000_000L,true,late=true))
+        assertTrue(p.lastBypassed)
+        assertFalse(p.lastAligned)
+    }
+
+    @Test fun highRefreshBudgetNeverExceedsOneSourceFrame() {
+        val p=FramePacer(120,120f)
+        repeat(100) { i ->
+            val pts=1_000_000L+i*8333L
+            val now=pts*1000+10_000_000L+(i%3)*1_000_000L
+            assertTrue(p.target(now,pts,now-1_000_000L,true) in now..now+8_666_667L)
+        }
+    }
+
     @Test fun gamesAndDiscontinuitiesStayBounded() {
         val p=FramePacer(60,60f)
         repeat(30) { i ->

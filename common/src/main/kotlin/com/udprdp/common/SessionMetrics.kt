@@ -21,7 +21,12 @@ object SessionMetrics {
         "Макс. интервал RX кадров (мс)", "Макс. интервал PTS (мс)", "RX ключевые кадры", "Запросы IDR ТВ",
         "TV Wi-Fi lock held", "TV Wi-Fi RSSI (-дБм)", "TV Wi-Fi frequency (МГц)", "TV Wi-Fi RX link (Мбит/с)",
         "Pacer target interval P50 (мс)", "Pacer target interval P95 (мс)", "Pacer target interval P99 (мс)",
-        "Pacer wait P95 (мс)", "Pacer late bypass", "Codec render interval P50 (мс)", "Codec render interval P95 (мс)", "Codec render interval P99 (мс)"
+        "Pacer wait P95 (мс)", "Pacer late bypass", "Codec render interval P50 (мс)", "Codec render interval P95 (мс)", "Codec render interval P99 (мс)",
+        "Decoder ready interval P95 (мс)", "Decoder ready interval P99 (мс)",
+        "Codec render lateness P95 (мс)", "Codec callback delivery P95 (мс)",
+        "Codec callback 1% low FPS, оценка", "Codec callbacks matched", "Codec callbacks unmatched",
+        "Codec callback timestamp reordered", "Codec callback pending evicted",
+        "Pacer VSync aligned frames", "Display refresh (Гц)"
     )
 
     class Range {

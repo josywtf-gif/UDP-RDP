@@ -35,8 +35,9 @@ class AdaptiveLink {
             p99Us=ordered[(ordered.size*99+99)/100-1]
         }
         while(high.isNotEmpty() && now-high.first()>500)high.removeFirst()
-        val sustainedTail=samples.size>=12 && p95Us>=maxOf(30_000L,baselineUs*3)
-        if(rttUs>=maxOf(30_000L,baselineUs*3) || sustainedTail) {
+        // An old high percentile must not turn subsequent clean probes into
+        // congestion events. Require three genuinely delayed fresh probes.
+        if(rttUs>=maxOf(30_000L,baselineUs*3)) {
             high.addLast(now)
             if(high.size>=3) {
                 smoothUntil=maxOf(smoothUntil,now+3000)
@@ -48,6 +49,7 @@ class AdaptiveLink {
         }
         return false
     }
+    fun severe(now:Long)=samples.count { now-it.first in 0..500 && it.second>=100_000L }>=2
     fun loss(now:Long) { smoothUntil=maxOf(smoothUntil,now+3500) }
     fun smooth(now:Long)=now<smoothUntil
 }

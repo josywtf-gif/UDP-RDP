@@ -66,11 +66,12 @@ internal class SessionReport private constructor(
                 w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
                 w.appendLine("# SenderAge: независимые интервалы смартфона; возраст PTS→выход кодера, P95/P99 отдельных кадров; thermal — Android thermal status (0=none). RTT — последний допустимый замер.")
-                w.appendLine("# Schema=5. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok. Все TX timestamps — монотонное время смартфона, мкс. SenderNet — независимый секундный интервал.")
+                w.appendLine("# Schema=6. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok;codecOutputUs;dequeueWaitUs. Все TX timestamps — монотонное время смартфона, мкс. PTS→codecOutput включает захват/ожидание/кодирование; queuedUs−codecOutputUs включает копирование и release буфера; dequeueWaitUs — длительность вызова dequeue, не аппаратное кодирование. SenderNet — независимый секундный интервал.")
                 w.appendLine("# Probe: независимый UDP control каждые ~40 мс; sent=id:t0; replies=id:t0:t1(TV):t3; все timestamps мкс monotonic. Ответ без UI-потока. Сопоставлять по id, включая соседние интервалы.")
                 w.appendLine("# nativeTx: интервал native TX worker; datagrams/calls — принятые сокетом пакеты/системные вызовы; partial — частичные batch; blocked — EAGAIN/ENOBUFS; maxGapUs — пауза между успешными batch, maxPaceUs — ожидание pacing, trafficClass — фактический IP TOS/TCLASS (-1 недоступно); smoothFrames/fastFrames — выбранные стратегии; pacingRateMbps/batch — последняя скорость отправки и размер пачки. Не измеряет передачу по радио.")
                 w.appendLine("# RTP seq holes — предварительные разрывы до учёта поздних пакетов, не окончательные потери; kernel timestamps доступны только при поддержке SO_TIMESTAMPNS. RX/Surface — вывод буфера, не физический показ панели.")
                 w.appendLine("# DiscoveryBroadcast=paused; Wi-Fi lock held не гарантирует активацию аппаратного режима. ID-колонки — границы интервала, среднее ID не имеет диагностического смысла.")
+                w.appendLine("# Codec callbacks matched по PTS; lateness — положительная задержка относительно запроса render; delivery — время доставки callback. 1% low — оценка по самым длинным интервалам callbacks (минимум 20 интервалов), не физический FPS панели.")
                 w.appendLine()
                 w.appendLine("№; время (с); интервал (мс); поколение; " + SessionMetrics.labels.joinToString("; "))
                 w.flush()
@@ -144,7 +145,7 @@ internal class SessionReport private constructor(
         for(i in 0 until minOf(batch.length(), 8)) {
             val row = batch.optJSONArray(i) ?: continue
             // Old releases had 27, 31 or 34 metric columns. New schema is append-only.
-            if(row.length() !in listOf(4 + SessionMetrics.labels.size, 62, 31, 35, 38)) continue
+            if(row.length() !in listOf(4 + SessionMetrics.labels.size, 70, 62, 31, 35, 38)) continue
             val seq = row.optLong(0, -1)
             val elapsed = row.optLong(1, -1)
             val duration = row.optLong(2, -1)
