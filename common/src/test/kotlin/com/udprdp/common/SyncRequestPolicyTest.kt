@@ -9,6 +9,11 @@ class SyncRequestPolicyTest {
         assertFalse(SyncRequestPolicy.allowed(1349,900,1000,false,false,true))
         assertTrue(SyncRequestPolicy.allowed(1350,900,1000,false,false,true))
     }
+    @Test fun confirmedLossBypassesRecentIdrButNotOutstandingRequest(){
+        assertFalse(SyncRequestPolicy.allowed(1099,1000,1050,false,false,true,true))
+        assertTrue(SyncRequestPolicy.allowed(1100,1000,1050,false,false,true,true))
+        assertFalse(SyncRequestPolicy.allowed(1100,1000,1050,false,true,true,true))
+    }
     @Test fun localResetCanRecoverEarlierButNotFlood(){
         assertFalse(SyncRequestPolicy.allowed(1159,1000,1100,true,false,true))
         assertTrue(SyncRequestPolicy.allowed(1160,1000,1100,true,false,true))

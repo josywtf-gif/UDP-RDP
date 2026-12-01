@@ -17,6 +17,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import android.os.Process
 import kotlin.concurrent.thread
 import kotlin.math.*
@@ -66,6 +67,8 @@ class StreamService:Service() {
     @Volatile private var acknowledged=false
     @Volatile private var lastAck=0L
     private val requestSync=AtomicBoolean(false)
+    private val confirmedLossSync=AtomicBoolean(false)
+    private val sentPayloadBytes=AtomicLong()
     @Volatile private var actualBitrate=0
     private val sourceDrops=AtomicInteger()
     private val encodedFrames=AtomicInteger()
@@ -312,9 +315,10 @@ class StreamService:Service() {
         nativeTxStats="—"
         videoSequence.set(0)
         attachedGeneration=0;attachedAtMs=0L
-        encoderToken++; acknowledged=false; connected=false; requestSync.set(false);     clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
+        encoderToken++; acknowledged=false; connected=false; requestSync.set(false); confirmedLossSync.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         encodeThread?.join()
+        sentPayloadBytes.set(0)
         if(!active.get())return
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
         encoderOutput?.close();encoderOutput=null
@@ -513,6 +517,7 @@ class StreamService:Service() {
                     }
                     if(token==encoderToken)videoSequence.incrementAndGet()
                     sentFrames.incrementAndGet()
+                    if(traceEnabled)sentPayloadBytes.addAndGet(unit.payload.size.toLong())
                     maxSendMs=maxOf(maxSendMs,(System.nanoTime()-start)/1_000_000L)
                     frames++
                     if(unit.flags and Wire.KEY!=0) { keys++; maxKeyBytes=maxOf(maxKeyBytes,unit.payload.size) }
@@ -560,12 +565,13 @@ class StreamService:Service() {
                 // a keyframe instead of creating an IDR storm on every repeated UDP request.
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
-                if(acknowledged && !(guardEnabled && ageGuard.waitingFresh) && (requestSync.get() || needsKey) &&
-                    SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled)) {
+                if(acknowledged && !(guardEnabled && ageGuard.waitingFresh) && (requestSync.get() || confirmedLossSync.get() || needsKey) &&
+                    SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get())) {
                     requestSync.set(false)
+                    val lossRequest=confirmedLossSync.getAndSet(false)
                     syncOutstanding=runCatching { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) }.isSuccess
                     idrCodec.incrementAndGet();lastSync=now
-                    if(!syncOutstanding)requestSync.set(true)
+                    if(!syncOutstanding){requestSync.set(true);if(lossRequest)confirmedLossSync.set(true)}
                 }
                 val dequeueStartNs=System.nanoTime()
                 val index=if(callbacks!=null)callbacks.next(info) else codec.dequeueOutputBuffer(info,5000)
@@ -697,6 +703,7 @@ class StreamService:Service() {
                 var lastProbe=0L
                 var probeId=0L
                 var lastAcceptedProbeMs=0L
+                var clockBestAt=0L
                 val pendingProbes=LinkedHashMap<Long,Long>()
                 val probeSent=ArrayList<String>()
                 val probeReplies=ArrayList<String>()
@@ -709,7 +716,7 @@ class StreamService:Service() {
                     val now=SystemClock.elapsedRealtime()
                     if(controlGeneration!=current.generation) {
                         controlGeneration=current.generation;lastAck=now;lastStart=0L;highRttCount=0;remoteRecovering=false;link=AdaptiveLink();fecPolicy=FecPolicy();lastFecTick=0L
-                        pendingProbes.clear();lastAcceptedProbeMs=0L
+                        pendingProbes.clear();lastAcceptedProbeMs=0L;clockBestAt=0L
                     }
                     smoothPackets=link.smooth(now)
                     if(current.isNativeUdp && (now-lastFecTick>=250 || fecPressure.get())) {
@@ -736,7 +743,7 @@ class StreamService:Service() {
                         @Suppress("DEPRECATION")
                         val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
                         val txMbps=if(Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
-                        val payloadMbps=trace.sumOf { if(it.ok)it.bytes.toLong() else 0L }*8.0/(dt*1000.0)
+                        val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         sessionReport?.noteNetwork(current.generation,
                             "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=0 probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} nativeTx=[$nativeTxStats]",
                             trace.map { it.line() })
@@ -819,13 +826,17 @@ class StreamService:Service() {
                                     }
                                     if(t0>0 && t1>0 && t2>=t1 && rtt in 0..250_000L) {
                                         clockRttUs=rtt
-                                        if(rtt<bestClockRttUs) {
-                                            bestClockRttUs=rtt;clockOffsetUs=((t1-t0)+(t2-t3))/2
+                                        if(rtt<bestClockRttUs || (now-clockBestAt>=10_000 && rtt<=20_000L && rtt<=bestClockRttUs.coerceAtMost(20_000L)*2)) {
+                                            bestClockRttUs=rtt;clockBestAt=now;clockOffsetUs=((t1-t0)+(t2-t3))/2
                                         }
                                     }
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
-                                    if(j.optBoolean("requestIdr",true)) { idrRx.incrementAndGet();requestSync.set(true) }
+                                    if(j.optBoolean("requestIdr",true)) {
+                                        idrRx.incrementAndGet()
+                                        if(j.optBoolean("networkLoss"))confirmedLossSync.set(true)
+                                        else requestSync.set(true)
+                                    }
                                     if(j.optBoolean("networkLoss")) { fecPressure.set(true);link.loss(now) }
                                     if(j.optBoolean("fecPressure")) fecPressure.set(true)
                                     // Separate receiver decode pressure from network rate signals.

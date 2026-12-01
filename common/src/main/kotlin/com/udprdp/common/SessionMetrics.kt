@@ -33,7 +33,9 @@ object SessionMetrics {
         "Pacer: конфликт слота (пропуск декодированного кадра)", "Audio: playback rate (Гц)",
         "RX Pool: выделено буферов", "RX Pool: повторно использовано", "RX Pool: кеш (КиБ)",
         "TV CPU (% одного ядра)", "TV Java heap (МиБ)", "TV native heap (МиБ)", "TV GC count (5с)", "TV GC time (мс/5с)",
-        "Pacer: прямой вывод", "Pacer: вывод по времени", "Pacer: конфликт слота (прямой вывод)", "Source cadence (FPS)"
+        "Pacer: прямой вывод", "Pacer: вывод по времени", "Pacer: конфликт слота (прямой вывод)", "Source cadence (FPS)",
+        "Codec callback coverage (%)", "Surface release call interval P95 (мс)",
+        "Surface release call interval P99 (мс)", "Surface release call 1% low FPS, оценка"
     )
 
     class Range {

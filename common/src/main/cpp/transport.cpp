@@ -242,7 +242,7 @@ struct Engine {
     int64_t txDatagrams=0,txCalls=0,txPartial=0,txBlocked=0,txMaxGapUs=-1,txMaxPaceUs=0;
     int64_t txTrafficClass=-1;
     int64_t txSmoothFrames=0,txFastFrames=0,txPacingRateMbps=0,txBatchSize=0;
-    Clock::time_point lastTx{};
+    Clock::time_point lastTx{},socketPressureUntil{};
     void finishBurst(){
         if(!burstPackets)return;
         const auto now=Clock::now();
@@ -348,7 +348,7 @@ struct Engine {
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
         const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
         const int64_t rate=smooth?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
-        const size_t batchLimit=gentle?4:TX_BATCH;
+        const size_t batchLimit=(gentle||Clock::now()<socketPressureUntil)?4:TX_BATCH;
         if(gentle)txSmoothFrames++;else txFastFrames++;
         txPacingRateMbps=rate/1000000;txBatchSize=batchLimit;
         std::array<std::array<uint8_t,HEADER>,TX_BATCH> batch{};
@@ -366,10 +366,11 @@ struct Engine {
             burstRate=rate;burstStarted=begin;
             size_t done=0;
             while(done<used&&Clock::now()<deadline){
-                const int sent=sendmmsg(fd,messages.data()+done,unsigned(used-done),MSG_DONTWAIT|MSG_NOSIGNAL);
+                const size_t attempt=Clock::now()<socketPressureUntil?std::min<size_t>(4,used-done):used-done;
+                const int sent=sendmmsg(fd,messages.data()+done,unsigned(attempt),MSG_DONTWAIT|MSG_NOSIGNAL);
                 txCalls++;
                 if(sent>0){
-                    if(size_t(sent)<used-done)txPartial++;
+                    if(size_t(sent)<attempt){txPartial++;socketPressureUntil=Clock::now()+500ms;}
                     const auto now=Clock::now();
                     if(lastTx!=Clock::time_point{})txMaxGapUs=std::max<int64_t>(txMaxGapUs,std::chrono::duration_cast<std::chrono::microseconds>(now-lastTx).count());
                     lastTx=now;txDatagrams+=sent;
@@ -379,8 +380,11 @@ struct Engine {
                 }
                 if(sent<0&&errno==EINTR)continue;
                 if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==ENOBUFS)){
-                    txBlocked++;pollfd p{fd,POLLOUT,0};poll(&p,1,1);
-                    std::this_thread::sleep_for(200us);continue;
+                    const int err=errno;txBlocked++;socketPressureUntil=Clock::now()+500ms;
+                    pollfd p{fd,POLLOUT,0};const int ready=poll(&p,1,1);
+                    // ENOBUFS may report POLLOUT immediately despite driver pressure.
+                    if(ready>0)std::this_thread::sleep_for(err==ENOBUFS?200us:100us);
+                    continue;
                 }
                 break;
             }

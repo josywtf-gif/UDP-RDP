@@ -10,9 +10,10 @@ class RenderDiagnosticsTest {
             val ready=1_000_000_000L+i*16_666_667L
             d.schedule(i.toLong(),ready,ready+5_000_000)
             d.rendered(i.toLong(),ready+7_000_000,ready+8_000_000)
+            d.released(ready+1_000_000)
         }
         val stats=d.snapshot()
-        assertEquals(12,stats.size)
+        assertEquals(16,stats.size)
         assertEquals(16.666667,stats[1]!!,0.001)
         assertEquals(16.666667,stats[3]!!,0.001)
         assertEquals(2.0,stats[5]!!,0.001)
@@ -31,6 +32,18 @@ class RenderDiagnosticsTest {
         assertNull(stats[0])
         assertEquals(1.0,stats[8]!!,0.0)
         assertEquals(1.0,stats[9]!!,0.0)
+    }
+
+    @Test fun sparseCallbacksDoNotPretendToMeasureCadence() {
+        val d=RenderDiagnostics(512)
+        repeat(60){i->
+            val t=1_000_000_000L+i*16_666_667L
+            d.schedule(i.toLong(),t,t);d.released(t)
+            if(i%10==0)d.rendered(i.toLong(),t,t)
+        }
+        val s=d.snapshot()
+        assertNull(s[0]);assertNull(s[7]);assertEquals(10.0,s[12]!!,0.01)
+        assertEquals(16.666667,s[13]!!,0.001);assertEquals(60.0,s[15]!!,0.001)
     }
 
     @Test fun pendingCallbacksAreBounded() {

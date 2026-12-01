@@ -96,7 +96,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
                     decoderLowLatency=hints.lowLatency && runCatching { info.getCapabilitiesForType(spec.codec).isFeatureSupported("low-latency") }.getOrDefault(false)
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; advertisedLowLatency=$decoderLowLatency"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; interactiveMicroPacing=${!balanced && low && spec.isNativeUdp && spec.fps>=50}; advertisedLowLatency=$decoderLowLatency"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -264,6 +264,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val out=MediaCodec.BufferInfo()
                 val pacer=FramePacer(spec.fps,refreshRate)
                 val slots=RenderSlotGate()
+                val interactive=InteractivePacer(spec.fps)
                 var pacedEpoch=-1
                 var pacedSerial=-1
                 var lastHint=0f
@@ -306,7 +307,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val latest=picture.index;val pts=picture.pts;val m=picture.meta;val inputNs=picture.inputNs
                                     val now=System.nanoTime()
                                     if(pacedEpoch!=m.epoch || pacedSerial!=picture.serial) {
-                                        pacer.reset();slots.reset();pacingTiming.reset();renderTiming.reset()
+                                        pacer.reset();slots.reset();interactive.reset();pacingTiming.reset();renderTiming.reset()
                                         candidateHint=0f;candidateSince=now;pacedEpoch=m.epoch;pacedSerial=picture.serial
                                     }
                                     val sourcePts=if(m.sourcePtsUs>0) m.sourcePtsUs else pts
@@ -330,7 +331,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val phase=timing.phaseNs
                                     val remaining=timing.budgetNs
                                     val proposed=pacer.target(now,sourcePts,phase,balanced,late,remaining)
-                                    val target=if(pacer.lastDirect || proposed<=now+1_000_000L)now
+                                    val microPacing=!balanced && low && spec.isNativeUdp && spec.fps>=50
+                                    val target=if(microPacing)interactive.target(now,sourcePts,remaining,late)
+                                        else if(pacer.lastDirect || proposed<=now+1_000_000L)now
                                         else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
                                     val timed=target>now+1_000_000L
                                     val conflict=!pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
@@ -369,9 +372,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     }
                                     inputThread?.let { LockSupport.unpark(it) }
                                     if(!didRelease)continue
+                                    renderTiming.released(System.nanoTime())
                                     if(timed)timedFrames.incrementAndGet() else directFrames.incrementAndGet()
                                     if(conflict)slotBypasses.incrementAndGet()
-                                    pacingTiming.add(target,(target-now).coerceAtLeast(0),pacer.lastBypassed || conflict)
+                                    pacingTiming.add(if(timed)target else now,if(timed)target-now else 0L,pacer.lastBypassed || conflict)
                                     if(timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
                                     firstFrameReleased=true
                                     lastFrameReleasedMs=SystemClock.elapsedRealtime()
@@ -483,7 +487,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var lastRequest=0L
             var firstRecovery=true
             var pendingResync=true
-            var lastFecReport=0L
             var lastLog=SystemClock.elapsedRealtime()
             var networkLoss=false
             var pressure=false
@@ -571,13 +574,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 synchronized(epoch) { consumeInputReset() }
                 val now=SystemClock.elapsedRealtime()
                 val ask=waitingKey && (firstRecovery || now-lastRequest>=300)
-                val fecAlert=repairedWindow>=8 && now-lastFecReport>=1000
-                if(ask || networkLoss || pressure || fecAlert) {
+                if(ask || networkLoss || pressure) {
                     // Recovery and parity feedback are immediate. An isolated lost
                     // frame is not sufficient evidence of sustained congestion.
-                    requestKey(networkLoss,ask,pressure,fecAlert||networkLoss)
+                    requestKey(networkLoss,ask,pressure,networkLoss)
                     if(ask){firstRecovery=false;lastRequest=now;idrRequests++}
-                    if(fecAlert){lastFecReport=now;repairedWindow=0}
                     networkLoss=false;pressure=false
                 }
                 if(now-lastLog>=1000) {
@@ -618,6 +619,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         "Потери $lost · FEC $fix · пропуск $drop · очередь $over · джиттер ${(jitterUs/1000).toInt()} мс\n"+
                         "Битрейт ${actualBitrate/1000000.0} Мбит/с · sender drop $senderDrop · ожидание IDR $waitDrop"
                     val packetCount=packets.getAndSet(0);val invalidCount=invalid.getAndSet(0)
+                    // A count accumulated across quiet periods is not congestion. Keep hard loss immediate.
+                    if(spec.isNativeUdp && FecPressurePolicy.alert(repairedWindow,packetCount))requestKey(false,false,false,true)
+                    repairedWindow=0L
                     // Report repeated loss to bitrate adaptation separately from IDR.
                     // A missing frame can require recovery without saturating the LAN.
                     // Native losses are already reported immediately above. Avoid counting them twice.
@@ -636,6 +640,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=$packetCount invalid=$invalidCount")
                     fun value(sum:Long,n:Int):Double?=if(n>0) sum.toDouble()/n/1000.0 else null
                     val poolStats=rxPool.stats()
+                    val renderStats=renderTiming.snapshot()
                     report(text,elapsed,listOf(
                         rx*1000.0/elapsed,sub*1000.0/elapsed,r*1000.0/elapsed,
                         value(enc,en),value(d,r),value(ms,r),value(end,endN),
@@ -643,7 +648,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         lost.toDouble(),fix.toDouble(),drop.toDouble(),over.toDouble(),if(legacy) null else jitterUs/1000.0,
                         actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
                         dec*1000.0/elapsed,if(legacy) null else packetCount.toDouble(),if(legacy) null else invalidCount.toDouble()
-                    )+senderStats+reasons+timing+frameTiming+pacingTiming.snapshot()+renderTiming.snapshot()+listOf(
+                    )+senderStats+reasons+timing+frameTiming+pacingTiming.snapshot()+renderStats.take(12)+listOf(
                         alignedFrames.getAndSet(0).toDouble(),currentRefreshRate.toDouble().takeIf { it.isFinite() && it>0 },
                         if(spec.isNativeUdp)fastRecovery.toDouble() else null,
                         if(spec.isNativeUdp)dependencyDiscard.toDouble() else null,
@@ -655,7 +660,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(legacy)null else (poolStats.reused-previousPoolStats.reused).toDouble(),
                         if(legacy)null else poolStats.cachedBytes/1024.0,
                         directFrames.getAndSet(0).toDouble(),timedFrames.getAndSet(0).toDouble(),
-                        slotBypasses.getAndSet(0).toDouble(),sourceCadence.get().takeIf{it>0}?.toDouble()))
+                        slotBypasses.getAndSet(0).toDouble(),sourceCadence.get().takeIf{it>0}?.toDouble())+renderStats.drop(12))
                     previousPoolStats=poolStats
                     fastRecovery=0;dependencyDiscard=0
                     lastLog=now
