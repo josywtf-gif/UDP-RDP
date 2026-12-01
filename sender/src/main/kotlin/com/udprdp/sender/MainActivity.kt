@@ -18,6 +18,7 @@ import android.graphics.Typeface
 import android.animation.ValueAnimator
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.Gravity
+import android.view.MotionEvent
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
@@ -176,6 +177,31 @@ class MainActivity: Activity() {
         button.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(mutedColor,Color.WHITE)))
         button.minHeight=dp(48);button.minimumHeight=dp(48)
     }
+    // The mask follows the outside corners, not the padded text row.
+    private fun cardRipple(radius:Int)=RippleDrawable(
+        ColorStateList.valueOf(0x24FFFFFF),null,shape(Color.WHITE,radius))
+    private fun clickableCard(card:LinearLayout,radius:Int,action:()->Unit) {
+        card.foreground=cardRipple(radius)
+        card.isFocusable=true
+        card.setOnClickListener { action() }
+    }
+    // A native switch/spinner keeps its own touch handling. Mirror its press
+    // onto the surrounding card without intercepting drag, click or scrolling.
+    private fun mirrorControlPress(card:LinearLayout,control:View) {
+        control.setOnTouchListener { view,event ->
+            when(event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    val child=IntArray(2);val outer=IntArray(2)
+                    view.getLocationOnScreen(child);card.getLocationOnScreen(outer)
+                    card.drawableHotspotChanged(event.x+child[0]-outer[0],event.y+child[1]-outer[1])
+                    card.isPressed=true
+                }
+                MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> card.isPressed=false
+                MotionEvent.ACTION_MOVE -> if(event.x<0 || event.y<0 || event.x>view.width || event.y>view.height)card.isPressed=false
+            }
+            false
+        }
+    }
     private fun art(parent:LinearLayout,kind:String,height:Int=94) {
         parent.addView(SettingArt(this,kind),LinearLayout.LayoutParams(-1,dp(height)))
     }
@@ -199,7 +225,7 @@ class MainActivity: Activity() {
     }
     private fun addPreset(title:String,description:String,kind:String,index:Int):LinearLayout {
         val outer=stack().apply { background=shape(panelColor,20,borderColor);setPadding(dp(14),dp(5),dp(14),dp(8)) }
-        val header=line().apply { minimumHeight=dp(52);isFocusable=true;isClickable=true;foreground=RippleDrawable(ColorStateList.valueOf(0x22FFFFFF),null,shape(Color.WHITE,12)) }
+        val header=line().apply { minimumHeight=dp(52) }
         val name=label(title,17f,Color.WHITE,true)
         val arrow=label("⌄",22f,mutedColor).apply { gravity=Gravity.CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         header.addView(name,LinearLayout.LayoutParams(0,-2,1f))
@@ -211,7 +237,7 @@ class MainActivity: Activity() {
         body.space(10)
         outer.full(body)
         presetCards.add(outer);presetHeads.add(name);presetBodies.add(body);presetArrows.add(arrow)
-        header.setOnClickListener { choosePreset(index,header) }
+        clickableCard(outer,20) { choosePreset(index,header) }
         presetStack.full(outer);presetStack.space(8)
         return body
     }
@@ -241,7 +267,7 @@ class MainActivity: Activity() {
             presetCards[index].background=shape(panelColor,20,if(selected)accentColor else borderColor)
             presetHeads[index].setTextColor(if(selected)brightAccent else Color.WHITE)
             presetArrows[index].rotation=if(selected)180f else 0f
-            presetHeads[index].parent.let { (it as View).isSelected=selected }
+            presetCards[index].isSelected=selected
         }
         presetMotion.show(presetBodies,presetBodies.getOrNull(selectedPreset),anchor)
     }
@@ -250,7 +276,7 @@ class MainActivity: Activity() {
             background = shape(panelColor,20,borderColor)
             setPadding(dp(16),dp(8),dp(16),dp(10))
         }
-        val heading = line().apply { isFocusable=true }
+        val heading = line()
         val words = stack().apply {
             full(label(title,17f,Color.WHITE,true))
             space(3);full(label(description,12f,mutedColor))
@@ -258,12 +284,14 @@ class MainActivity: Activity() {
         heading.addView(words,LinearLayout.LayoutParams(0,-2,1f))
         val body = AccordionPanel(this).apply { visibility=View.GONE }
         val arrow = Ui.iconButton(this,com.udprdp.common.R.drawable.ui_chevron,"Раскрыть раздел $title") {}
-        arrow.background=RippleDrawable(ColorStateList.valueOf(0x22FFFFFF),shape(fieldColor,14),null)
+        arrow.background=null
+        arrow.setOnClickListener(null)
+        arrow.isClickable=false;arrow.isFocusable=false
+        arrow.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         heading.addView(arrow,LinearLayout.LayoutParams(dp(48),dp(48)))
         val entry=Section(body,arrow,title)
         sections.getOrPut(parent){mutableListOf()}.add(entry)
-        heading.setOnClickListener { toggleSection(parent,entry,heading) }
-        arrow.setOnClickListener { toggleSection(parent,entry,heading) }
+        clickableCard(outer,20) { toggleSection(parent,entry,heading) }
         outer.full(heading)
         body.space(10)
         outer.full(body)
@@ -276,6 +304,7 @@ class MainActivity: Activity() {
             entry.arrow.animate().rotation(if(open)180f else 0f).setDuration(220L).start()
         else entry.arrow.rotation=if(open)180f else 0f
         entry.arrow.isSelected=open
+        (entry.body.parent as? View)?.isSelected=open
         entry.arrow.contentDescription=if(open)"Свернуть раздел "+entry.title else "Раскрыть раздел "+entry.title
     }
     private fun toggleSection(parent:LinearLayout,entry:Section,anchor:View) {
@@ -317,6 +346,8 @@ class MainActivity: Activity() {
             contentDescription = title
         }
         item.full(field)
+        clickableCard(item,16) { if(field.isEnabled)field.performClick() }
+        mirrorControlPress(item,field)
         field.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 refreshSummary()
@@ -359,7 +390,8 @@ class MainActivity: Activity() {
             }
         }
         row.addView(control,LinearLayout.LayoutParams(-2,-2).apply { leftMargin=dp(8) })
-        words.setOnClickListener { if(control.isEnabled)control.performClick() }
+        clickableCard(item,16) { if(control.isEnabled)control.performClick() }
+        mirrorControlPress(item,control)
         item.full(row)
         if(id in setOf("screen_off_stream","transmit_audio","tv_overlay","save_report")) {
             divider(item);art(item,meta.second,86)
