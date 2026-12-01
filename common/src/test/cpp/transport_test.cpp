@@ -277,15 +277,19 @@ static void adaptivePacingRoundTrip(){
     assert(tx.init());
     std::vector<uint8_t> bytes(40037);for(size_t i=0;i<bytes.size();i++)bytes[i]=uint8_t(i*13+i/11);
     std::vector<Frame> frames;
-    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<3)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<4)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
     assert(tx.sendFrame(1,KEY|CONFIG,1000000,789,bytes.data(),bytes.size(),12000000,3,true));
-    assert(tx.txBatchSize==8&&tx.txFastFrames==1);
+    // Congested links pace IDRs with small batches, just like delta frames.
+    assert(tx.txBatchSize==4&&tx.txSmoothFrames==1&&tx.txFastFrames==0);
     assert(tx.sendFrame(2,0,1016667,789,bytes.data(),bytes.size(),12000000,2,true));
-    assert(tx.txBatchSize==4&&tx.txSmoothFrames==1);
+    assert(tx.txBatchSize==4&&tx.txSmoothFrames==2&&tx.txFastFrames==0);
     assert(tx.sendFrame(3,0,1033334,789,bytes.data(),bytes.size(),12000000,2,false));
-    assert(tx.txBatchSize==8&&tx.txFastFrames==2);
+    assert(tx.txBatchSize==8&&tx.txFastFrames==1&&tx.txSmoothFrames==2);
+    // Clean links retain the fast IDR path.
+    assert(tx.sendFrame(4,KEY|CONFIG,1050001,789,bytes.data(),bytes.size(),12000000,3,false));
+    assert(tx.txBatchSize==8&&tx.txFastFrames==2&&tx.txSmoothFrames==2);
     reader.join();
-    assert(frames.size()==3&&rx.losses==0);
+    assert(frames.size()==4&&rx.losses==0);
     for(size_t i=0;i<frames.size();i++)assert(frames[i].id==i+1&&frames[i].data==bytes);
 }
 int main(){
