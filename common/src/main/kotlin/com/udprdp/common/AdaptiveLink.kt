@@ -1,17 +1,5 @@
 package com.udprdp.common
 
-/** Estimate a safe starting rate from PHY hints; these are not throughput measurements.
- * Unknown/ethernet endpoints do not impose a fictitious Wi-Fi link limit. */
-object LinkBudget {
-    fun initial(target:Int,codecMin:Int,txMbps:Int?,rxMbps:Int?,rttMs:Long?):Int {
-        val link=listOfNotNull(txMbps,rxMbps).filter { it>0 }.minOrNull()
-        val byLink=link?.let { (it.toLong()*200_000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() } ?: target
-        val fraction=if(rttMs!=null && rttMs>=50)50 else 70
-        val start=minOf(byLink,(target.toLong()*fraction/100).toInt())
-        return start.coerceIn(minOf(target,maxOf(codecMin,2_000_000)),target)
-    }
-}
-
 /** Control-worker only. Isolated delayed probes are not congestion; use a time
  * window, a short hold and a cooldown so the pacer cannot oscillate per packet. */
 class AdaptiveLink {
@@ -19,6 +7,8 @@ class AdaptiveLink {
     private var baselineUs=Long.MAX_VALUE
     private var smoothUntil=0L
     private val samples=ArrayDeque<Pair<Long,Long>>()
+    private val scratch=LongArray(64)
+    private var lastPercentileAt=Long.MIN_VALUE
     var p95Us=0L
         private set
     var p99Us=0L
@@ -29,10 +19,12 @@ class AdaptiveLink {
         if(rttUs<baselineUs)baselineUs=rttUs
         samples.addLast(now to rttUs)
         while(samples.isNotEmpty() && (now-samples.first().first>2000 || samples.size>64))samples.removeFirst()
-        if(samples.size>=12) {
-            val ordered=samples.map { it.second }.sorted()
-            p95Us=ordered[(ordered.size*95+99)/100-1]
-            p99Us=ordered[(ordered.size*99+99)/100-1]
+        if(samples.size>=12 && (lastPercentileAt==Long.MIN_VALUE || now-lastPercentileAt>=250)) {
+            var n=0;for(sample in samples)scratch[n++]=sample.second
+            java.util.Arrays.sort(scratch,0,n)
+            p95Us=scratch[(n*95+99)/100-1]
+            p99Us=scratch[(n*99+99)/100-1]
+            lastPercentileAt=now
         }
         while(high.isNotEmpty() && now-high.first()>500)high.removeFirst()
         // An old high percentile must not turn subsequent clean probes into

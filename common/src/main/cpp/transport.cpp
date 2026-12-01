@@ -93,6 +93,17 @@ struct Pending {
     Pending(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum=0):
         id(i),flags(f),total(t),crc(checksum),pts(ts),enc(e),k(groupSize(f)),
         count(int((t+rs::SHARD-1)/rs::SHARD)),data(count),groups((count+k-1)/k){}
+    void reset(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum){
+        id=i;flags=f;total=t;crc=checksum;pts=ts;enc=e;k=groupSize(f);
+        count=int((t+rs::SHARD-1)/rs::SHARD);received=0;
+        first=last=lastProgress=Clock::now();verifiedFrame.reset();
+        data.resize(count);groups.resize((count+k-1)/k);
+        // Only the short last shard needs zero padding. Absent shards are
+        // never read by RS until reconstructed. Parity is reset on insertion.
+        data.back().fill(0);
+        for(auto& g:groups){g.mask=0;g.parity=0;}
+    }
+    size_t reservedBytes()const{return data.capacity()*sizeof(rs::Shard)+groups.capacity()*sizeof(Group);}
     bool complete()const{return received==count;}
     int add(int index,int parity,const uint8_t* b,size_t n){
         const int gi=index/k,start=gi*k,actual=std::min(k,count-start);
@@ -100,7 +111,7 @@ struct Pending {
         if(g.mask==((1u<<actual)-1))return 0;
         if(parity){
             unsigned bit=1u<<(parity-1);
-            if(!(g.parity&bit)){memcpy((parity==1?g.p:parity==2?g.q:g.r).data(),b,n);g.parity|=bit;}
+            if(!(g.parity&bit)){auto& shard=parity==1?g.p:parity==2?g.q:g.r;memcpy(shard.data(),b,n);if(n<shard.size())std::fill(shard.begin()+n,shard.end(),0);g.parity|=bit;}
         }else{
             unsigned bit=1u<<(index-start);
             if(!(g.mask&bit)){memcpy(data[index].data(),b,n);g.mask|=bit;received++;}
@@ -111,9 +122,10 @@ struct Pending {
         if(nfix){g.mask=(1u<<actual)-1;received+=nfix;}
         return nfix;
     }
-    Frame finish(){
-        Frame f;f.id=id;f.flags=flags|END;f.pts=pts;f.enc=enc;f.data.resize(total);
-        for(int i=0;i<count;i++)memcpy(f.data.data()+size_t(i)*rs::SHARD,data[i].data(),std::min(rs::SHARD,total-size_t(i)*rs::SHARD));
+    Frame finish(std::vector<uint8_t> reuse={}){
+        static_assert(sizeof(rs::Shard)==rs::SHARD,"Shard storage must be contiguous");
+        Frame f;f.id=id;f.flags=flags|END;f.pts=pts;f.enc=enc;f.data=std::move(reuse);f.data.resize(total);
+        memcpy(f.data.data(),data.data(),total);
         return f;
     }
     std::unique_ptr<Frame> verifiedFrame; // only set after full CRC validation
@@ -178,6 +190,22 @@ struct Engine {
     }
     uint32_t lastOverflow=0;
     std::map<uint32_t,std::unique_ptr<Pending>> pending;
+    std::vector<std::unique_ptr<Pending>> freePending;
+    std::vector<uint8_t> rxScratch;
+    static constexpr size_t CACHE_BYTES=8*1024*1024;
+    size_t cachedPendingBytes=0;
+    std::unique_ptr<Pending> acquirePending(uint32_t id,uint32_t flags,uint32_t total,uint64_t pts,int32_t enc,uint32_t crc){
+        if(freePending.empty())return std::make_unique<Pending>(id,flags,total,pts,enc,crc);
+        auto p=std::move(freePending.back());freePending.pop_back();cachedPendingBytes-=p->reservedBytes();
+        p->reset(id,flags,total,pts,enc,crc);return p;
+    }
+    auto retirePending(std::map<uint32_t,std::unique_ptr<Pending>>::iterator it){
+        auto p=std::move(it->second);auto next=pending.erase(it);p->verifiedFrame.reset();
+        const auto bytes=p->reservedBytes();
+        if(freePending.size()<4 && bytes<=CACHE_BYTES-cachedPendingBytes){cachedPendingBytes+=bytes;freePending.push_back(std::move(p));}
+        return next;
+    }
+    void recycleFrame(std::unique_ptr<Frame> f){if(f&&f->data.capacity()<=MAX_FRAME&&f->data.capacity()>rxScratch.capacity())rxScratch=std::move(f->data);}
     bool haveExpected=false;uint32_t expected=0;
     Clock::time_point gap{};
     int assemblySamples=0;
@@ -323,8 +351,9 @@ struct Engine {
         const size_t batchLimit=gentle?4:TX_BATCH;
         if(gentle)txSmoothFrames++;else txFastFrames++;
         txPacingRateMbps=rate/1000000;txBatchSize=batchLimit;
-        std::array<std::array<uint8_t,HEADER+rs::SHARD>,TX_BATCH> batch{};
-        std::array<iovec,TX_BATCH> vectors{};
+        std::array<std::array<uint8_t,HEADER>,TX_BATCH> batch{};
+        std::array<rs::Shard,TX_BATCH> parityScratch;
+        std::array<std::array<iovec,2>,TX_BATCH> vectors{};
         std::array<mmsghdr,TX_BATCH> messages{};
         size_t used=0;
         auto flush=[&](){
@@ -344,7 +373,7 @@ struct Engine {
                     const auto now=Clock::now();
                     if(lastTx!=Clock::time_point{})txMaxGapUs=std::max<int64_t>(txMaxGapUs,std::chrono::duration_cast<std::chrono::microseconds>(now-lastTx).count());
                     lastTx=now;txDatagrams+=sent;
-                    for(int i=0;i<sent;i++){burstBytes+=vectors[done+i].iov_len;burstPackets++;}
+                    for(int i=0;i<sent;i++){burstBytes+=vectors[done+i][0].iov_len+vectors[done+i][1].iov_len;burstPackets++;}
                     done+=size_t(sent);
                     continue;
                 }
@@ -362,11 +391,15 @@ struct Engine {
             if(Clock::now()>=deadline)return false;
             auto& packet=batch[used];memcpy(packet.data(),header.data(),HEADER);
             packet[1]=uint8_t(96|(index==count-1&&!parity?128:0));p16(packet.data()+2,seq++);
-            p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);memcpy(packet.data()+HEADER,b,len);
-            vectors[used]={packet.data(),HEADER+len};
+            p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);
+            // Source data stays valid for the synchronous send. Parity lives
+            // on a per-batch scratch slot, since an interleave window may end.
+            if(parity){memcpy(parityScratch[used].data(),b,len);b=parityScratch[used].data();}
+            vectors[used][0]={packet.data(),HEADER};
+            vectors[used][1]={const_cast<uint8_t*>(b),len};
             auto& m=messages[used];m={};
             m.msg_hdr.msg_name=&peer;m.msg_hdr.msg_namelen=peerLen;
-            m.msg_hdr.msg_iov=&vectors[used];m.msg_hdr.msg_iovlen=1;
+            m.msg_hdr.msg_iov=vectors[used].data();m.msg_hdr.msg_iovlen=2;
             return ++used<batchLimit||flush();
         };
         constexpr int depth=6;
@@ -404,7 +437,7 @@ struct Engine {
         // Never clear complete successors just because a gap spans eight IDs.
         // receiveUdp calls nextFrame after each packet, keeping this map bounded.
         auto it=pending.find(id);
-        if(it==pending.end())it=pending.emplace(id,std::make_unique<Pending>(id,flags,total,pts,enc,checksum)).first;
+        if(it==pending.end())it=pending.emplace(id,acquirePending(id,flags,total,pts,enc,checksum)).first;
         pendingMax=std::max<int64_t>(pendingMax,pending.size());
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
@@ -415,7 +448,7 @@ struct Engine {
         auto it=pending.find(expected);
         if(it!=pending.end()&&it->second->complete()){
             const bool preverified=bool(it->second->verifiedFrame);
-            auto f=preverified?std::move(it->second->verifiedFrame):std::make_unique<Frame>(it->second->finish());
+            auto f=preverified?std::move(it->second->verifiedFrame):std::make_unique<Frame>(it->second->finish(std::move(rxScratch)));
             const bool good=preverified||crc32(f->data.data(),f->data.size())==it->second->crc;
             assemblyMaxUs=std::max<int64_t>(assemblyMaxUs,std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-it->second->first).count());
             if(good) {
@@ -424,8 +457,8 @@ struct Engine {
                 assemblyEwmaUs=assemblySamples==0?bounded:(assemblyEwmaUs*7+bounded)/8;
                 if(assemblySamples<1000)assemblySamples++;
             }
-            pending.erase(it);expected++;gap={};
-            if(!good){invalid++;losses++;crcFailed++;rememberSkip(f->id,1);return nextFrame(allowSkip,queuedDatagrams);}
+            retirePending(it);expected++;gap={};
+            if(!good){invalid++;losses++;crcFailed++;rememberSkip(f->id,1);recycleFrame(std::move(f));return nextFrame(allowSkip,queuedDatagrams);}
             if(lastDeliveredPts && delta(f->id,lastDeliveredId)==1 && f->pts>lastDeliveredPts){
                 const auto dt=f->pts-lastDeliveredPts;
                 if(dt>=5000&&dt<=90000){
@@ -467,7 +500,7 @@ struct Engine {
                     if(delta(q->first,expected)>=0&&delta(q->first,id)<0){
                         if(q->second->complete())complete++;
                         else{partial++;missingShards+=q->second->count-q->second->received;}
-                        q=pending.erase(q);
+                        q=retirePending(q);
                     }else ++q;
                 }
                 rememberSkip(expected,skipped);
@@ -484,18 +517,18 @@ struct Engine {
         // progressing/key assemblies.
         int readySuccessors=0;
         if(cadenceSamples>=12&&rxCadenceUs>=5000&&rxCadenceUs<=22000&&pending.size()>=3){
-            for(const auto& q:pending)if(delta(q.first,expected)>0&&q.second->complete()&&++readySuccessors>=3)break;
+            for(const auto& q:pending)if(delta(q.first,expected)>0&&q.second->complete()&&++readySuccessors>=4)break;
         }
         const bool highCadence=readySuccessors>=3;
         const auto partialLimit=it!=pending.end() ?
             ((highCadence&&!(it->second->flags&KEY)&&now-it->second->lastProgress>12ms)?
-                std::min(partialWait(*it->second,now),45ms):partialWait(*it->second,now)):0ms;
+                std::min(partialWait(*it->second,now),readySuccessors>=4?40ms:45ms):partialWait(*it->second,now)):0ms;
         const bool expired=it!=pending.end()&&now-it->second->first>partialLimit+grace;
         // A confirmed >=100 ms kernel silence followed by a forward RTP hole
         // is not ordinary reordering. Still allow a bounded catch-up window.
         const bool blackoutGap=lastBlackout!=Clock::time_point{}&&gap>=lastBlackout&&gap-lastBlackout<=35ms;
         const auto missingWait=blackoutGap?12ms:(highCadence?
-            std::min(recoveryWait(false,true,now),45ms):recoveryWait(false,true,now));
+            std::min(recoveryWait(false,true,now),readySuccessors>=4?40ms:45ms):recoveryWait(false,true,now));
         const bool gapExpired=it==pending.end()&&best!=pending.end()&&now-gap>missingWait+grace;
         // The map is bounded by the number of assemblies, not the numerical ID
         // distance. Under pressure skip only to the oldest available successor;
@@ -506,7 +539,7 @@ struct Engine {
             const uint32_t next=best!=pending.end()?best->first:expected+1;
             const int skipped=delta(next,expected);
             rememberSkip(expected,skipped);
-            if(partial){missingShards+=it->second->count-it->second->received;pending.erase(it);}
+            if(partial){missingShards+=it->second->count-it->second->received;retirePending(it);}
             if(pressure&&!(allowSkip&&(expired||gapExpired)))windowSkipped+=skipped;
             else{
                 if(partial)partialExpired++;
@@ -660,7 +693,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_recei
         jbyteArray out=env->NewByteArray(jsize(f->data.size()));if(!out)return nullptr;
         env->SetLongArrayRegion(meta,0,4,h);
         env->SetByteArrayRegion(out,0,jsize(f->data.size()),reinterpret_cast<jbyte*>(f->data.data()));
-        return out;
+        e->recycleFrame(std::move(f));return out;
     }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_udprdp_common_NativeVideo_stageReceiveNative(JNIEnv* env,jclass,jlong handle,jlongArray meta){
@@ -681,7 +714,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_copyRec
     auto f=std::move(e->stagedRx);
     auto* dst=buffer?static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer)):nullptr;
     if(!dst||n<=0||size_t(n)!=f->data.size()||env->GetDirectBufferCapacity(buffer)<n){e->losses++;return JNI_FALSE;}
-    memcpy(dst,f->data.data(),f->data.size());return JNI_TRUE;
+    memcpy(dst,f->data.data(),f->data.size());e->recycleFrame(std::move(f));return JNI_TRUE;
 }
 // Fast feedback is consumed separately before accepting the next AU.
 // Full diagnostic counters stay accumulated in native until the 1s snapshot.

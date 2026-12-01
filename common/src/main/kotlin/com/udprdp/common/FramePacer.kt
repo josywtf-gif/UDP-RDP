@@ -64,6 +64,8 @@ class FramePacer(private val fps:Int,refreshRate:Float) {
     private var transitCount=0
     private var transitCursor=0
     private var phaseOffset=Long.MIN_VALUE
+    private var baseline=0L
+    private var p90=0L
     private var budgetNs=minBudgetNs
     var lastWaitNs=0L
         private set
@@ -91,7 +93,7 @@ class FramePacer(private val fps:Int,refreshRate:Float) {
             }
             intervals[cursor]=step;cursor=(cursor+1)%intervals.size
             count=minOf(count+1,intervals.size)
-            if(count>=12) {
+            if(count>=12 && (count==12 || cursor%4==0)) {
                 System.arraycopy(intervals,0,intervalScratch,0,count)
                 java.util.Arrays.sort(intervalScratch,0,count)
                 val median=intervalScratch[count/2]
@@ -126,10 +128,12 @@ class FramePacer(private val fps:Int,refreshRate:Float) {
             transit[transitCursor]=arrivalOffset
             transitCursor=(transitCursor+1)%transit.size
             transitCount=minOf(transitCount+1,transit.size)
-            System.arraycopy(transit,0,transitScratch,0,transitCount)
-            java.util.Arrays.sort(transitScratch,0,transitCount)
-            val baseline=transitScratch[0]
-            val p90=transitScratch[(transitCount-1)*9/10]
+            if(transitCount<=4 || transitCursor%4==0) {
+                System.arraycopy(transit,0,transitScratch,0,transitCount)
+                java.util.Arrays.sort(transitScratch,0,transitCount)
+                baseline=transitScratch[0]
+                p90=transitScratch[(transitCount-1)*9/10]
+            }
             val wantedBudget=(4_000_000L+p90-baseline).coerceIn(minBudgetNs,maxWaitNs)
             budgetNs=if(wantedBudget>budgetNs) minOf(wantedBudget,budgetNs+1_000_000L)
                 else maxOf(wantedBudget,budgetNs-250_000L)

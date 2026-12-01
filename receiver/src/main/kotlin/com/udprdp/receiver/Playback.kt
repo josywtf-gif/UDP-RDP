@@ -23,6 +23,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
     private val displayRefresh:()->Float={refreshRate},private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
+    private val renderLock=Any()
     @Volatile var ready=false; private set
     @Volatile var decoderInfo=""; private set
     @Volatile private var firstFrameReleased=false
@@ -37,6 +38,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     class DecoderFailure(val stage:String,val rendered:Boolean,cause:Throwable):
         IllegalStateException("$stage: "+describe(cause),cause)
     companion object {
+        // One owner serializes decoder generations, including Activity recreation.
+        private val lifecycle=java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task,"playback-lifecycle") }
+        fun afterLifecycle(action:()->Unit){lifecycle.execute { action() }}
         private fun describe(e:Throwable):String =
             if(e is MediaCodec.CodecException) "${e.message}; diagnostic=${e.diagnosticInfo}; code=${e.errorCode}; recoverable=${e.isRecoverable}; transient=${e.isTransient}"
             else "${e.javaClass.simpleName}: ${e.message ?: "ошибка"}"
@@ -108,6 +112,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         throw IllegalStateException("Не удалось запустить аппаратный декодер ${spec.codec} ${spec.width}×${spec.height}/${spec.fps}: "+failures.lastOrNull(),cause)
     }
     @Volatile var audioWanted=spec.audio && allowAudio
+        set(value) {
+            if(field==value)return
+            field=value
+            lifecycle.execute { if(active.get())syncAudio() }
+        }
+    private val audioRunning=AtomicBoolean(false)
     @Volatile var clockOffsetUs:Long?=null
     @Volatile var clockRttUs:Long=-1
     @Volatile var actualBitrate=0
@@ -142,14 +152,34 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     fun start() {
         active.set(true)
         if(balanced) main.post { if(active.get()) Choreographer.getInstance().postFrameCallback(frameCallback) }
-        if(Build.VERSION.SDK_INT>=30) runCatching { surface.setFrameRate(if(balanced)0f else spec.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
-        vt=thread(name="video-decode") { videoLoop() }
-        at=thread(name="audio-playback") { audioLoop() }
+        lifecycle.execute {
+            if(!active.get())return@execute
+            if(Build.VERSION.SDK_INT>=30)runCatching { surface.setFrameRate(if(balanced)0f else spec.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
+            vt=thread(name="video-decode") { videoLoop() }
+            syncAudio()
+        }
     }
-    fun close() {
-        active.set(false); ready=false; video?.close(); audio?.close()
+    private fun syncAudio() {
+        if(!active.get() || !audioWanted) {
+            audioRunning.set(false);audio?.close()
+            at?.join();at=null
+        } else if(at?.isAlive!=true) {
+            audioRunning.set(true)
+            at=thread(name="audio-playback") { audioLoop() }
+        }
+    }
+    // SurfaceHolder requires that no further rendering happen after surfaceDestroyed.
+    // Wait only for an in-flight render submission, never for worker shutdown on UI.
+    fun detachSurface() { active.set(false);synchronized(renderLock) {} }
+    fun close(after:()->Unit={}) {
+        active.set(false);ready=false;audioRunning.set(false);video?.close();audio?.close()
         main.post { Choreographer.getInstance().removeFrameCallback(frameCallback) }
-        runCatching { vt?.join(500) }; runCatching { at?.join(500) }
+        lifecycle.execute {
+            // Joining is off the UI thread. The worker releases its own codec
+            // only after input/output threads have exited.
+            syncAudio();vt?.join();vt=null
+            after()
+        }
     }
     private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false):AutoCloseable {
         override fun close(){frame.close()}
@@ -192,6 +222,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val e2eSamples=AtomicInteger()
         val codecLock=Any()
         val metadata=HashMap<Long,Meta>()
+        var codecSerial=0 // guarded by codecLock; flush invalidates dequeued indices
         // Some vendor decoders batch callbacks long after release. Bounded
         // capacity is independent of the decoder/output queue and never blocks it.
         val renderTiming=RenderDiagnostics(512)
@@ -234,6 +265,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val pacer=FramePacer(spec.fps,refreshRate)
                 val slots=RenderSlotGate()
                 var pacedEpoch=-1
+                var pacedSerial=-1
                 var lastHint=0f
                 var candidateHint=0f
                 var candidateSince=0L
@@ -242,7 +274,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 try {
                     while(active.get() && workers.get()) {
                         var worked=false
-                        synchronized(codecLock) {
+                        data class Picture(val index:Int,val pts:Long,val meta:Meta,val inputNs:Long?,val serial:Int)
+                        val picture=synchronized(codecLock) {
                             var latest=d.dequeueOutputBuffer(out,0)
                             if(latest>=0) {
                                 worked=true
@@ -263,10 +296,18 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 }
                                 val m=meta
                                 if(m!=null && m.epoch==epoch.get() && active.get() && workers.get()) {
+                                    Picture(latest,pts,m,inputNs,codecSerial)
+                                } else {
+                                    d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();null
+                                }
+                            } else null
+                        }
+                        if(picture!=null) {
+                                    val latest=picture.index;val pts=picture.pts;val m=picture.meta;val inputNs=picture.inputNs
                                     val now=System.nanoTime()
-                                    if(pacedEpoch!=m.epoch) {
+                                    if(pacedEpoch!=m.epoch || pacedSerial!=picture.serial) {
                                         pacer.reset();slots.reset();pacingTiming.reset();renderTiming.reset()
-                                        candidateHint=0f;candidateSince=now;pacedEpoch=m.epoch
+                                        candidateHint=0f;candidateSince=now;pacedEpoch=m.epoch;pacedSerial=picture.serial
                                     }
                                     val sourcePts=if(m.sourcePtsUs>0) m.sourcePtsUs else pts
                                     val offsetForPacing=clockOffsetUs
@@ -292,13 +333,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val target=if(pacer.lastDirect || proposed<=now+1_000_000L)now
                                         else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
                                     val timed=target>now+1_000_000L
-                                    if(timed)timedFrames.incrementAndGet() else directFrames.incrementAndGet()
                                     val conflict=!pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
-                                    if(conflict)slotBypasses.incrementAndGet()
                                     sourceCadence.set(pacer.estimatedFps.toInt())
-                                    pacingTiming.add(target,(target-now).coerceAtLeast(0),pacer.lastBypassed || conflict)
-                                    if(timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
-                                    renderTiming.schedule(pts,now,target,recordReady=false)
+
                                     if(balanced) {
                                         val hint=pacer.estimatedFps
                                         if(hint!=candidateHint) { candidateHint=hint;candidateSince=now }
@@ -314,8 +351,28 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                             } }
                                         }
                                     }
-                                    if(timed)d.releaseOutputBuffer(latest,target)
-                                    else d.releaseOutputBuffer(latest,true)
+                                    val didRelease=synchronized(codecLock) {
+                                        if(picture.serial!=codecSerial)false // flush already reclaimed the index
+                                        else if(m.epoch!=epoch.get() || !active.get() || !workers.get()) {
+                                            d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();false
+                                        } else {
+                                            synchronized(renderLock) {
+                                                if(!active.get() || !surface.isValid) {
+                                                    d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();false
+                                                } else {
+                                                    renderTiming.schedule(pts,now,target,recordReady=false)
+                                                    if(timed)d.releaseOutputBuffer(latest,target) else d.releaseOutputBuffer(latest,true)
+                                                    true
+                                                }
+                                            }
+                                        }
+                                    }
+                                    inputThread?.let { LockSupport.unpark(it) }
+                                    if(!didRelease)continue
+                                    if(timed)timedFrames.incrementAndGet() else directFrames.incrementAndGet()
+                                    if(conflict)slotBypasses.incrementAndGet()
+                                    pacingTiming.add(target,(target-now).coerceAtLeast(0),pacer.lastBypassed || conflict)
+                                    if(timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
                                     firstFrameReleased=true
                                     lastFrameReleasedMs=SystemClock.elapsedRealtime()
                                     workingDecoder=configuredDecoder
@@ -328,12 +385,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         val age=target/1000-(m.sourcePtsUs+offset)
                                         if(age in 0..2_000_000L) { e2eUs.addAndGet(age);e2eSamples.incrementAndGet() }
                                     }
-                                } else {
-                                    d.releaseOutputBuffer(latest,false); dropped.incrementAndGet()
-                                }
-                            }
                         }
-                        if(!worked) LockSupport.parkNanos(500_000L)
+                        if(!worked) LockSupport.parkNanos(1_000_000L)
                     }
                 } catch(e:Exception) { workerError("output",e) }
             }
@@ -366,6 +419,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         inputTimes[pts]=System.nanoTime()
                                     }
                                     d.queueInputBuffer(index,0,size,pts,flags); status=1
+                                    outputThread?.let { LockSupport.unpark(it) }
                                 }
                             }
                         }
@@ -391,7 +445,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             if(!key) continue
                             synchronized(codecLock) {
                                 if(unit.epoch!=epoch.get())return@synchronized
-                                if(currentEpoch!=-1) d.flush()
+                                if(currentEpoch!=-1) { d.flush();codecSerial++ }
                                 metadata.clear();inputTimes.clear()
                             }
                             if(unit.epoch!=epoch.get())continue
@@ -635,10 +689,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         catch(e:LinkageError) { if(active.get() && workers.get()) error(e) }
         finally {
             ready=false;workers.set(false);video?.close();native?.close();clearQueue()
-            runCatching { inputThread?.join(500) };runCatching { outputThread?.join(500) }
+            inputThread?.join();outputThread?.join()
             clearQueue()
             runCatching { decoder?.stop() };runCatching { decoder?.release() }
-            runCatching { callbackThread?.quitSafely();callbackThread?.join(300) }
+            runCatching { callbackThread?.quitSafely();callbackThread?.join() }
         }
     }
     private fun audioLoop() {
@@ -646,7 +700,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         try {
             val s=Wire.socket(Wire.AUDIO).apply { soTimeout=20; receiveBufferSize=16384 }
             audio=s
-            if(!active.get()) { s.close(); return }
+            if(!active.get() || !audioRunning.get()) { s.close(); return }
             val min=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT)
             track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
@@ -683,7 +737,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val b=ByteArray(Wire.MTU)
             val silence=ByteArray(960)
             val p=DatagramPacket(b,b.size)
-            while(active.get()) {
+            while(active.get() && audioRunning.get()) {
                 p.length=b.size
                 try { s.receive(p) } catch(_:SocketTimeoutException) {
                     if(!audioWanted && written!=0L) { flush();baseTime=0L }
@@ -713,8 +767,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 writeBounded(b,16,p.length-16)
                 if(advance==1)drift.sample(queued())?.let{setRate(it)} else drift.reset()
             }
-        } catch(e:Exception) { if(active.get()) android.util.Log.w("UDP-RDP","Audio playback",e) }
-        finally { audio?.close(); runCatching { track?.stop() }; runCatching { track?.release() } }
+        } catch(e:Exception) { if(active.get() && audioRunning.get()) android.util.Log.w("UDP-RDP","Audio playback",e) }
+        finally { audio?.close();audio=null;audioRate.set(48000);runCatching { track?.stop() }; runCatching { track?.release() } }
     }
 }
 

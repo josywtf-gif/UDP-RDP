@@ -291,12 +291,16 @@ class MainActivity:Activity() {
     private fun rebuildPlayerSurface() {
         val oldOutput=output
         val oldOwned=ownsOutput
+        val oldPlayer=playback
         fit=null
-        playbackToken++
-        playback?.close();playback=null
-        output=null;ownsOutput=false
-        if(oldOwned)oldOutput?.release()
-        showPlayer()
+        val token=++playbackToken
+        playback=null;output=null;ownsOutput=false
+        val done={
+            if(oldOwned)oldOutput?.release()
+            handler.post { if(active.get() && session!=null && playbackToken==token)showPlayer() }
+            Unit
+        }
+        if(oldPlayer!=null)oldPlayer.close(done) else Playback.afterLifecycle(done)
     }
     private fun showPlayer() {
         fullscreen(true)
@@ -312,7 +316,7 @@ class MainActivity:Activity() {
                 override fun surfaceChanged(h:SurfaceHolder,format:Int,w:Int,hgt:Int) {}
                 override fun surfaceDestroyed(h:SurfaceHolder) {
                     if(fit!==frame)return
-                    playbackToken++;playback?.close();playback=null;output=null;ownsOutput=false
+                    playbackToken++;playback?.detachSurface();playback?.close();playback=null;output=null;ownsOutput=false
                 }
             })
             frame.addView(view)
@@ -327,9 +331,14 @@ class MainActivity:Activity() {
                 override fun onSurfaceTextureUpdated(t:SurfaceTexture) {}
                 override fun onSurfaceTextureDestroyed(t:SurfaceTexture):Boolean {
                     if(fit===frame) {
-                        playbackToken++;playback?.close();playback=null
-                        if(ownsOutput)output?.release()
-                        output=null;ownsOutput=false
+                        playbackToken++
+                        val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput
+                        playback=null;output=null;ownsOutput=false
+                        if(oldPlayer!=null) {
+                            oldPlayer.close { if(oldOwned)oldOutput?.release();t.release() }
+                            return false // keep SurfaceTexture alive until decoder is closed
+                        }
+                        if(oldOwned)oldOutput?.release()
                     }
                     return true
                 }
@@ -378,7 +387,7 @@ class MainActivity:Activity() {
             val stamp=SystemClock.elapsedRealtime()
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
-                    diagnostic?.text=StreamOverlay.format(s.width,s.height,values)
+                    diagnostic?.let { view -> val next=StreamOverlay.format(s.width,s.height,values);if(view.text.toString()!=next)view.text=next }
                     val sample=org.json.JSONArray().put(++telemetrySeq).put((stamp-telemetryStart).coerceAtLeast(0))
                         .put(interval).put(s.generation)
                     @Suppress("DEPRECATION")
@@ -446,10 +455,14 @@ class MainActivity:Activity() {
         telemetry.clear()
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
-        playback?.close(); playback=null
-        if(ownsOutput) output?.release()
-        output=null; ownsOutput=false; fit=null; diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null; peer=null; spec=null
-        showHome()
+        val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
+        playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null
+        val done={
+            if(oldOwned)oldOutput?.release()
+            handler.post { if(!isDestroyed && session==null && playbackToken==token)showHome() }
+            Unit
+        }
+        if(oldPlayer!=null)oldPlayer.close(done) else Playback.afterLifecycle(done)
     }
     @Deprecated("Legacy Back callback for TV remotes")
     override fun onBackPressed() {

@@ -328,7 +328,29 @@ static void highCadenceBacklogDeadline(){
     auto f=rx.nextFrame();
     assert(f&&f->id==11&&rx.losses==1);
 }
+static void reusedAssemblyClearsParityAndPadding(){
+    Engine rx;rx.token=123;
+    ingestSingle(rx,1,77);auto f=rx.nextFrame();assert(f&&f->data[0]==77);
+    assert(rx.freePending.size()==1);auto* storage=rx.freePending.back().get();
+    rx.recycleFrame(std::move(f));ingestSingle(rx,2,42);
+    assert(rx.pending.at(2).get()==storage);f=rx.nextFrame();assert(f&&f->data[0]==42);
+    auto a=rx.acquirePending(3,KEY,rs::SHARD+7,3000,10,0);
+    std::vector<uint8_t> bytes(rs::SHARD+7,0x71);rs::Shard p{},q{};
+    rs::accumulate(p,q,bytes.data(),rs::SHARD,0);rs::accumulate(p,q,bytes.data()+rs::SHARD,7,1);
+    a->add(0,0,bytes.data(),rs::SHARD);assert(a->add(0,1,p.data(),p.size())==1);assert(a->finish().data==bytes);
+    rx.pending.emplace(3,std::move(a));rx.retirePending(rx.pending.begin());
+    a=rx.acquirePending(4,KEY,7,4000,10,0);uint8_t small[7]={1,2,3,4,5,6,7};
+    assert(a->add(0,1,small,7)==1);assert(a->finish().data==std::vector<uint8_t>(small,small+7));
+    assert(rx.cachedPendingBytes<=Engine::CACHE_BYTES);
+}
+static void fourSuccessorsBoundRecovery(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;rx.cadenceSamples=20;rx.rxCadenceUs=16667;
+    for(uint32_t id=11;id<=14;id++)ingestSingle(rx,id,uint8_t(id));
+    rx.gap=Clock::now()-38ms;assert(!rx.nextFrame());
+    rx.gap=Clock::now()-42ms;auto f=rx.nextFrame();assert(f&&f->id==11&&rx.losses==1);
+}
 int main(){
+    reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
     partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
     adaptiveRecoveryDeadlineBounds();roundTrip(false,true);assert(smoothRate(400000,8000000,40000,false)<smoothRate(400000,8000000,16667,false));assert(smoothRate(10000000,12000000,16667,true)==140000000);confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}

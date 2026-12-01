@@ -2,6 +2,14 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class FramePacerTest {
+    @Test fun cachedStatisticsResetOnDiscontinuity(){
+        val p=FramePacer(60,60f)
+        repeat(64){i-> val pts=1_000_000L+i*16_667L;val now=pts*1000+12_000_000L
+            assertTrue(p.target(now,pts,0,true) in now..now+17_000_000L) }
+        val now=8_000_000_000L
+        assertTrue(p.target(now,7_990_000L,0,true) in now..now+17_000_000L)
+        assertEquals(0f,p.estimatedFps,0.1f)
+    }
     @Test fun learnsFilmCadenceWithoutQueueGrowth() {
         val p=FramePacer(60,60f)
         repeat(100) { i ->

@@ -28,14 +28,6 @@ class PipelineModernizationTest {
         assertFalse(g.accept(now+1000000,now+9000000,now,60f))
         assertTrue(g.accept(now+18000000,now+24000000,now+16666666,60f))
     }
-    @Test fun resolutionNeedsSustainedPressureAndNeverTreatsFilmAsGame(){
-        val g=ResolutionGovernor(0)
-        repeat(30){assertEquals(ResolutionGovernor.Action.KEEP,g.observe(it*1000L,false,true,true,true))}
-        repeat(4){assertEquals(ResolutionGovernor.Action.KEEP,g.observe(30000L+it*1000,true,true,false,false))}
-        assertEquals(ResolutionGovernor.Action.LOWER,g.observe(34000,true,true,false,false))
-        repeat(44){assertEquals(ResolutionGovernor.Action.KEEP,g.observe(35000L+it*1000,true,false,false,false))}
-        assertEquals(ResolutionGovernor.Action.RAISE,g.observe(79000,true,false,false,false))
-    }
     @Test fun audioDriftIsBoundedAndResets(){
         val g=AudioDriftGovernor()
         var rate=48000
