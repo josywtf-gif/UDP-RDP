@@ -112,23 +112,27 @@ class StreamService:Service() {
         val i=requireNotNull(options)
         val locked=lockedProfile
         val requested=locked?.mode?.mime ?: i.getStringExtra("codec") ?: "video/avc"
-        val cap=i.getIntExtra("cap",1080)
+        val resolution=StreamResolution.fromShortEdge(i.getIntExtra("shortEdge",1080))
         val fps=locked?.mode?.fps ?: i.getIntExtra("fps",60)
         val bitrate=locked?.bitrate ?: i.getIntExtra("bitrate",12_000_000).coerceIn(2_000_000,50_000_000)
         val encoders=CodecNegotiation.hardware(true)
         val result=ArrayList<EncoderChoice>()
         val mime=requested
         val rate=fps
-        val scale=min(1.0,cap.toDouble()/max(w,h))
+        val ideal=resolution.dimensions(w,h)
+        require(ideal.width in 16..4096 && ideal.height in 16..4096) {
+            "Разрешение ${ideal.width}×${ideal.height} вне диапазона протокола. Выберите меньший пресет."
+        }
         run {
             for(info in encoders.sortedByDescending {
-                CodecNegotiation.performanceScore(it,VideoMode(mime,(w*scale).toInt(),(h*scale).toInt(),rate))
+                CodecNegotiation.performanceScore(it,VideoMode(mime,ideal.width,ideal.height,rate))
             }) {
                 if(!info.supportedTypes.any { it.equals(mime,true) })continue
                 val choice=runCatching {
                     val vc=info.getCapabilitiesForType(mime).videoCapabilities
-                    fun align(value:Double,a:Int)=max(a,(value.toInt()/a)*a)
-                    val mode=VideoMode(mime,align(w*scale,vc.widthAlignment),align(h*scale,vc.heightAlignment),rate)
+                    val size=resolution.dimensions(w,h,vc.widthAlignment,vc.heightAlignment)
+                    val mode=VideoMode(mime,size.width,size.height,rate)
+                    if(size.width !in 16..4096 || size.height !in 16..4096)return@runCatching null
                     EncoderChoice(info,mode).takeIf { CodecNegotiation.supports(info,mode) &&
                         bitrate in vc.bitrateRange.lower..vc.bitrateRange.upper }
                 }.getOrNull() ?: continue
@@ -166,7 +170,7 @@ class StreamService:Service() {
                 val accepted=reply.optJSONArray("accepted") ?: continue
                 val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
                 val acceptedIndices=available.indices.filter { it in indices }
-                // All offered modes have the requested codec, FPS and long-edge cap.
+                // All offered modes have the requested codec, FPS and source-relative resolution.
                 // Only codec-required alignment may differ; no quality fallback.
                 val choice=acceptedIndices.firstOrNull()
                     ?: error("Приёмник не поддерживает выбранные параметры. Выберите другой пресет или кодек.")
@@ -201,6 +205,7 @@ class StreamService:Service() {
                     selectedEncoder=choice
                     startupStatus="Подготовка видео…"
                     sessionReport?.noteEncoder("Negotiation "+detail+"; mode="+choice.mode+
+                        "; source=${w}x${h}; resolution="+StreamResolution.fromShortEdge(requireNotNull(options).getIntExtra("shortEdge",1080)).label+
                         "; lockedBitrate="+profile.bitrate+"; negotiationMs="+(SystemClock.elapsedRealtime()-requestedAt),generation+1)
                     runCatching {
                         reconfigure(w,h,"negotiated_fixed")

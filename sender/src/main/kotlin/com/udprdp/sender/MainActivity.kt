@@ -327,7 +327,7 @@ class MainActivity: Activity() {
         options.space(10)
         val video = section(options, "Видео", "Кодек, разрешение, FPS и битрейт", true)
         codec = spinner(video, "Аппаратный кодек", supported.map { if (it == "video/avc") "H.264 / AVC" else "H.265 / HEVC" }, "codec")
-        resolution = spinner(video, "Разрешение (длинная сторона)", listOf("1440", "1080", "720"), "resolution", 1)
+        resolution = spinner(video, "Разрешение", StreamResolution.entries.map{it.label}, "resolution", 1)
         fps = spinner(video, "Частота кадров", listOf("30", "60", "90", "120"), "fps", 1)
         val rate = label("", 16f, Color.WHITE, true)
         video.full(rate)
@@ -450,7 +450,7 @@ class MainActivity: Activity() {
     private fun refreshSummary() {
         if (!::summary.isInitialized || !::codec.isInitialized || !::resolution.isInitialized ||
             !::fps.isInitialized || !::bitrate.isInitialized || !::transport.isInitialized) return
-        val res = listOf("До 1440", "1080", "720").getOrElse(resolution.selectedItemPosition) { "—" }
+        val res = StreamResolution.entries.getOrNull(resolution.selectedItemPosition)?.label ?: "—"
         val rate = fps.selectedItem?.toString() ?: "—"
         val coding = codec.selectedItem?.toString()?.substringBefore(" /") ?: "Нет кодека"
         val network = listOf("Adaptive RTP / RS FEC", "TCP · тест")
@@ -612,7 +612,7 @@ class MainActivity: Activity() {
         if(supported.isEmpty()) { pendingAddress=null;refreshConnection();return }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address)
-            .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
+            .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].shortEdge)
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",false).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)

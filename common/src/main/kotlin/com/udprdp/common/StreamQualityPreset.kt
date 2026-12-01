@@ -1,13 +1,12 @@
 package com.udprdp.common
 
-/** Fixed user-selected quality, expressed as the long-edge cap and target FPS.
- * UI indices correspond to the resolution (1440,1080,720) and FPS
- * (30,60,90,120) selectors. No network-dependent policy. */
-enum class StreamQualityPreset(val label:String,val longEdge:Int,val fps:Int,val mbps:Int) {
-    SPEED("Скорость",720,60,8),
-    BALANCE("Баланс",1080,60,12),
-    QUALITY("Качество",1440,30,16);
+/** Fixed user-selected quality. Resolution indices are stable for existing
+ * preferences: index 0 is native capture size, 1 is 1080p, 2 is 720p. */
+enum class StreamQualityPreset(val label:String,val resolution:StreamResolution,val fps:Int,val mbps:Int) {
+    SPEED("Скорость",StreamResolution.HD,60,8),
+    BALANCE("Баланс",StreamResolution.FULL_HD,60,12),
+    QUALITY("Качество",StreamResolution.NATIVE,30,16);
 
-    val resolutionIndex:Int get()=listOf(1440,1080,720).indexOf(longEdge)
+    val resolutionIndex:Int get()=resolution.ordinal
     val fpsIndex:Int get()=listOf(30,60,90,120).indexOf(fps)
 }

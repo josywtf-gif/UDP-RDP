@@ -11,6 +11,7 @@ import android.provider.MediaStore
 import android.util.Log
 import com.udprdp.common.SessionMetrics
 import com.udprdp.common.StreamSpec
+import com.udprdp.common.StreamResolution
 import com.udprdp.common.SourceAgeWindow
 import com.udprdp.common.ProcessResourceSampler
 import org.json.JSONObject
@@ -64,7 +65,7 @@ internal class SessionReport private constructor(
                 w.appendLine("UDP-RDP | Диагностика сессии")
                 w.appendLine("Начало: $date")
                 w.appendLine("Sender: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?"}")
-                w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; длинная сторона ${options.getIntExtra("cap",1080)}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
+                w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; разрешение ${StreamResolution.fromShortEdge(options.getIntExtra("shortEdge",1080)).label}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
                 w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; адаптивный битрейт=${options.getBooleanExtra("adaptive",true)}; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
                 w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; Adaptive RTP pacing; legacy forced Smooth uses best effort; probeBaseline=${options.getBooleanExtra("probeBaseline",false)}")
                 w.appendLine("Async encoder requested=${options.getBooleanExtra("asyncEncoder",false)}; callback mode uses event wait instead of dequeue wait.")
