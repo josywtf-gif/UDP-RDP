@@ -344,11 +344,15 @@ struct Engine {
         // On a congested path use smaller bursts for IDRs too, with a bounded
         // send budget so dependent pictures are not starved.
         const bool pressure=Clock::now()<socketPressureUntil;
-        const bool gentle=smooth||adaptiveSmooth||pressure;
+        // Stable 24/25/30 fps sources have spare airtime between access units.
+        // Use the source cadence rather than alternating fast/gentle bursts
+        // on every link estimate. The EWMA returns to the fast path for games.
+        const bool slowCadence=cadenceUs>=27000;
+        const bool gentle=smooth||adaptiveSmooth||pressure||slowCadence;
         const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?240000000:180000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
         const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
-        const int64_t normalRate=smooth?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
+        const int64_t normalRate=(smooth||slowCadence)?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
         // Avoid extending a large access unit beyond the deadline merely to smooth it.
         const int64_t pressureFloor=wireBits*1000/(key?45:24);
         const int64_t pressureCap=key?160000000:120000000;

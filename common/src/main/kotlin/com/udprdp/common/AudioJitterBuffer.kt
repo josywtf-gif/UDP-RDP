@@ -77,7 +77,8 @@ class AudioJitterBuffer(private val maxFrames:Int=AudioQueuePolicy.MAX_FRAMES) {
         }
         val next=nearest()
         if(next<0)return WAIT
-        if(headroomFrames>FRAMES && now-arrival[next]<15_000_000L)return WAIT
+        // Reordering age alone is not a playout deadline: real PCM may still arrive.
+        if(headroomFrames>AudioPlayoutBudget.DEADLINE_FRAMES)return WAIT
         missing+=(seq[next]-expected).coerceIn(1,10000)
         expected=seq[next];discontinuity=true
         return GAP

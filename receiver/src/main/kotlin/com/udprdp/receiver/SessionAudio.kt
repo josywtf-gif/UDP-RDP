@@ -99,16 +99,16 @@ class SessionAudio(private val host:InetAddress) {
             val min=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT)
             track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,AudioPlayoutBudget.MAX_FRAMES*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
+                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,AudioPlayoutBudget.TRACK_FRAMES*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
             val t=track
             check(t.state==AudioTrack.STATE_INITIALIZED)
-            runCatching { t.setBufferSizeInFrames(AudioPlayoutBudget.MAX_FRAMES) }
+            runCatching { t.setBufferSizeInFrames(AudioPlayoutBudget.TRACK_FRAMES) }
             audioTrackBuffer.set(t.bufferSizeInFrames);audioTrackPerformance.set(t.performanceMode)
             audioRateSupported.set(1)
             val budget=AudioPlayoutBudget()
             val maximumTarget=t.bufferSizeInFrames.coerceAtLeast(240)
             var target=minOf(budget.targetFrames,maximumTarget)
-            audioTargetFrames.set(target);audioBudgetFrames.set(AudioPlayoutBudget.MAX_FRAMES)
+            audioTargetFrames.set(target);audioBudgetFrames.set(budget.totalFrames)
             val pcm=ByteArray(AudioJitterBuffer.BYTES)
             val output=ByteArray(AudioJitterBuffer.BYTES+16)
             val adapter=PcmRateAdapter()
@@ -136,10 +136,12 @@ class SessionAudio(private val host:InetAddress) {
                 // synthesize one 5 ms packet when real PCM cannot meet the deadline.
                 target=minOf(budget.update(now/1_000_000L,starved),maximumTarget)
                 audioTargetFrames.set(target)
-                queue.trim((AudioPlayoutBudget.MAX_FRAMES-q-remaining/4).coerceAtLeast(0),now)
+                audioBudgetFrames.set(budget.totalFrames)
+                // Reserve room for capture bursts beside hardware-owned PCM.
+                queue.trim((budget.totalFrames-q-remaining/4).coerceAtLeast(0),now)
                 if(remaining==0 && q+AudioJitterBuffer.FRAMES<=target) {
                     val n=queue.take(pcm,now,if(started)q else target)
-                    val starvation=n==AudioJitterBuffer.WAIT && started && q<=480
+                    val starvation=n==AudioJitterBuffer.WAIT && AudioPlayoutBudget.needsConcealment(started,q)
                     if(n!=AudioJitterBuffer.WAIT || starvation) {
                         fade=queue.takeDiscontinuity() || fade
                         if(n==AudioJitterBuffer.GAP || starvation) {
@@ -148,6 +150,7 @@ class SessionAudio(private val host:InetAddress) {
                             if(starvation) {
                                 audioStarveFrames.addAndGet(AudioJitterBuffer.FRAMES)
                                 target=minOf(budget.update(now/1_000_000L,true),maximumTarget)
+                                audioBudgetFrames.set(budget.totalFrames)
                                 audioTargetFrames.set(target)
                             }
                             fade=true
@@ -181,7 +184,7 @@ class SessionAudio(private val host:InetAddress) {
                 }
                 if(started && now-lastDrift>=20_000_000L) {
                     lastDrift=now
-                    drift.sample((total-target+1680).coerceAtLeast(0))?.let { rate ->
+                    drift.sample((total-target+1080).coerceAtLeast(0))?.let { rate ->
                         if(audioRateSupported.get()==1 && rate!=audioRate.get()) {
                             if(runCatching{t.setPlaybackRate(rate)}.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
                             else audioRateSupported.set(0)

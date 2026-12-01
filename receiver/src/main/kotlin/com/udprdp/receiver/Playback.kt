@@ -151,7 +151,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     }
     fun start() {
         active.set(true)
-        if(balanced) main.post { if(active.get()) Choreographer.getInstance().postFrameCallback(frameCallback) }
+        if(balanced || (low && spec.isNativeUdp)) main.post { if(active.get()) Choreographer.getInstance().postFrameCallback(frameCallback) }
         lifecycle.execute {
             if(!active.get())return@execute
             if(Build.VERSION.SDK_INT>=30)runCatching { surface.setFrameRate(if(balanced)0f else spec.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }

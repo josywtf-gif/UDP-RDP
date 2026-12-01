@@ -4,13 +4,39 @@ import org.junit.Test
 class ContinuityBudgetTest {
     @Test fun audioBudgetGrowsOnlyOnStarvationAndShrinksSlowly() {
         val b=AudioPlayoutBudget()
-        assertEquals(960,b.update(0,false))
-        assertEquals(1200,b.update(10,true))
-        assertEquals(1200,b.update(100,true))
-        assertEquals(1440,b.update(1100,true))
-        assertEquals(1440,b.update(15000,false))
-        assertEquals(1200,b.update(16100,false))
-        assertEquals(960,b.update(21100,false))
+        assertEquals(1200,b.update(0,false))
+        assertEquals(2640,b.totalFrames)
+        assertEquals(1440,b.update(10,true))
+        assertEquals(1440,b.update(100,true))
+        assertEquals(1680,b.update(1100,true))
+        assertEquals(1920,b.update(2200,true))
+        assertEquals(3360,b.totalFrames)
+        assertEquals(1920,b.update(15000,false))
+        assertEquals(1680,b.update(17200,false))
+        assertEquals(1440,b.update(22200,false))
+        assertEquals(1200,b.update(27200,false))
+    }
+    @Test fun audioBurstFitsWithoutDiscardOrPrematureSilence() {
+        val b=AudioPlayoutBudget()
+        val q=AudioJitterBuffer(AudioPlayoutBudget.MAX_FRAMES)
+        repeat(4){q.offer(it,ByteArray(960),0,it.toLong()+1,it.toLong()+1)}
+        q.trim(b.totalFrames-b.targetFrames,5L)
+        assertEquals(960,q.frames)
+        assertEquals(0,q.takeDiscarded())
+        assertFalse(AudioPlayoutBudget.needsConcealment(true,480))
+        assertFalse(AudioPlayoutBudget.needsConcealment(false,0))
+        assertTrue(AudioPlayoutBudget.needsConcealment(true,144))
+    }
+    @Test fun lateReorderedPacketCanStillMeetActualDeadline() {
+        val q=AudioJitterBuffer(AudioPlayoutBudget.MAX_FRAMES)
+        val out=ByteArray(960)
+        q.offer(1,ByteArray(960),0,1,1)
+        assertEquals(960,q.take(out,2,1200))
+        q.offer(3,ByteArray(960),0,10_000_001,3)
+        assertEquals(AudioJitterBuffer.WAIT,q.take(out,20_000_003,480))
+        q.offer(2,ByteArray(960),0,5_000_001,20_000_004)
+        assertEquals(960,q.take(out,20_000_005,240))
+        assertEquals(0,q.takeMissing())
     }
     @Test fun emergencyRequiresEvidenceAndReturnsToPreset() {
         val g=EmergencyRateGovernor(12000000,4000000)
