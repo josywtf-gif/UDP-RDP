@@ -368,7 +368,7 @@ class StreamService:Service() {
         actualBitrate=initialBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
-        sessionReport?.noteEncoder("Fixed video bitrate="+initialBitrate,generation+1)
+        sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
         // Operating rate is a resource/performance hint, not the capture frame rate.
         // Opt-in only: some codecs advertise high-rate support but reject the hint.
         val requestedOperatingRate=if(i.getBooleanExtra("encoder_headroom",false) &&
@@ -478,7 +478,7 @@ class StreamService:Service() {
         var lastSync=0L
         var lastKeyOutput=Long.MIN_VALUE
         var bitrate=initialBitrate
-        var rateRejected=false
+        var retryRateAt=0L
         var needsKey=true
         var queuedKeyEpoch=-1
         var syncOutstanding=false
@@ -487,6 +487,8 @@ class StreamService:Service() {
         val budget=PipelineBudget(currentSpec.fps)
         val ageGuard=SourceAgeGuard(currentSpec.fps)
         val guardEnabled=currentSpec.isNativeUdp
+        val minCodecRate=codec.codecInfo.getCapabilitiesForType(currentSpec.codec).videoCapabilities.bitrateRange.lower
+        val presetRate=lockedProfile?.bitrate ?: initialBitrate
         val recoveryPolicy=SourceRecoveryPolicy()
         var lastRecoveryRequestMs:Long?=null
         val traceEnabled=sessionReport!=null
@@ -594,13 +596,13 @@ class StreamService:Service() {
                 if(acknowledged && !wasAck) { needsKey=true;syncOutstanding=false;requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
-                val wantedRate=emergencyBitrate.takeIf{it>0} ?: lockedProfile?.bitrate ?: initialBitrate
-                if(guardEnabled && !rateRejected && wantedRate!=bitrate) {
-                    val legalRate=wantedRate.coerceIn(codec.codecInfo.getCapabilitiesForType(currentSpec.codec).videoCapabilities.bitrateRange.lower,lockedProfile?.bitrate ?: initialBitrate)
+                val wantedRate=(emergencyBitrate.takeIf{it>0} ?: presetRate).coerceIn(minCodecRate,presetRate)
+                if(guardEnabled && now>=retryRateAt && wantedRate!=bitrate) {
+                    val legalRate=wantedRate
                     if(legalRate!=bitrate) {
                         val changed=runCatching {codec.setParameters(Bundle().apply{putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,legalRate)})}.isSuccess
                         if(changed){bitrate=legalRate;actualBitrate=legalRate;rateChanges.incrementAndGet();sessionReport?.noteEncoder("EmergencyRate applied=$legalRate; preset=${lockedProfile?.bitrate}",currentSpec.generation)}
-                        else {rateRejected=true;sessionReport?.noteEncoder("EmergencyRate rejected; retain=$bitrate",currentSpec.generation)}
+                        else {retryRateAt=now+5000;sessionReport?.noteEncoder("EmergencyRate rejected; retain=$bitrate; retryMs=5000",currentSpec.generation)}
                     }
                 }
                 if(acknowledged && attachedGeneration==currentSpec.generation &&

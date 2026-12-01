@@ -43,7 +43,7 @@ class AudioJitterBuffer(private val maxFrames:Int=AudioQueuePolicy.MAX_FRAMES) {
         bytes.copyInto(data[i],0,offset,offset+BYTES)
         used[i]=true;seq[i]=id;arrival[i]=now
         newestStamp=maxOf(newestStamp,senderNs)
-        // Physical slot count accommodates reordering; PCM backlog is capped at six packets.
+        // Physical slot count accommodates reordering; PCM backlog uses the selected hard cap.
         trim(maxFrames,now)
         return if(reordered)Offer.REORDERED else Offer.ACCEPTED
     }

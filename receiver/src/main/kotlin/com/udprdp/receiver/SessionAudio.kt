@@ -186,7 +186,12 @@ class SessionAudio(private val host:InetAddress) {
                             if(runCatching{t.setPlaybackRate(rate)}.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
                             else audioRateSupported.set(0)
                         }
-                        if(audioRateSupported.get()==0) {softRate=rate;audioSoftRate.set(rate)}
+                        if(audioRateSupported.get()==0) {
+                            // If an earlier hardware adjustment succeeded, compensate only
+                            // the remaining difference instead of applying it twice.
+                            softRate=(rate*48000L/audioRate.get().coerceAtLeast(1)).toInt().coerceIn(47760,48240)
+                            audioSoftRate.set(softRate)
+                        }
                     }
                 }
                 if(now-reportAt>=5_000_000_000L) {
