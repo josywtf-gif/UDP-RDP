@@ -22,7 +22,6 @@ import android.view.MotionEvent
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
-import android.graphics.drawable.RippleDrawable
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -64,13 +63,14 @@ class MainActivity: Activity() {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t -> t.equals(mime,true) } }
         }
     }
-    private val backgroundColor = Color.rgb(16,16,16)
-    private val panelColor = Color.rgb(28,28,28)
+    private val panelColor = 0xEB1C1F1E.toInt()
     private val borderColor = Color.rgb(55,55,55)
     private val mutedColor = Color.rgb(174,174,174)
     private val accentColor = Color.rgb(40,161,111)
-    private val fieldColor = Color.rgb(39,39,39)
+    private val fieldColor = 0xF0272B29.toInt()
     private val brightAccent = Color.rgb(111,211,162)
+    private val ambient=AmbientBackground()
+    private var foregroundPage=false
     private lateinit var screen: LinearLayout
     private lateinit var home: LinearLayout
     private lateinit var presetStack: LinearLayout
@@ -173,15 +173,21 @@ class MainActivity: Activity() {
         }
     private fun setButtonStyle(button: Button, primary: Boolean, danger: Boolean = false) {
         val fill=if(danger)Color.rgb(77,36,39) else if(primary)accentColor else fieldColor
-        button.background=RippleDrawable(ColorStateList.valueOf(0x33FFFFFF),shape(fill,14),null)
+        button.background=shape(fill,14)
+        button.foreground=pressOverlay(14)
         button.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(mutedColor,Color.WHITE)))
         button.minHeight=dp(48);button.minimumHeight=dp(48)
     }
-    // The mask follows the outside corners, not the padded text row.
-    private fun cardRipple(radius:Int)=RippleDrawable(
-        ColorStateList.valueOf(0x24FFFFFF),null,shape(Color.WHITE,radius))
+    // Uniform press feedback over the complete rounded card, not a local ripple.
+    private fun pressOverlay(radius:Int)=StateListDrawable().apply {
+        addState(intArrayOf(-android.R.attr.state_enabled),shape(Color.TRANSPARENT,radius))
+        addState(intArrayOf(android.R.attr.state_pressed),shape(0x5055E6A3,radius))
+        addState(intArrayOf(),shape(Color.TRANSPARENT,radius))
+        setExitFadeDuration(120)
+    }
     private fun clickableCard(card:LinearLayout,radius:Int,action:()->Unit) {
-        card.foreground=cardRipple(radius)
+        card.foregroundGravity=Gravity.FILL
+        card.foreground=pressOverlay(radius)
         card.isFocusable=true
         card.setOnClickListener { action() }
     }
@@ -191,9 +197,6 @@ class MainActivity: Activity() {
         control.setOnTouchListener { view,event ->
             when(event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    val child=IntArray(2);val outer=IntArray(2)
-                    view.getLocationOnScreen(child);card.getLocationOnScreen(outer)
-                    card.drawableHotspotChanged(event.x+child[0]-outer[0],event.y+child[1]-outer[1])
                     card.isPressed=true
                 }
                 MotionEvent.ACTION_UP,MotionEvent.ACTION_CANCEL -> card.isPressed=false
@@ -451,7 +454,8 @@ class MainActivity: Activity() {
         val bar = line().apply { setPadding(dp(18), dp(12), dp(18), dp(12)) }
         if(buttonText!="⚙") {
             val back=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_back,"Назад",callback)
-            back.background=RippleDrawable(ColorStateList.valueOf(0x22FFFFFF),shape(fieldColor,14),null)
+            back.background=shape(fieldColor,14)
+            back.foreground=pressOverlay(14)
             bar.addView(back,LinearLayout.LayoutParams(dp(48),dp(48)).apply { rightMargin=dp(12) })
         }
         val titles = stack().apply {
@@ -460,7 +464,7 @@ class MainActivity: Activity() {
         }
         bar.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
         if(buttonText=="⚙") bar.addView(
-            Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки приложения",callback).apply { background=RippleDrawable(ColorStateList.valueOf(0x22FFFFFF),shape(fieldColor,14),null) },
+            Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки приложения",callback).apply { background=shape(fieldColor,14);foreground=pressOverlay(14) },
             LinearLayout.LayoutParams(dp(48),dp(48)))
         parent.full(bar)
     }
@@ -481,7 +485,7 @@ class MainActivity: Activity() {
         }.apply {
             orientation=LinearLayout.VERTICAL
             gravity=Gravity.CENTER_HORIZONTAL
-            setBackgroundColor(backgroundColor)
+            background=ambient
             isFocusableInTouchMode = true
         }
         if (Build.VERSION.SDK_INT >= 30) {
@@ -558,6 +562,8 @@ class MainActivity: Activity() {
         bitrate.progressTintList=ColorStateList.valueOf(accentColor)
         bitrate.thumbTintList=ColorStateList.valueOf(brightAccent)
         rateCard.full(bitrate)
+        rateCard.foreground=pressOverlay(16)
+        mirrorControlPress(rateCard,bitrate)
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
 
         val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
@@ -717,6 +723,7 @@ class MainActivity: Activity() {
     private fun refreshConnection() {
         if (!::devices.isInitialized || !::settingsNotice.isInitialized) return
         val running=StreamService.running
+        ambient.setAnimating(foregroundPage && !running && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
         if(running) { pendingUntil=0L;pendingAddress=null }
         if(!running) stoppingUntil=0L
@@ -786,13 +793,13 @@ class MainActivity: Activity() {
     }
     override fun onStart() { super.onStart(); discovery.start(); handler.post(refreshTask) }
     override fun onStop() { handler.removeCallbacks(refreshTask); discovery.stop(); found.clear(); super.onStop() }
-    override fun onPause() { save(); super.onPause() }
+    override fun onPause() { foregroundPage=false;ambient.setAnimating(false);save(); super.onPause() }
     override fun onDestroy() {
         presetMotion.finish();sectionMotions.values.forEach { it.finish() }
         home.animate().cancel();appSettings.animate().cancel()
         Shizuku.removeRequestPermissionResultListener(screenPermissionListener);super.onDestroy()
     }
-    override fun onResume() { super.onResume(); updater.resume(); refreshConnection() }
+    override fun onResume() { super.onResume();foregroundPage=true;updater.resume();refreshConnection() }
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         if (page != 0) showPage(0) else super.onBackPressed()

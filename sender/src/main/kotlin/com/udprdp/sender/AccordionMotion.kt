@@ -38,7 +38,7 @@ internal class AccordionPanel(context:Context):LinearLayout(context) {
 }
 
 /** Resize both panels on the same timeline; do not sequence hide/show
- * transitions or ask ScrollView to jump to the newly opened card. */
+ * transitions. Move the selected heading towards the viewport top on the same timeline. */
 internal class AccordionMotion {
     private var animator:ValueAnimator?=null
     private var releaseAnchor:(()->Unit)?=null
@@ -91,16 +91,35 @@ internal class AccordionMotion {
                 setHeight(it,ViewGroup.LayoutParams.WRAP_CONTENT)
             }
         }
-        if(anchor==null || !anchor.isLaidOut || !ValueAnimator.areAnimatorsEnabled() ||
-            panels.any { (it.parent as View).width<=0 }) {
+        if(anchor==null || !anchor.isLaidOut || panels.any { (it.parent as View).width<=0 }) {
             finalState();return
         }
         val scroll=scrollFor(anchor)
         val y=scroll?.let{relativeY(anchor,it)} ?: 0
+        val targetY=if(open!=null && scroll!=null)
+            scroll.paddingTop+(8*anchor.resources.displayMetrics.density).roundToInt() else y
         val touch=scroll?.touchGeneration ?: -1L
+        fun alignAfterLayout() {
+            if(scroll==null || open==null)return
+            val observer=scroll.viewTreeObserver
+            val listener=object:ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw():Boolean {
+                    if(observer.isAlive)observer.removeOnPreDrawListener(this)
+                    releaseAnchor=null
+                    if(anchor.isAttachedToWindow && scroll.touchGeneration==touch)
+                        scroll.scrollTo(0,scroll.scrollY+relativeY(anchor,scroll)-targetY)
+                    return true
+                }
+            }
+            observer.addOnPreDrawListener(listener)
+            releaseAnchor={if(observer.isAlive)observer.removeOnPreDrawListener(listener)}
+        }
+        if(!ValueAnimator.areAnimatorsEnabled()) {
+            finalState();alignAfterLayout();return
+        }
         val starts=panels.map(::height)
         val ends=panels.map { if(it===open)expandedHeight(it) else 0 }
-        if(starts==ends){finalState();return}
+        if(starts==ends){finalState();alignAfterLayout();return}
         panels.forEachIndexed { i,view ->
             if(starts[i]>0 || ends[i]>0) {
                 setHeight(view,starts[i])
@@ -108,12 +127,14 @@ internal class AccordionMotion {
             } else view.visibility=View.GONE
         }
         var finished=false
+        var progress=0f
         if(scroll!=null) {
             val observer=scroll.viewTreeObserver
             val listener=object:ViewTreeObserver.OnPreDrawListener {
                 override fun onPreDraw():Boolean {
                     if(anchor.isAttachedToWindow && scroll.touchGeneration==touch) {
-                        val delta=relativeY(anchor,scroll)-y
+                        val desired=if(finished)targetY else (y+(targetY-y)*progress).roundToInt()
+                        val delta=relativeY(anchor,scroll)-desired
                         if(delta!=0)scroll.scrollTo(0,scroll.scrollY+delta)
                     }
                     if(finished || scroll.touchGeneration!=touch) {
@@ -132,6 +153,7 @@ internal class AccordionMotion {
             interpolator=AccelerateDecelerateInterpolator()
             addUpdateListener { animation ->
                 val t=animation.animatedValue as Float
+                progress=t
                 panels.forEachIndexed { i,view ->
                     if(view.visibility==View.VISIBLE)setHeight(view,(starts[i]+(ends[i]-starts[i])*t).roundToInt())
                 }
