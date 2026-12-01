@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
-import android.graphics.drawable.RippleDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.Gravity
 import android.view.View
@@ -15,31 +14,47 @@ import android.widget.*
 
 /** Shared visual language for the phone, TV and application dialogs. */
 object Ui {
-    val ink = Color.rgb(16,21,29)
-    val panel = Color.rgb(25,34,45)
-    val field = Color.rgb(37,50,64)
-    val outline = Color.rgb(46,60,73)
-    val muted = Color.rgb(164,180,193)
-    val mint = Color.rgb(114,217,193)
+    val ink = Color.rgb(8,11,10)
+    val panel = Color.rgb(27,32,30)
+    val field = Color.rgb(35,42,39)
+    val outline = Color.rgb(53,63,58)
+    val muted = Color.rgb(174,183,178)
+    val accent = Color.rgb(39,145,98)
+    val mint = Color.rgb(121,215,174)
     val danger = Color.rgb(255,164,164)
     fun dp(a: Activity,n:Int) = (n*a.resources.displayMetrics.density+0.5f).toInt()
     fun shape(a:Activity,color:Int,radius:Int=16,stroke:Int?=null) = GradientDrawable().apply {
         setColor(color);cornerRadius=dp(a,radius).toFloat()
         if(stroke!=null)setStroke(dp(a,1),stroke)
     }
-    fun controlBackground(a:Activity,primary:Boolean=false,destructive:Boolean=false):RippleDrawable {
-        val fill=if(destructive) Color.rgb(89,39,49) else if(primary) mint else field
+    fun pressOverlay(a:Activity,radius:Int=16)=StateListDrawable().apply {
+        addState(intArrayOf(-android.R.attr.state_enabled),shape(a,Color.TRANSPARENT,radius))
+        addState(intArrayOf(android.R.attr.state_pressed),shape(a,0x6047C58C,radius))
+        addState(intArrayOf(android.R.attr.state_focused),shape(a,0x2447C58C,radius,mint))
+        addState(intArrayOf(),shape(a,Color.TRANSPARENT,radius))
+        setExitFadeDuration(140)
+    }
+    fun itemBackground(a:Activity,selected:Boolean=false)=StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed),shape(a,Color.rgb(51,87,68),12))
+        addState(intArrayOf(android.R.attr.state_focused),shape(a,field,12,mint))
+        addState(intArrayOf(),shape(a,if(selected)field else Color.TRANSPARENT,12))
+        setExitFadeDuration(120)
+    }
+    fun controlBackground(a:Activity,primary:Boolean=false,destructive:Boolean=false):StateListDrawable {
+        val fill=if(destructive) Color.rgb(77,36,39) else if(primary) accent else field
         val focus=if(destructive) danger else mint
-        val states=StateListDrawable().apply {
-            addState(intArrayOf(-android.R.attr.state_enabled),shape(a,field,14))
-            addState(intArrayOf(android.R.attr.state_focused),shape(a,fill,14,focus).apply { setStroke(dp(a,3),if(primary&&!destructive) ink else focus) })
-            addState(intArrayOf(),shape(a,fill,14))
+        val pressed=if(destructive)Color.rgb(122,57,62) else if(primary)Color.rgb(53,177,122) else Color.rgb(51,87,68)
+        return StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled),shape(a,field,16,outline))
+            addState(intArrayOf(android.R.attr.state_pressed),shape(a,pressed,16,focus))
+            addState(intArrayOf(android.R.attr.state_focused),shape(a,fill,16,focus).apply { setStroke(dp(a,3),focus) })
+            addState(intArrayOf(),shape(a,fill,16,if(primary||destructive)null else outline))
+            setExitFadeDuration(120)
         }
-        return RippleDrawable(ColorStateList.valueOf(if(primary&&!destructive) 0x33000000 else 0x33FFFFFF),states,null)
     }
     fun styleButton(a:Activity,b:Button,primary:Boolean=false,destructive:Boolean=false) {
         b.background=controlBackground(a,primary,destructive)
-        b.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(muted,if(destructive) danger else if(primary) ink else Color.WHITE)))
+        b.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(muted,if(destructive) danger else Color.WHITE)))
         b.isAllCaps=false;b.elevation=0f;b.stateListAnimator=null
         b.minHeight=dp(a,48);b.minimumHeight=dp(a,48)
         b.typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)

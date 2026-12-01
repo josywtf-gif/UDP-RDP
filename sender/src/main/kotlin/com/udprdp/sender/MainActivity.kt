@@ -63,16 +63,16 @@ class MainActivity: Activity() {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t -> t.equals(mime,true) } }
         }
     }
-    private val panelColor = 0xEB1C1F1E.toInt()
-    private val borderColor = Color.rgb(55,55,55)
-    private val mutedColor = Color.rgb(174,174,174)
-    private val accentColor = Color.rgb(40,161,111)
-    private val fieldColor = 0xF0272B29.toInt()
-    private val brightAccent = Color.rgb(111,211,162)
+    private val panelColor = 0xD91B201E.toInt()
+    private val borderColor = Ui.outline
+    private val mutedColor = Ui.muted
+    private val accentColor = Ui.accent
+    private val fieldColor = Ui.field
+    private val brightAccent = Ui.mint
     private val ambient=AmbientBackground()
     private var foregroundPage=false
     private lateinit var screen: LinearLayout
-    private lateinit var home: LinearLayout
+    private lateinit var home: FrameLayout
     private lateinit var presetStack: LinearLayout
     private lateinit var customBody: LinearLayout
     private lateinit var customSummary: TextView
@@ -86,7 +86,7 @@ class MainActivity: Activity() {
     private val sections=mutableMapOf<LinearLayout,MutableList<Section>>()
     private val sectionMotions=mutableMapOf<LinearLayout,AccordionMotion>()
     private lateinit var appOptions:LinearLayout
-    private lateinit var appSettings: LinearLayout
+    private lateinit var appSettings: FrameLayout
     private lateinit var tvLow: Switch
     private lateinit var tvSurface: Switch
     private lateinit var tvWifi: Switch
@@ -172,19 +172,12 @@ class MainActivity: Activity() {
             setOnClickListener { callback() }
         }
     private fun setButtonStyle(button: Button, primary: Boolean, danger: Boolean = false) {
-        val fill=if(danger)Color.rgb(77,36,39) else if(primary)accentColor else fieldColor
-        button.background=shape(fill,14)
-        button.foreground=pressOverlay(14)
-        button.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(mutedColor,Color.WHITE)))
+        button.background=Ui.controlBackground(this,primary,danger)
+        button.foreground=null
+        button.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(mutedColor,if(danger)Ui.danger else Color.WHITE)))
         button.minHeight=dp(48);button.minimumHeight=dp(48)
     }
-    // Uniform press feedback over the complete rounded card, not a local ripple.
-    private fun pressOverlay(radius:Int)=StateListDrawable().apply {
-        addState(intArrayOf(-android.R.attr.state_enabled),shape(Color.TRANSPARENT,radius))
-        addState(intArrayOf(android.R.attr.state_pressed),shape(0x5055E6A3,radius))
-        addState(intArrayOf(),shape(Color.TRANSPARENT,radius))
-        setExitFadeDuration(120)
-    }
+    private fun pressOverlay(radius:Int)=Ui.pressOverlay(this,radius)
     private fun clickableCard(card:LinearLayout,radius:Int,action:()->Unit) {
         card.foregroundGravity=Gravity.FILL
         card.foreground=pressOverlay(radius)
@@ -213,7 +206,7 @@ class MainActivity: Activity() {
     }
     private fun option(root:LinearLayout,title:String,description:String,kind:String):LinearLayout {
         val item=stack().apply {
-            background=shape(fieldColor,16)
+            background=shape(fieldColor,16,borderColor)
             setPadding(dp(12),dp(10),dp(12),dp(10))
         }
         val head=line()
@@ -338,11 +331,11 @@ class MainActivity: Activity() {
                     label(getItem(position).orEmpty(),15f,if(position==this@spinnerField.selectedItemPosition) accentColor else Color.WHITE).apply {
                         gravity=Gravity.CENTER_VERTICAL;minHeight=dp(52)
                         setPadding(dp(16),dp(9),dp(16),dp(9))
-                        if(position==this@spinnerField.selectedItemPosition) background=shape(fieldColor,12)
+                        background=Ui.itemBackground(this@MainActivity,position==this@spinnerField.selectedItemPosition)
                     }
             }
             backgroundTintList=ColorStateList.valueOf(mutedColor)
-            setPopupBackgroundDrawable(shape(panelColor,16,borderColor))
+            setPopupBackgroundDrawable(shape(Ui.panel,16,borderColor))
             setPadding(dp(10),0,dp(8),0)
             if (values.isNotEmpty()) setSelection(prefs.getInt(id, default).coerceIn(0, values.lastIndex))
             minimumHeight = dp(48)
@@ -365,7 +358,7 @@ class MainActivity: Activity() {
     private fun toggle(root: LinearLayout, title: String, id: String, default: Boolean):Switch {
         val meta=settingInfo(id)
         val item=stack().apply {
-            background=shape(fieldColor,16)
+            background=shape(fieldColor,16,borderColor)
             setPadding(dp(12),dp(10),dp(12),dp(10))
         }
         val row=line()
@@ -387,9 +380,9 @@ class MainActivity: Activity() {
                 addState(intArrayOf(),InsetDrawable(switchShape(Color.WHITE,22,22),dp(2)))
             }
             trackDrawable=StateListDrawable().apply {
-                addState(intArrayOf(-android.R.attr.state_enabled),switchShape(Color.rgb(59,59,59),52,28))
+                addState(intArrayOf(-android.R.attr.state_enabled),switchShape(borderColor,52,28))
                 addState(intArrayOf(android.R.attr.state_checked),switchShape(accentColor,52,28))
-                addState(intArrayOf(),switchShape(Color.rgb(85,85,85),52,28))
+                addState(intArrayOf(),switchShape(Color.rgb(68,76,72),52,28))
             }
         }
         row.addView(control,LinearLayout.LayoutParams(-2,-2).apply { leftMargin=dp(8) })
@@ -434,39 +427,58 @@ class MainActivity: Activity() {
         "screen_off_stream" -> "Отключать дисплей смартфона во время трансляции." to "screen"
         else -> "" to "chip"
     }
-    private fun scrolling(parent: LinearLayout): LinearLayout {
-        val body = stack().apply {
+    // Each page has a normal scrolling column and a fixed, fading header above it.
+    private fun scrolling(parent: FrameLayout): LinearLayout {
+        val body=stack().apply {
             gravity=Gravity.TOP
-            setPadding(dp(18), dp(8), dp(18), dp(20))
+            setPadding(dp(18),dp(8),dp(18),dp(20))
         }
-        val scroll = ElasticScrollView(this).apply {
-            isFillViewport = true
-            clipToPadding = false
-            overScrollMode=View.OVER_SCROLL_ALWAYS
-            setEdgeEffectColor(accentColor)
+        val column=stack()
+        val scroll=ElasticScrollView(this).apply {
+            isFillViewport=true
+            clipToPadding=false
+            overScrollMode=View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled=false
-            addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
+            addView(body,FrameLayout.LayoutParams(-1,-2))
         }
-        parent.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        column.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        parent.addView(column,FrameLayout.LayoutParams(-1,-1))
         return body
     }
-    private fun header(parent: LinearLayout, title: String, subtitle: String, buttonText: String, callback: () -> Unit) {
-        val bar = line().apply { setPadding(dp(18), dp(12), dp(18), dp(12)) }
-        if(buttonText!="⚙") {
-            val back=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_back,"Назад",callback)
-            back.background=shape(fieldColor,14)
-            back.foreground=pressOverlay(14)
-            bar.addView(back,LinearLayout.LayoutParams(dp(48),dp(48)).apply { rightMargin=dp(12) })
+
+    private fun header(parent:FrameLayout,body:LinearLayout,title:String,subtitle:String,buttonText:String,callback:()->Unit) {
+        val scroll=body.parent as ElasticScrollView
+        val overlay=stack()
+        val bar=line().apply {
+            setPadding(dp(18),dp(12),dp(18),dp(12))
+            background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xF5080B0A.toInt(),0xEC080B0A.toInt(),0xD9080B0A.toInt()))
         }
-        val titles = stack().apply {
+        fun headerButton(icon:Int,description:String)=Ui.iconButton(this,icon,description,callback)
+        if(buttonText!="⚙") {
+            bar.addView(headerButton(com.udprdp.common.R.drawable.ui_back,"Назад"),
+                LinearLayout.LayoutParams(dp(48),dp(48)).apply { rightMargin=dp(12) })
+        }
+        val titles=stack().apply {
             full(label(title,25f,Color.WHITE,true))
             space(3);full(label(subtitle,12f,mutedColor))
         }
         bar.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
-        if(buttonText=="⚙") bar.addView(
-            Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки приложения",callback).apply { background=shape(fieldColor,14);foreground=pressOverlay(14) },
+        if(buttonText=="⚙")bar.addView(
+            headerButton(com.udprdp.common.R.drawable.ui_settings,"Настройки приложения"),
             LinearLayout.LayoutParams(dp(48),dp(48)))
-        parent.full(bar)
+        overlay.full(bar)
+        overlay.addView(View(this).apply {
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xD9080B0A.toInt(),0x80080B0A.toInt(),0x30080B0A,0x00080B0A))
+        },LinearLayout.LayoutParams(-1,dp(28)))
+        parent.addView(overlay,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
+        // Measure the actual header (including font scaling), never hide the first card.
+        overlay.addOnLayoutChangeListener { _,_,top,_,bottom,_,_,_,_ ->
+            val inset=bottom-top
+            if(scroll.paddingTop!=inset)scroll.setPadding(0,inset,0,0)
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -497,13 +509,13 @@ class MainActivity: Activity() {
                 insets
             }
         }
-        home = stack()
+        home = FrameLayout(this)
         screen.addView(home, LinearLayout.LayoutParams(-1, -1))
-        appSettings = stack().apply { visibility = View.GONE }
+        appSettings = FrameLayout(this).apply { visibility = View.GONE }
         screen.addView(appSettings, LinearLayout.LayoutParams(-1, -1))
 
-        header(home, "UDP-RDP", "Локальная трансляция экрана", "⚙") { showPage(2) }
         val main = scrolling(home)
+        header(home,main,"UDP-RDP","Локальная трансляция экрана","⚙") { showPage(2) }
         val connection = card(main, "Подключение")
         connectionTitle = label("Поиск телевизоров…",16f,accentColor,true)
         val stateRow=line()
@@ -585,8 +597,8 @@ class MainActivity: Activity() {
             prefs.edit().putBoolean("transmit_audio",prefs.getBoolean("audio",true) && !prefs.getBoolean("tv_mute",false))
                 .remove("audio").remove("tv_mute").apply()
         }
-        header(appSettings, "Настройки приложения", "Версия " + Ui.version(this), "Назад") { showPage(0) }
         appOptions = scrolling(appSettings)
+        header(appSettings,appOptions,"Настройки приложения","Версия " + Ui.version(this),"Назад") { showPage(0) }
         val playback=section(appOptions,"Трансляция","Звук и дисплей смартфона")
         transmitAudio=toggle(playback,"Передача звука","transmit_audio",true)
         transmitAudio.setOnCheckedChangeListener { _, checked ->
@@ -630,7 +642,7 @@ class MainActivity: Activity() {
         }
         val footer=stack().apply { setPadding(dp(18),dp(8),dp(18),dp(16)) }
         footer.full(button("Проверить обновления",true) { updater.check() })
-        appSettings.full(footer)
+        ((appOptions.parent as ScrollView).parent as LinearLayout).full(footer)
 
         val matching=selectedProfile()
         selectedPreset=if(prefs.getBoolean("custom_preset_selected",false) || matching<0)StreamQualityPreset.entries.size else matching
@@ -681,7 +693,7 @@ class MainActivity: Activity() {
     private fun ensureDeviceRow(address:String,name:String) {
         if(address in deviceRows)return
         val row=line().apply {
-            background=shape(fieldColor,14)
+            background=shape(fieldColor,16,borderColor)
             setPadding(dp(12),dp(8),dp(8),dp(8))
         }
         val nameView=label(name,14f,Color.WHITE,true)

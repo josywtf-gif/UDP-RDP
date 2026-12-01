@@ -1,27 +1,27 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">#10151D</item>
-        <item name="android:colorBackground">#10151D</item>
-        <item name="android:colorAccent">#72D9C1</item>
-        <item name="android:colorControlNormal">#A4B4C1</item>
-        <item name="android:colorControlActivated">#72D9C1</item>
+        <item name="android:windowBackground">#080B0A</item>
+        <item name="android:colorBackground">#080B0A</item>
+        <item name="android:colorAccent">#79D7AE</item>
+        <item name="android:colorControlNormal">#AEB7B2</item>
+        <item name="android:colorControlActivated">#79D7AE</item>
         <item name="android:textColorPrimary">#FFFFFF</item>
-        <item name="android:textColorSecondary">#A4B4C1</item>
-        <item name="android:navigationBarColor">#10151D</item>
-        <item name="android:statusBarColor">#10151D</item>
+        <item name="android:textColorSecondary">#AEB7B2</item>
+        <item name="android:navigationBarColor">#080B0A</item>
+        <item name="android:statusBarColor">#080B0A</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:alertDialogTheme">@style/UdpDialogTheme</item>
     </style>
     <style name="UdpDialogTheme" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:fontFamily">sans</item>
-        <item name="android:colorBackground">#19222D</item>
-        <item name="android:windowBackground">#19222D</item>
-        <item name="android:colorAccent">#72D9C1</item>
+        <item name="android:colorBackground">#1B201E</item>
+        <item name="android:windowBackground">#1B201E</item>
+        <item name="android:colorAccent">#79D7AE</item>
         <item name="android:textColorPrimary">#FFFFFF</item>
-        <item name="android:textColorSecondary">#A4B4C1</item>
-        <item name="android:colorControlNormal">#A4B4C1</item>
-        <item name="android:colorControlActivated">#72D9C1</item>
+        <item name="android:textColorSecondary">#AEB7B2</item>
+        <item name="android:colorControlNormal">#AEB7B2</item>
+        <item name="android:colorControlActivated">#79D7AE</item>
     </style>
 </resources>

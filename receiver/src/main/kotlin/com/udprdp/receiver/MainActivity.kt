@@ -409,7 +409,7 @@ class MainActivity:Activity() {
         }
         val indicator=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
-            background=Ui.shape(this@MainActivity,0xE619222D.toInt(),20,Ui.outline)
+            background=Ui.shape(this@MainActivity,0xE61B201E.toInt(),20,Ui.outline)
             setPadding(Ui.dp(this@MainActivity,28),Ui.dp(this@MainActivity,20),Ui.dp(this@MainActivity,28),Ui.dp(this@MainActivity,20))
         }
         val progress=ProgressBar(this).apply { isIndeterminate=true;indeterminateTintList=ColorStateList.valueOf(Ui.mint) }

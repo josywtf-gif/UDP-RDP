@@ -42,14 +42,14 @@ internal class AmbientBackground:Drawable() {
         val w=bounds.width().toFloat().coerceAtLeast(1f)
         val h=bounds.height().toFloat().coerceAtLeast(1f)
         base.shader=LinearGradient(0f,0f,w,h,
-            intArrayOf(0xFF101513.toInt(),0xFF151919.toInt(),0xFF0D1110.toInt()),
+            intArrayOf(0xFF080B0A.toInt(),0xFF0C0F0E.toInt(),0xFF070908.toInt()),
             null,Shader.TileMode.CLAMP)
         val radius=maxOf(w,h)*0.82f
         green.shader=RadialGradient(0f,0f,radius,
-            intArrayOf(0xAA124D35.toInt(),0x5520372B,Color.TRANSPARENT),
+            intArrayOf(0x88103525.toInt(),0x441A2B23,Color.TRANSPARENT),
             floatArrayOf(0f,0.42f,1f),Shader.TileMode.CLAMP)
         graphite.shader=RadialGradient(0f,0f,radius*0.85f,
-            intArrayOf(0x773B4443,0x33313938,Color.TRANSPARENT),
+            intArrayOf(0x66303634,0x28272D2B,Color.TRANSPARENT),
             null,Shader.TileMode.CLAMP)
     }
 

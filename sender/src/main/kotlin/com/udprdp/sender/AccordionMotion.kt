@@ -12,15 +12,72 @@ import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import kotlin.math.roundToInt
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.ln
+import android.view.animation.OvershootInterpolator
 
-/** Native edge stretch on Android 12+, platform edge effect on older versions.
- * A new touch releases any transient accordion scroll anchor. */
+/** Edge-only elastic pull. Normal ScrollView touch handling remains responsible
+ * for interception, multi-touch, nested controls, velocity and accessibility. */
 internal class ElasticScrollView(context:Context):ScrollView(context) {
     var touchGeneration=0L
         private set
+    private val limit=120f*resources.displayMetrics.density
+    private var pull=0f
+    private var gesture=false
+
+    private fun updatePull(child:View) {
+        val magnitude=limit*(1f-exp(-abs(pull)*0.72f/limit))
+        child.translationY=if(pull<0f)-magnitude else magnitude
+    }
+
     override fun dispatchTouchEvent(event:MotionEvent):Boolean {
-        if(event.actionMasked==MotionEvent.ACTION_DOWN)touchGeneration++
-        return super.dispatchTouchEvent(event)
+        val child=getChildAt(0)
+        if(event.actionMasked==MotionEvent.ACTION_DOWN) {
+            touchGeneration++
+            gesture=true
+            child?.animate()?.cancel()
+            val offset=child?.translationY ?: 0f
+            val fraction=(abs(offset)/limit).coerceIn(0f,0.98f)
+            pull=if(offset==0f)0f else -limit*ln(1f-fraction)/0.72f*(if(offset<0f)-1f else 1f)
+        }
+        val handled=super.dispatchTouchEvent(event)
+        if(event.actionMasked==MotionEvent.ACTION_UP || event.actionMasked==MotionEvent.ACTION_CANCEL) {
+            gesture=false;pull=0f
+            if(child!=null && child.translationY!=0f) {
+                if(ValueAnimator.areAnimatorsEnabled())child.animate().translationY(0f)
+                    .setDuration(340L).setInterpolator(OvershootInterpolator(0.65f)).start()
+                else child.translationY=0f
+            }
+        }
+        return handled
+    }
+
+    override fun overScrollBy(deltaX:Int,deltaY:Int,scrollX:Int,scrollY:Int,scrollRangeX:Int,
+        scrollRangeY:Int,maxOverScrollX:Int,maxOverScrollY:Int,isTouchEvent:Boolean):Boolean {
+        val child=getChildAt(0)
+        if(!isTouchEvent || !gesture || child==null || !ValueAnimator.areAnimatorsEnabled())
+            return super.overScrollBy(deltaX,deltaY,scrollX,scrollY,scrollRangeX,scrollRangeY,0,0,isTouchEvent)
+        var remaining=deltaY
+        // Reverse the elastic displacement before moving the real scroll position.
+        if(pull*remaining>0f) {
+            val consume=minOf(abs(remaining),abs(pull).roundToInt())
+            val signed=if(remaining<0)-consume else consume
+            pull-=signed;remaining-=signed
+            if(abs(pull)<1f)pull=0f
+        }
+        val clamped=(scrollY+remaining).coerceIn(0,scrollRangeY.coerceAtLeast(0))
+        val inside=clamped-scrollY
+        val excess=remaining-inside
+        if(excess!=0)pull=(pull-excess).coerceIn(-limit*5f,limit*5f)
+        updatePull(child)
+        return super.overScrollBy(deltaX,inside,scrollX,scrollY,scrollRangeX,scrollRangeY,0,0,isTouchEvent) || excess!=0
+    }
+
+    override fun onDetachedFromWindow() {
+        getChildAt(0)?.let { it.animate().cancel();it.translationY=0f }
+        gesture=false;pull=0f
+        super.onDetachedFromWindow()
     }
 }
 
