@@ -1,0 +1,38 @@
+package com.udprdp.common
+import org.junit.Assert.*
+import org.junit.Test
+class SourceHealthMonitorTest {
+    private fun samples(m:SourceHealthMonitor,n:Int,step:Long,age:(Int)->Long,
+                        callback:Long=100,start:Long=2_000_000)=
+        (0 until n).mapNotNull { i -> val now=start+i*step;m.observe(now,now-age(i),callback) }
+    @Test fun fresh24Fps() {
+        val w=samples(SourceHealthMonitor(),150,41_667,{35_000})
+        assertTrue(w.size>=4);assertTrue(w.all{it.severeWindows==0 && it.old==0})
+    }
+    @Test fun sustainedStale() {
+        val w=samples(SourceHealthMonitor(),100,48_000,{750_000})
+        assertEquals(listOf(1,2,3),w.take(3).map{it.severeWindows})
+        assertTrue(w.all{it.old==it.valid && it.maxOutputGapUs==48_000L})
+    }
+    @Test fun transient() {
+        val w=samples(SourceHealthMonitor(),140,40_000,{if(it<30)750_000 else 30_000})
+        assertEquals(1,w.first().severeWindows);assertEquals(0,w.last().severeWindows)
+        assertTrue(w.none{it.severeWindows>=3})
+    }
+    @Test fun slowCallback() {
+        assertTrue(samples(SourceHealthMonitor(),100,48_000,{750_000},30_000).all{it.severeWindows==0})
+    }
+    @Test fun invalidRepeatedPts() {
+        val m=SourceHealthMonitor()
+        val invalid=(0..100).mapNotNull{m.observe(2_000_000L+it*48_000L,0,100)}
+        assertTrue(invalid.all{it.severeWindows==0 && it.valid==0})
+        m.reset()
+        val repeated=(0..100).mapNotNull{m.observe(2_000_000L+it*48_000L,1_000_000,100)}
+        assertTrue(repeated.all{it.severeWindows==0 && it.backwards>0})
+    }
+    @Test fun quietGap() {
+        val m=SourceHealthMonitor()
+        assertEquals(2,samples(m,50,48_000,{750_000}).last().severeWindows)
+        assertEquals(1,samples(m,25,48_000,{750_000},start=10_000_000).last().severeWindows)
+    }
+}

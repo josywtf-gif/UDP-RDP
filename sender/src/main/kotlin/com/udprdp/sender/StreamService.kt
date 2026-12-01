@@ -135,6 +135,13 @@ class StreamService:Service() {
     @Volatile private var attachedGeneration=0
     @Volatile private var attachedAtMs=0L
     private var startupRetried=false
+    private var sourceRecoveryCount=0
+    private var lastSourceRecoveryMs=0L
+    private var virtualWidth=0
+    private var virtualHeight=0
+    private var virtualDpi=0
+    private var captureVisible=true
+    private var sourceRecoveryNoticeMs=0L
     @Volatile private var smoothPackets=false
     @Volatile private var videoCongested=false
     @Volatile private var remoteDecoderEpoch=0L
@@ -322,6 +329,7 @@ class StreamService:Service() {
             }
         }
         override fun onCapturedContentVisibilityChanged(isVisible:Boolean) {
+            captureVisible=isVisible
             if(active.get())sessionReport?.noteEncoder("CapturedContentVisibility visible=$isVisible",generation)
         }
     }
@@ -528,7 +536,12 @@ class StreamService:Service() {
             override fun onResumed(){if(attachedGeneration!=0)sourceBlockedSince.set(0);sessionReport?.noteEncoder("VirtualDisplay resumed",generation)}
             override fun onStopped(){sessionReport?.noteEncoder("VirtualDisplay stopped",generation)}
         },handler)
-        else { display!!.resize(width,height,dpi) }
+        else if(virtualWidth!=width || virtualHeight!=height || virtualDpi!=dpi) {
+            display!!.resize(width,height,dpi)
+        }
+        // Keep one VirtualDisplay per consent; a same-size Surface replacement
+        // does not need another DisplayManager resize transaction.
+        virtualWidth=width;virtualHeight=height;virtualDpi=dpi
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
         spec?.let { sessionReport?.setStream(it) }
         sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
@@ -541,7 +554,10 @@ class StreamService:Service() {
         if(!active.get() || spec?.generation!=gen || attachedGeneration==gen)return
         runCatching {
             val d=requireNotNull(display);val input=requireNotNull(surface)
+            check(input.isValid) { "Недействительная Surface кодера" }
+            val attachStart=SystemClock.elapsedRealtime()
             d.surface=input
+            sessionReport?.noteEncoder("CaptureAttach: surfaceValid=${input.isValid}; size=${virtualWidth}x${virtualHeight}; dpi=$virtualDpi; attachCallMs=${SystemClock.elapsedRealtime()-attachStart}",gen)
             attachedGeneration=gen;attachedAtMs=SystemClock.elapsedRealtime()
             requestSync.set(true)
             sessionReport?.noteEncoder("Capture surface attached after decoder ACK; physicalRefresh="+
@@ -549,6 +565,30 @@ class StreamService:Service() {
                 "; virtualRefresh="+runCatching { d.display.refreshRate }.getOrNull()+
                 "; requestedFps="+spec?.fps,gen)
         }.onFailure { fail(it) }
+    }
+    // Projection owner only. Reuse the generation/ACK/IDR handshake rather
+    // than flushing a live encoder or discarding individual reference frames.
+    private fun recoverSlowSource(token:Int,gen:Int,health:SourceHealthMonitor.Sample) {
+        if(!active.get() || token!=encoderToken || spec?.generation!=gen ||
+            !acknowledged || attachedGeneration!=gen || configurationInFlight ||
+            pendingResize!=null || wantedW!=sourceW || wantedH!=sourceH ||
+            !captureVisible || videoCongested || health.severeWindows<3) return
+        val now=SystemClock.elapsedRealtime()
+        if(attachedAtMs<=0L || now-attachedAtMs<3000L) return
+        if(sourceRecoveryCount>=2 || (lastSourceRecoveryMs>0L && now-lastSourceRecoveryMs<30_000L)) {
+            if(sourceRecoveryNoticeMs==0L || now-sourceRecoveryNoticeMs>=10_000L) {
+                sourceRecoveryNoticeMs=now
+                sessionReport?.noteEncoder("SourceRecovery suppressed: budget/cooldown; attempts=$sourceRecoveryCount",gen)
+            }
+            return
+        }
+        sourceRecoveryCount++
+        lastSourceRecoveryMs=now
+        // First restart with identical settings; only a recurrent severe
+        // episode may switch to synchronous output.
+        if(sourceRecoveryCount==2 && encoderOutput!=null)asyncRejected=true
+        sessionReport?.noteEncoder("SourceRecovery attempt=$sourceRecoveryCount; old=${health.old}/${health.valid}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; asyncNext=${!asyncRejected && options?.getBooleanExtra("asyncEncoder",true)==true}",gen)
+        runCatching { reconfigure(sourceW,sourceH,"source_age_recovery") }.onFailure { fail(it) }
     }
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int):AutoCloseable {
         // Written only by the optional preparation owner and handed off by FIFO.
@@ -574,6 +614,7 @@ class StreamService:Service() {
         val legacy=currentSpec.transport=="legacy"
         val budget=PipelineBudget(currentSpec.fps)
         val guardEnabled=currentSpec.isNativeUdp
+        val sourceHealth=SourceHealthMonitor()
         val minCodecRate=codec.codecInfo.getCapabilitiesForType(currentSpec.codec).videoCapabilities.bitrateRange.lower
         val presetRate=lockedProfile?.bitrate ?: initialBitrate
         val reportEnabled=sessionReport!=null
@@ -714,15 +755,13 @@ class StreamService:Service() {
                 if(sendFailed.getAndSet(false) && queuedKeyEpoch!=sendEpoch.get()) { needsKey=true; syncOutstanding=false; requestSync.set(true) }
                 val revision=remoteDecoderEpoch
                 if(revision!=seenDecoderEpoch || (!acknowledged && wasAck)) {
-                    seenDecoderEpoch=revision;resetQueue();partial.reset();needsKey=true;syncOutstanding=false;requestSync.set(true)
+                    seenDecoderEpoch=revision;resetQueue();partial.reset();sourceHealth.reset();needsKey=true;syncOutstanding=false;requestSync.set(true)
                 }
-                if(acknowledged && !wasAck) { needsKey=true;syncOutstanding=false;requestSync.set(true) }
+                if(acknowledged && !wasAck) { sourceHealth.reset();needsKey=true;syncOutstanding=false;requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
-                // PTS age alone does not establish a codec failure: capture may
-                // still deliver valid references. Keep diagnostics, but do not
-                // rebuild a live encoder or switch its API solely on this value.
-                // Startup failure and actual codec exceptions retain recovery.
+                // An isolated old PTS is not a codec failure. Require
+                // consecutive coherent stale windows before bounded recovery.
                 val wantedRate=(emergencyBitrate.takeIf{it>0} ?: presetRate).coerceIn(minCodecRate,presetRate)
                 if(guardEnabled && now>=retryRateAt && wantedRate!=bitrate) {
                     val legalRate=wantedRate
@@ -794,12 +833,19 @@ class StreamService:Service() {
                         if(!key && needsKey && NalContinuity.randomAccess(currentSpec.codec,b)==NalContinuity.Result.VALID)key=true
                         encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,b.remaining())
                         sourceProgress.incrementAndGet();lastEncoderOutputMs=SystemClock.elapsedRealtime()
+                        val available=callbacks?.lastAvailableNs ?: 0L
+                        val callbackUs=if(available>0L && drainedNs>=available) (drainedNs-available)/1000L else -1L
                         if(reportEnabled) {
                             ageWindow.add(if(validAge)deltaUs else null,false)
-                            val available=callbacks?.lastAvailableNs ?: 0L
-                            if(available>0L && drainedNs>=available)
-                                callbackDrainWindow.add((drainedNs-available)/1000L,false)
+                            if(callbackUs>=0)callbackDrainWindow.add(callbackUs,false)
                         }
+                        if(guardEnabled && attachedGeneration==currentSpec.generation && attachedAtMs>0L &&
+                            SystemClock.elapsedRealtime()-attachedAtMs>=3000L) {
+                            sourceHealth.observe(drainedNs/1000L,info.presentationTimeUs,callbackUs)?.let { health ->
+                                if(reportEnabled)sessionReport?.noteEncoder("SourceHealth: frames=${health.frames}; valid=${health.valid}; old=${health.old}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; outputSpanUs=${health.outputSpanUs}; ptsSpanUs=${health.ptsSpanUs}; maxOutputGapUs=${health.maxOutputGapUs}; maxPtsGapUs=${health.maxPtsGapUs}; backwards=${health.backwards}; callbackMaxUs=${health.callbackMaxUs}; severeWindows=${health.severeWindows}",currentSpec.generation)
+                                if(health.severeWindows>=3)handler.post { recoverSlowSource(token,currentSpec.generation,health) }
+                            }
+                        } else sourceHealth.reset()
                         // A failed send can invalidate the chain while this
                         // output buffer is being drained. Avoid copying a
                         // reference that the queue will reject anyway.
