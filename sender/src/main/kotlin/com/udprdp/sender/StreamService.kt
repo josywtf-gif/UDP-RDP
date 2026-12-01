@@ -419,6 +419,7 @@ class StreamService:Service() {
             var native:NativeVideo?=null
             var workerEpoch=-1
             var workerNeedsKey=true
+            val frameBudget=FrameBudgetPressure(currentSpec.fps)
             var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
                 if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true)
@@ -449,6 +450,11 @@ class StreamService:Service() {
                         else { sendFrame(id,unit.bytes,unit.flags,unit.bitrate,token); true }
                     } catch(_:java.io.IOException) { false }
                     val end=System.nanoTime()
+                    if(sent && currentSpec.isNativeUdp && frameBudget.observe(SystemClock.elapsedRealtime(),
+                        unit.ptsUs,(end-start)/1000,(start-unit.queuedNs)/1000,key)) {
+                        localPressure.set(true)
+                        android.util.Log.i("UDP-RDP","Sustained high-FPS send budget pressure")
+                    }
                     maxCounter(sendMaxUs,((end-start)/1000).toInt())
                     if(!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.bytes.size,key,sent)))txTraceLost.incrementAndGet()
                     if(!sent) {

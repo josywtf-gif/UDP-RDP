@@ -33,6 +33,22 @@ class FramePacerTest {
         val now=pts*1000+30_000_000L
         assertTrue(p.target(now,pts,0,true) in now..now+12_000_000L)
     }
+    @Test fun filmToGameQuicklyLeavesFilmBudget(){
+        val p=FramePacer(60,60f)
+        var pts=1_000_000L
+        repeat(30) {
+            pts+=41_667
+            p.target(pts*1000+12_000_000L,pts,0,true)
+        }
+        assertEquals(24f,p.estimatedFps,0.1f)
+        repeat(20) { i ->
+            pts+=16_667
+            val now=pts*1000+12_000_000L
+            val target=p.target(now,pts,now-1_000_000L,true)
+            if(i>=3)assertTrue(target in now..now+6_000_000L)
+        }
+        assertEquals(60f,p.estimatedFps,0.1f)
+    }
     @Test fun gamesAndDiscontinuitiesStayBounded() {
         val p=FramePacer(60,60f)
         repeat(30) { i ->

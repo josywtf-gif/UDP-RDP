@@ -12,16 +12,22 @@ class FramePacer(fps:Int,refreshRate:Float) {
     private var anchorPts=-1L
     private var anchorNs=0L
     private var lastTarget=0L
+    private var fastRun=0
     var estimatedFps=0f
         private set
-    fun reset(){count=0;cursor=0;lastPts=-1;anchorPts=-1;anchorNs=0;lastTarget=0;estimatedFps=0f}
+    fun reset(){count=0;cursor=0;lastPts=-1;anchorPts=-1;anchorNs=0;lastTarget=0;estimatedFps=0f;fastRun=0}
     fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean,late:Boolean=false):Long {
         if(!balanced) { reset();return now }
         val step=if(lastPts>=0)ptsUs-lastPts else 0L
         if(step<=0 || step>250_000) {
-            anchorPts=-1;lastTarget=0
+            anchorPts=-1;lastTarget=0;fastRun=0
             if(step>250_000 || step<0) { count=0;cursor=0;estimatedFps=0f }
         } else if(step in 6_000..90_000) {
+            // A film-to-game transition should not keep the film pacing budget.
+            fastRun=if(step in 6_000..22_500)fastRun+1 else 0
+            if(fastRun>=4 && estimatedFps in 1f..35f) {
+                count=0;cursor=0;estimatedFps=0f;anchorPts=-1
+            }
             intervals[cursor]=step;cursor=(cursor+1)%intervals.size
             count=minOf(count+1,intervals.size)
             if(count>=12) {
@@ -51,7 +57,7 @@ class FramePacer(fps:Int,refreshRate:Float) {
             anchorPts=ptsUs;anchorNs=now+budget/3;due=anchorNs
         }
         // Keep the source timeline separate from display phase; do not add one vsync every frame.
-        val phase=if(vsyncNs>0 && now-vsyncNs in 0..500_000_000L) {
+        val phase=if(periodUs>=30_000 && vsyncNs>0 && now-vsyncNs in 0..500_000_000L) {
             val next=vsyncNs+((due-vsyncNs+displayNs/2).coerceAtLeast(0)/displayNs)*displayNs
             next-2_000_000L
         } else due
