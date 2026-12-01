@@ -35,7 +35,10 @@ object SessionMetrics {
         "TV CPU (% одного ядра)", "TV Java heap (МиБ)", "TV native heap (МиБ)", "TV GC count (5с)", "TV GC time (мс/5с)",
         "Pacer: прямой вывод", "Pacer: вывод по времени", "Pacer: конфликт слота (прямой вывод)", "Source cadence (FPS)",
         "Codec callback coverage (%)", "Surface release call interval P95 (мс)",
-        "Surface release call interval P99 (мс)", "Surface release call 1% low FPS, оценка"
+        "Surface release call interval P99 (мс)", "Surface release call 1% low FPS, оценка",
+        "Audio: underruns", "Audio: пакеты в окне переупорядочивания", "Audio: поздние/дубли",
+        "Audio: замещено PCM sample frames", "Audio: макс. очередь AudioTrack (мс)",
+        "Audio: фактический буфер AudioTrack (frames)", "Audio: performance mode", "Audio: rate correction supported"
     )
 
     class Range {

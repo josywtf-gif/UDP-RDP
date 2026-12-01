@@ -131,6 +131,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val audioFlushes=AtomicInteger()
     private val audioQueuePeak=AtomicInteger()
     private val audioRate=AtomicInteger(48000)
+    private val audioUnderruns=AtomicInteger()
+    private val audioReordered=AtomicInteger()
+    private val audioLate=AtomicInteger()
+    private val audioConcealed=AtomicInteger()
+    private val audioTrackPeak=AtomicInteger()
+    private val audioTrackBuffer=AtomicInteger()
+    private val audioTrackPerformance=AtomicInteger()
+    private val audioRateSupported=AtomicInteger()
     private var vt:Thread?=null
     private var at:Thread?=null
     private val vsync=AtomicLong()
@@ -330,8 +338,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         decoderLowLatency,vsync.get(),budget.pacingBudget(captureAge,now-m.arrivalNs))
                                     val phase=timing.phaseNs
                                     val remaining=timing.budgetNs
-                                    val proposed=pacer.target(now,sourcePts,phase,balanced,late,remaining)
-                                    val microPacing=!balanced && low && spec.isNativeUdp && spec.fps>=50
+                                    // A negotiated 60 fps is a ceiling, not the actual source cadence.
+                                    val slowSource=pacer.estimatedFps in 20f..35f
+                                    val usePtsPacing=balanced || (low && spec.isNativeUdp && slowSource)
+                                    val proposed=pacer.target(now,sourcePts,phase,usePtsPacing,late,remaining)
+                                    val microPacing=!usePtsPacing && low && spec.isNativeUdp && spec.fps>=50
+                                    if(!microPacing)interactive.reset()
                                     val target=if(microPacing)interactive.target(now,sourcePts,remaining,late)
                                         else if(pacer.lastDirect || proposed<=now+1_000_000L)now
                                         else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
@@ -339,7 +351,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val conflict=!pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
                                     sourceCadence.set(pacer.estimatedFps.toInt())
 
-                                    if(balanced) {
+                                    if(balanced || (low && spec.isNativeUdp)) {
                                         val hint=pacer.estimatedFps
                                         if(hint!=candidateHint) { candidateHint=hint;candidateSince=now }
                                         // Don't withdraw a stable hint on a transient cadence
@@ -660,7 +672,13 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(legacy)null else (poolStats.reused-previousPoolStats.reused).toDouble(),
                         if(legacy)null else poolStats.cachedBytes/1024.0,
                         directFrames.getAndSet(0).toDouble(),timedFrames.getAndSet(0).toDouble(),
-                        slotBypasses.getAndSet(0).toDouble(),sourceCadence.get().takeIf{it>0}?.toDouble())+renderStats.drop(12))
+                        slotBypasses.getAndSet(0).toDouble(),sourceCadence.get().takeIf{it>0}?.toDouble())+renderStats.drop(12)+listOf(
+                        audioUnderruns.getAndSet(0).toDouble(),audioReordered.getAndSet(0).toDouble(),
+                        audioLate.getAndSet(0).toDouble(),audioConcealed.getAndSet(0).toDouble(),
+                        audioTrackPeak.getAndSet(0)/48.0,
+                        audioTrackBuffer.get().takeIf{it>0}?.toDouble(),
+                        audioTrackPerformance.get().takeIf{audioWanted}?.toDouble(),
+                        audioRateSupported.get().takeIf{audioWanted}?.toDouble()))
                     previousPoolStats=poolStats
                     fastRecovery=0;dependencyDiscard=0
                     lastLog=now
@@ -704,7 +722,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         var track:AudioTrack?=null
         try {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
-            val s=Wire.socket(Wire.AUDIO).apply { soTimeout=20; receiveBufferSize=32*1024 }
+            val s=Wire.socket(Wire.AUDIO).apply { soTimeout=2; receiveBufferSize=32*1024 }
             audio=s
             if(!active.get() || !audioRunning.get()) { s.close(); return }
             val min=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT)
@@ -713,107 +731,140 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,5760)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
             val t=track
             check(t.state==AudioTrack.STATE_INITIALIZED)
+            runCatching { t.setBufferSizeInFrames(AudioQueuePolicy.TRACK_FRAMES) }
+            audioTrackBuffer.set(t.bufferSizeInFrames)
+            audioTrackPerformance.set(t.performanceMode)
+            audioRateSupported.set(1)
             var written=0L
-            var lastSeq:Int?=null
             var started=false
             var primeAt=0L
-            var timeout=20
+            var timeout=2
             val drift=AudioDriftGovernor()
             var rateSupported=true
+            var lastDriftAt=0L
             fun setRate(rate:Int) {
                 if(!rateSupported || audioRate.get()==rate)return
                 val result=runCatching { t.setPlaybackRate(rate) }
-                if(result.getOrNull()==AudioTrack.SUCCESS)audioRate.set(rate)
-                else rateSupported=false
+                if(result.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
+                else { rateSupported=false;audioRateSupported.set(0) }
             }
-            // One owner for receive and nonblocking playout; no sleep/retry loop
-            // inside packet handling. Retain the unwritten suffix for the next pump.
-            // PCM slots are reused and all accounting is in stereo sample frames.
+            // One nonblocking owner; receive timeouts are short even with an empty
+            // pending queue. Reorder slots and playout slots are preallocated.
             val capacity=8
             val slots=Array(capacity){ByteArray(Wire.MTU-16)}
             val lengths=IntArray(capacity)
+            val discontinuities=BooleanArray(capacity)
             var head=0;var count=0;var offset=0;var pendingFrames=0
+            var nextDiscontinuity=false;var fadeHead=false
+            var lastLeft=0;var lastRight=0
+            var reorder:AudioReorderBuffer?=null
             fun queued():Int=AudioQueuePolicy.queuedFrames(written,t.playbackHeadPosition)
+            fun updatePeak(counter:AtomicInteger,q:Int) {
+                while(true){val old=counter.get();if(q<=old||counter.compareAndSet(old,q))break}
+            }
             fun peak() {
-                val q=queued()+pendingFrames
-                while(true){val old=audioQueuePeak.get();if(q<=old||audioQueuePeak.compareAndSet(old,q))break}
+                val q=queued()
+                updatePeak(audioTrackPeak,q)
+                updatePeak(audioQueuePeak,q+pendingFrames+(reorder?.pendingFrames ?: 0))
             }
             fun removeHead() { head=(head+1)%capacity;count--;offset=0 }
             fun discardHead() {
                 val frames=(lengths[head]-offset)/4
                 pendingFrames-=frames;audioDiscard.addAndGet(frames);removeHead()
+                fadeHead=true
             }
             fun enqueue(bytes:ByteArray,from:Int,length:Int) {
                 val frames=length/4
-                while(count>0 && (count==capacity || queued()+pendingFrames+frames>AudioQueuePolicy.MAX_FRAMES))discardHead()
-                if(queued()+pendingFrames+frames>AudioQueuePolicy.MAX_FRAMES) {
-                    audioDiscard.addAndGet(frames);return
+                val reserve=reorder?.pendingFrames ?: 0
+                while(count>0 && (count==capacity || queued()+pendingFrames+frames+reserve>AudioQueuePolicy.MAX_FRAMES))discardHead()
+                if(queued()+pendingFrames+frames+reserve>AudioQueuePolicy.MAX_FRAMES) {
+                    audioDiscard.addAndGet(frames);nextDiscontinuity=true;return
                 }
                 val tail=(head+count)%capacity
                 bytes.copyInto(slots[tail],0,from,from+length)
-                lengths[tail]=length;count++;pendingFrames+=frames
+                lengths[tail]=length;discontinuities[tail]=nextDiscontinuity;nextDiscontinuity=false
+                count++;pendingFrames+=frames
                 if(!started && primeAt==0L)primeAt=SystemClock.elapsedRealtimeNanos()
                 peak()
             }
             fun pump() {
-                // Leave up to 10 ms of the 30 ms total budget for packet jitter.
                 while(count>0 && active.get() && audioRunning.get() && audioWanted) {
                     val remaining=lengths[head]-offset
-                    val allowed=minOf(remaining,(960-queued()).coerceAtLeast(0)*4)
+                    val allowed=minOf(remaining,(AudioQueuePolicy.TRACK_FRAMES-queued()).coerceAtLeast(0)*4)
                     if(allowed==0)break
+                    if(fadeHead || discontinuities[head]) {
+                        AudioPcmFade.blend(slots[head],offset,remaining,lastLeft,lastRight)
+                        fadeHead=false;discontinuities[head]=false
+                    }
                     val n=t.write(slots[head],offset,allowed,AudioTrack.WRITE_NON_BLOCKING)
                     if(n<0)throw IllegalStateException("AudioTrack.write: $n")
                     if(n==0)break
                     check(n%4==0)
+                    lastLeft=AudioPcmFade.sample(slots[head],offset+n-4)
+                    lastRight=AudioPcmFade.sample(slots[head],offset+n-2)
                     offset+=n;written+=n/4;pendingFrames-=n/4
                     if(offset==lengths[head])removeHead()
                     else { audioPartial.incrementAndGet();break }
                 }
                 if(!started && written>0L &&
-                    (queued()>=480 || SystemClock.elapsedRealtimeNanos()-primeAt>=20_000_000L)) {
+                    (queued()>=AudioQueuePolicy.PRIME_FRAMES || SystemClock.elapsedRealtimeNanos()-primeAt>=20_000_000L)) {
                     t.play();started=true
                 }
                 peak()
             }
             val b=ByteArray(Wire.MTU)
             val silence=ByteArray(960)
-            val p=DatagramPacket(b,b.size)
+            val packet=DatagramPacket(b,b.size)
             val header=ByteBuffer.wrap(b)
             var underruns=t.underrunCount
+            val order=AudioReorderBuffer(Wire.MTU-16,
+                deliver={bytes,from,length -> pump();enqueue(bytes,from,length)},
+                missing={missing ->
+                    audioMissing.addAndGet(missing)
+                    // Conceal only a bounded 5 ms gap; never accumulate a backlog
+                    // or insert seconds of silence after a network interruption.
+                    nextDiscontinuity=true
+                    if(missing==1 && queued()+pendingFrames<480) {
+                        enqueue(silence,0,silence.size)
+                        audioConcealed.addAndGet(240)
+                        nextDiscontinuity=true
+                    }
+                })
+            reorder=order
             android.util.Log.i("UDP-RDP","AudioTrack rate=${t.sampleRate}; channels=${t.channelCount}; bufferFrames=${t.bufferSizeInFrames}; performance=${t.performanceMode}")
             while(active.get() && audioRunning.get() && audioWanted) {
+                val now=SystemClock.elapsedRealtimeNanos()
+                order.expire(now)
                 pump()
-                val nextTimeout=if(count>0 || (!started && written>0L))2 else 20
+                if(started && now-lastDriftAt>=20_000_000L) {
+                    lastDriftAt=now
+                    drift.sample(queued()+pendingFrames+order.pendingFrames)?.let{setRate(it)}
+                }
+                val currentUnderruns=t.underrunCount
+                if(currentUnderruns>underruns) {
+                    audioUnderruns.addAndGet(currentUnderruns-underruns)
+                    nextDiscontinuity=true
+                }
+                underruns=currentUnderruns
+                val nextTimeout=if(started || count>0 || order.pendingFrames>0 || written>0L)2 else 20
                 if(timeout!=nextTimeout) { s.soTimeout=nextTimeout;timeout=nextTimeout }
-                p.length=b.size
-                try { s.receive(p) } catch(_:SocketTimeoutException) { continue }
-                if(p.address!=host || p.length<=16 || (p.length-16)%4!=0)continue
+                packet.length=b.size
+                try { s.receive(packet) } catch(_:SocketTimeoutException) { continue }
+                if(packet.address!=host || packet.length<=16 || (packet.length-16)%4!=0)continue
                 header.clear()
                 if(header.int!=Wire.MAGIC)continue
                 val seq=header.int
-                val stamp=header.long
-                val previous=lastSeq
-                val advance=if(previous==null)1 else seq-previous
-                if(advance<=0)continue
-                lastSeq=seq
-                if(previous!=null && advance>1)audioMissing.addAndGet((advance-1).coerceAtMost(10000))
-                val length=p.length-16
-                // A sender-clock excursion must not flush AudioTrack or discard
-                // the next valid packet. Bounded queue occupancy controls latency.
-                // Conceal only a single short gap when the queue is nearly empty.
-                if(advance==2 && queued()+pendingFrames<240 && length<=silence.size)
-                    enqueue(silence,0,length)
-                enqueue(b,16,length)
-                pump()
-                if(started && advance==1)drift.sample(queued()+pendingFrames)?.let{setRate(it)} else drift.reset()
-                val currentUnderruns=t.underrunCount
-                if(currentUnderruns-underruns>=10) {
-                    android.util.Log.d("UDP-RDP","Audio underruns=$currentUnderruns; pendingFrames=$pendingFrames; stamp=$stamp")
-                    underruns=currentUnderruns
+                header.long // sender monotonic timestamp; sequence drives reordering
+                when(order.offer(seq,b,16,packet.length-16,SystemClock.elapsedRealtimeNanos(),
+                    (AudioQueuePolicy.MAX_FRAMES-queued()-pendingFrames).coerceAtLeast(0))) {
+                    AudioReorderBuffer.Result.HELD -> audioReordered.incrementAndGet()
+                    AudioReorderBuffer.Result.LATE -> audioLate.incrementAndGet()
+                    else -> Unit
                 }
+                pump()
             }
         } catch(e:Exception) { if(active.get() && audioRunning.get() && audioWanted) android.util.Log.w("UDP-RDP","Audio playback",e) }
-        finally { audio?.close();audio=null;audioRate.set(48000);runCatching { track?.stop() }; runCatching { track?.release() } }
+        finally { audio?.close();audio=null;audioRate.set(48000);audioTrackBuffer.set(0);runCatching { track?.stop() }; runCatching { track?.release() } }
     }
 }
 

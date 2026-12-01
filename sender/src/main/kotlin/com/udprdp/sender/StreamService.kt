@@ -298,7 +298,11 @@ class StreamService:Service() {
                     host=InetAddress.getByName(i.getStringExtra("ip"))
                     control=Wire.socket().apply { soTimeout=10 }
                     if(i.getStringExtra("transport")=="legacy") video=Wire.socket().apply { sendBufferSize=512*1024 }
-                    audioSocket=Wire.socket()
+                    audioSocket=Wire.socket().apply {
+                        // EF is a best-effort hint; AP/driver may ignore or remap it.
+                        runCatching { trafficClass=0xb8 }
+                        runCatching { sendBufferSize=16*1024 }
+                    }
                     if(active.get()) {
                         networkReady=true
                         scheduleConfiguration(if(wantedW>0)wantedW else bounds.width(),if(wantedH>0)wantedH else bounds.height())
@@ -367,7 +371,9 @@ class StreamService:Service() {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE,initialBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE,fps); setInteger(MediaFormat.KEY_OPERATING_RATE,requestedOperatingRate)
-            setFloat("max-fps-to-encoder",fps.toFloat())
+            // Allow small timestamp jitter around the negotiated cadence; an exact
+            // vendor throttle at 60 can reject alternate slightly-early 60 Hz frames.
+            setFloat("max-fps-to-encoder",fps.toFloat()+1f)
             // Native streaming does not need synthetic repeats of a static screen.
             // Avoid feeding potentially old timestamps back through the source age guard.
             if(i.getStringExtra("transport") in listOf("tcp","legacy"))
@@ -451,7 +457,10 @@ class StreamService:Service() {
             d.surface=input
             attachedGeneration=gen;attachedAtMs=SystemClock.elapsedRealtime()
             requestSync.set(true)
-            sessionReport?.noteEncoder("Capture surface attached after decoder ACK",gen)
+            sessionReport?.noteEncoder("Capture surface attached after decoder ACK; physicalRefresh="+
+                runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()+
+                "; virtualRefresh="+runCatching { d.display.refreshRate }.getOrNull()+
+                "; requestedFps="+spec?.fps,gen)
         }.onFailure { fail(it) }
     }
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val outputNs:Long,val dequeueWaitUs:Long)
@@ -938,6 +947,10 @@ class StreamService:Service() {
                 val packet=DatagramPacket(bytes,0,requireNotNull(host),Wire.AUDIO)
                 var filled=0
                 var failures=0
+                var windowPackets=0;var windowErrors=0;var maxGapUs=0L;var lastSendNs=0L
+                var windowStart=SystemClock.elapsedRealtimeNanos()
+                sessionReport?.noteEncoder("Audio UDP trafficClass="+runCatching { audioSocket?.trafficClass }.getOrNull()+
+                    "; sendBuffer="+runCatching { audioSocket?.sendBufferSize }.getOrNull(),spec?.generation ?: generation)
                 while(active.get() && token==audioToken) {
                     val n=record.read(pcm,filled,pcm.size-filled,AudioRecord.READ_BLOCKING)
                     if(n<0)break
@@ -959,7 +972,16 @@ class StreamService:Service() {
                         packet.length=bytes.size
                         val sent=runCatching { requireNotNull(audioSocket).send(packet) }.isSuccess
                         if(sent && connected)muteLocalVolume()
-                        if(!sent)failures++
+                        if(!sent){failures++;windowErrors++}
+                        else {
+                            val sentAt=SystemClock.elapsedRealtimeNanos()
+                            if(lastSendNs>0)maxGapUs=maxOf(maxGapUs,(sentAt-lastSendNs)/1000)
+                            lastSendNs=sentAt;windowPackets++
+                            if(sentAt-windowStart>=1_000_000_000L) {
+                                sessionReport?.noteEncoder("AudioTX dtMs=${(sentAt-windowStart)/1_000_000}; packets=$windowPackets; errors=$windowErrors; maxGapUs=$maxGapUs",spec?.generation ?: generation)
+                                windowStart=sentAt;windowPackets=0;windowErrors=0;maxGapUs=0
+                            }
+                        }
                     }
                 }
                 if(failures>0)sessionReport?.noteEncoder("Audio UDP send errors=$failures",spec?.generation ?: generation)

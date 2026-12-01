@@ -348,7 +348,10 @@ struct Engine {
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
         const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
         const int64_t rate=smooth?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
-        const size_t batchLimit=(gentle||Clock::now()<socketPressureUntil)?4:TX_BATCH;
+        // Large access units otherwise monopolize a burst of Wi-Fi airtime.
+        // Keep the existing rate/deadline/FEC, but interleave audio-friendly
+        // four-datagram batches on large frames as well as pressure events.
+        const size_t batchLimit=(gentle||n>=64*1024||Clock::now()<socketPressureUntil)?4:TX_BATCH;
         if(gentle)txSmoothFrames++;else txFastFrames++;
         txPacingRateMbps=rate/1000000;txBatchSize=batchLimit;
         std::array<std::array<uint8_t,HEADER>,TX_BATCH> batch{};
