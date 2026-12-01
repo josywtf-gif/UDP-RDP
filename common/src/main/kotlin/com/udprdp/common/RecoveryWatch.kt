@@ -16,20 +16,22 @@ class RecoveryWatch {
     private var latestDemand=0L
     private var demandChanges=0
     private var stalledSince:Long?=null
+    private var explicitBlockedSince:Long?=null
     fun reset(now:Long) {
         lastControl=now;initialPictureSince=now;remoteLostSince=null;lastRender=0;lastSequence=null;demandSince=null
-        latestDemand=0;demandChanges=0;stalledSince=null
+        latestDemand=0;demandChanges=0;stalledSince=null;explicitBlockedSince=null
     }
     /** A retry before the first picture must not extend the 15 second deadline. */
     fun nextGeneration(now:Long) {
-        val pending=lastRender==0L
-        val previous=initialPictureSince
+        val previous=stalledSince ?: explicitBlockedSince ?: if(lastRender==0L)initialPictureSince else now
+        val blocked=explicitBlockedSince
         reset(now)
-        if(pending)initialPictureSince=previous
+        initialPictureSince=previous
+        explicitBlockedSince=blocked
     }
     /** Restarting the decoder cannot buy a new timeout for an existing stall. */
     fun retryPlayback(now:Long) {
-        val started=stalledSince ?: if(lastRender==0L)initialPictureSince else now
+        val started=stalledSince ?: explicitBlockedSince ?: if(lastRender==0L)initialPictureSince else now
         reset(now)
         initialPictureSince=started
     }
@@ -39,8 +41,10 @@ class RecoveryWatch {
             lastRender=at;demandSince=null;demandChanges=0;stalledSince=null
         }
     }
-    fun heartbeat(now:Long,sequence:Long?,renderAt:Long,probe:Boolean,ackSilenceMs:Long=0) {
+    fun heartbeat(now:Long,sequence:Long?,renderAt:Long,probe:Boolean,ackSilenceMs:Long=0,sourceBlocked:Boolean=false) {
         lastControl=now;rendered(renderAt)
+        if(sourceBlocked && !probe) { if(explicitBlockedSince==null)explicitBlockedSince=now }
+        else explicitBlockedSince=null
         remoteLostSince=if(ackSilenceMs>=SHOW_MS) minOf(remoteLostSince ?: now,now-ackSilenceMs.coerceAtMost(TIMEOUT_MS)) else null
         if(probe) {
             initialPictureSince=now
@@ -58,6 +62,8 @@ class RecoveryWatch {
     }
     fun status(now:Long,renderAt:Long):State {
         rendered(renderAt)
+        val blocked=explicitBlockedSince
+        if(stalledSince==null && blocked!=null && now-blocked>=SHOW_MS && (lastRender==0L || now-lastRender>=SHOW_MS))stalledSince=blocked
         val since=demandSince
         if(stalledSince==null && since!=null && demandChanges>=2 &&
             now-since>=SHOW_MS && now-latestDemand<=1000)stalledSince=since

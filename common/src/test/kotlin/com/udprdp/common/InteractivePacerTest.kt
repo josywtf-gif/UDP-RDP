@@ -32,6 +32,15 @@ class InteractivePacerTest {
         val now=next*1000+20_000_000L
         assertEquals(now,p.target(now,next,20_000_000L,false))
     }
+    @Test fun singleMissingSourceFrameKeepsPhase() {
+        val p=InteractivePacer(60)
+        repeat(10){i-> val pts=1_000_000L+i*16_667L;p.target(pts*1000+20_000_000L,pts,20_000_000L,false)}
+        val pts=1_000_000L+11*16_667L
+        val late=pts*1000+30_000_000L
+        assertEquals(late,p.target(late,pts,20_000_000L,false))
+        val next=pts+16_667L;val early=next*1000+15_000_000L
+        assertEquals(early+5_000_000L,p.target(early,next,20_000_000L,false))
+    }
     @Test fun fecPressureIsNormalizedWithinWindow(){
         assertFalse(FecPressurePolicy.alert(7,100))
         assertFalse(FecPressurePolicy.alert(8,1500))

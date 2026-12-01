@@ -47,6 +47,18 @@ class RecoveryWatchTest {
         assertFalse(w.status(15349,0).expired)
         assertTrue(w.status(15350,0).expired)
     }
+    @Test fun blockedSourceWithFrozenSequenceExpiresAcrossGenerations() {
+        val w=RecoveryWatch();w.reset(100)
+        w.heartbeat(100,7,100,false)
+        w.heartbeat(200,7,100,false,sourceBlocked=true)
+        w.heartbeat(1700,7,100,false,sourceBlocked=true)
+        assertTrue(w.status(1700,100).videoStalled)
+        w.nextGeneration(2000)
+        w.heartbeat(15000,0,0,false,sourceBlocked=true)
+        assertFalse(w.status(15000,0).expired)
+        w.heartbeat(15200,0,0,false,sourceBlocked=true)
+        assertTrue(w.status(15200,0).expired)
+    }
     @Test fun asymmetricControlLoss() {
         val w=RecoveryWatch();w.reset(100)
         w.heartbeat(2100,1,200,false,2000)

@@ -4,13 +4,13 @@ import org.junit.Test
 class ContinuityBudgetTest {
     @Test fun audioBudgetGrowsOnlyOnStarvationAndShrinksSlowly() {
         val b=AudioPlayoutBudget()
-        assertEquals(1440,b.update(0,false))
-        assertEquals(1680,b.update(10,true))
-        assertEquals(1680,b.update(100,true))
-        assertEquals(1920,b.update(1100,true))
-        assertEquals(1920,b.update(15000,false))
-        assertEquals(1680,b.update(16100,false))
-        assertEquals(1440,b.update(21100,false))
+        assertEquals(960,b.update(0,false))
+        assertEquals(1200,b.update(10,true))
+        assertEquals(1200,b.update(100,true))
+        assertEquals(1440,b.update(1100,true))
+        assertEquals(1440,b.update(15000,false))
+        assertEquals(1200,b.update(16100,false))
+        assertEquals(960,b.update(21100,false))
     }
     @Test fun emergencyRequiresEvidenceAndReturnsToPreset() {
         val g=EmergencyRateGovernor(12000000,4000000)

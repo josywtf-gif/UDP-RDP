@@ -10,14 +10,20 @@ class InteractivePacer(fps:Int) {
     private var stable=0
     private var highRun=0
     private var lowRun=0
-    fun reset(){previousPts=-1;phase=Long.MIN_VALUE;stable=0;highRun=0;lowRun=0}
+    private var irregularRun=0
+    fun reset(){previousPts=-1;phase=Long.MIN_VALUE;stable=0;highRun=0;lowRun=0;irregularRun=0}
     fun target(now:Long,ptsUs:Long,remainingNs:Long,late:Boolean):Long {
         val step=if(previousPts>=0)ptsUs-previousPts else 0L
         previousPts=ptsUs
         val offset=now-ptsUs*1000
-        if(phase==Long.MIN_VALUE || step !in (periodUs*3/4)..(periodUs*5/4)) {
-            phase=offset;stable=0;highRun=0;lowRun=0;return now
+        if(phase==Long.MIN_VALUE || step<=0 || step>periodUs*4) {
+            phase=offset;stable=0;highRun=0;lowRun=0;irregularRun=0;return now
         }
+        if(step !in (periodUs*3/4)..(periodUs*5/4)) {
+            if(++irregularRun>=3){phase=offset;stable=0;highRun=0;lowRun=0;irregularRun=0}
+            return now
+        }
+        irregularRun=0
         if(late)return now
         stable=minOf(4,stable+1)
         val error=offset-phase

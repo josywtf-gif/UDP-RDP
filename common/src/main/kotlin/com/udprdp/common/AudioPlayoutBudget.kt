@@ -1,10 +1,10 @@
 package com.udprdp.common
 
 /** Grow only after actual starvation, not after a single delayed datagram.
- * Hardware target starts at 30 ms; software plus hardware never intentionally
+ * Hardware target starts at 20 ms; software plus hardware never intentionally
  * exceeds 45 ms. Shrink slowly after a quiet interval. */
 class AudioPlayoutBudget {
-    companion object { const val MAX_FRAMES=2160; const val MIN_TARGET=1440; const val MAX_TARGET=1920 }
+    companion object { const val MAX_FRAMES=2160; const val MIN_TARGET=960; const val MAX_TARGET=1440 }
     var targetFrames=MIN_TARGET
         private set
     private var lastStarved:Long?=null

@@ -3,10 +3,10 @@ package com.udprdp.common
 /** Bound source backlog without breaking the encoded reference chain. */
 class SourceAgeGuard(fps: Int) {
     private val limitUs = maxOf(120_000L, 6_000_000L / fps.coerceAtLeast(1))
-    var waitingFresh = false
+    @Volatile var waitingFresh = false
         private set
     enum class Action { PASS, RESET, DROP, RESUME }
-    fun observe(ageUs: Long?): Action {
+    fun observe(ageUs: Long?, key: Boolean = false): Action {
         if(ageUs == null) return if(waitingFresh) Action.DROP else Action.PASS
         if(ageUs > limitUs) {
             if(waitingFresh) return Action.DROP
@@ -15,7 +15,7 @@ class SourceAgeGuard(fps: Int) {
         }
         if(waitingFresh) {
             // Hysteresis: don't resume while the backlog is still substantial.
-            if(ageUs > limitUs / 2) return Action.DROP
+            if(ageUs > limitUs * 3 / 4 && !key) return Action.DROP
             waitingFresh = false
             return Action.RESUME
         }
@@ -40,21 +40,12 @@ class SourceAgeWindow {
     }
 }
 
-/** Persistent source backlog, not network loss. An isolated slow frame must not recreate
- * the encoder. After a rebuild allow the capture pipeline to settle before another. */
+/** Wall-clock recovery, even when codec output stops. */
 class SourceRecoveryPolicy {
-    private var since:Long?=null
-    private var last:Long?=null
-    private var count=0
-    @Synchronized fun resetWindow() { since=null;last=null;count=0 }
-    @Synchronized fun observe(now:Long,waitingFresh:Boolean,ageUs:Long?,lastRecoveryMs:Long?):Boolean {
-        if(!waitingFresh || ageUs==null) { resetWindow();return false }
-        if(last?.let { now-it>250 }!=false) { since=now;count=0 }
-        last=now;count++
-        val severe=ageUs>=250_000L
-        val duration=now-(since ?: now)
-        val cooldown=if(severe) 8_000L else 12_000L
-        return count>=8 && duration>=(if(severe) 400L else 900L) &&
-            lastRecoveryMs?.let { now-it>=cooldown }!=false
+    companion object { const val COOLDOWN_MS=2000L }
+    fun shouldRestart(now:Long,blockedSince:Long,ageUs:Long,lastRecoveryMs:Long?,attachedAt:Long):Boolean {
+        if(blockedSince<=0 || attachedAt<=0 || now-attachedAt<500L)return false
+        return now-blockedSince>=(if(ageUs>=250_000L)400L else 900L) &&
+            lastRecoveryMs?.let{now-it>=COOLDOWN_MS}!=false
     }
 }

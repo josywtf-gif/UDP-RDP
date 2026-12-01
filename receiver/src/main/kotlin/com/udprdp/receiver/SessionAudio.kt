@@ -102,7 +102,7 @@ class SessionAudio(private val host:InetAddress) {
                 .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,AudioPlayoutBudget.MAX_FRAMES*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
             val t=track
             check(t.state==AudioTrack.STATE_INITIALIZED)
-            runCatching { t.setBufferSizeInFrames(AudioPlayoutBudget.MAX_TARGET) }
+            runCatching { t.setBufferSizeInFrames(AudioPlayoutBudget.MAX_FRAMES) }
             audioTrackBuffer.set(t.bufferSizeInFrames);audioTrackPerformance.set(t.performanceMode)
             audioRateSupported.set(1)
             val budget=AudioPlayoutBudget()
@@ -181,7 +181,7 @@ class SessionAudio(private val host:InetAddress) {
                 }
                 if(started && now-lastDrift>=20_000_000L) {
                     lastDrift=now
-                    drift.sample((total-target+1440).coerceAtLeast(0))?.let { rate ->
+                    drift.sample((total-target+1680).coerceAtLeast(0))?.let { rate ->
                         if(audioRateSupported.get()==1 && rate!=audioRate.get()) {
                             if(runCatching{t.setPlaybackRate(rate)}.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
                             else audioRateSupported.set(0)
