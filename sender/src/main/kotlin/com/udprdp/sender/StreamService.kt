@@ -814,6 +814,8 @@ class StreamService:Service() {
                     var lease:VideoBufferPool.Lease?=null
                     var transferred=false
                     var completeFrameBytes=0
+                    var outputRecorded=false
+                    var firstOutputMs:Long?=null
                     try {
                     try {
                         var b=codecCall("getOutputBuffer") { codec.getOutputBuffer(index) } ?: continue
@@ -855,28 +857,17 @@ class StreamService:Service() {
                         if(reportEnabled)maxCounter(copyMaxUs,((System.nanoTime()-copyStart)/1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                     } finally {
                         codecCall("releaseOutputBuffer") { codec.releaseOutputBuffer(index,false) }
-                        // Return the hardware output buffer before taking telemetry locks
-                        // or scheduling source recovery, including frames rejected downstream.
+                        // Publish source progress immediately after returning the hardware buffer.
+                        // Report/health bookkeeping must not delay handing the AU to the TX FIFO.
                         if(completeFrameBytes>0) {
+                            val outputAtMs=SystemClock.elapsedRealtime()
                             if(firstSourceOutputGeneration!=currentSpec.generation) {
                                 firstSourceOutputGeneration=currentSpec.generation
-                                sessionReport?.noteEncoder("FirstSourceOutput: attachToOutputMs=${SystemClock.elapsedRealtime()-attachedAtMs}; ptsAgeUs=${if(validAge)deltaUs else -1L}",currentSpec.generation)
+                                firstOutputMs=outputAtMs-attachedAtMs
                             }
                             encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,completeFrameBytes)
-                            sourceProgress.incrementAndGet();lastEncoderOutputMs=SystemClock.elapsedRealtime()
-                            val available=callbacks?.lastAvailableNs ?: 0L
-                            val callbackUs=if(available>0L && drainedNs>=available) (drainedNs-available)/1000L else -1L
-                            if(reportEnabled) {
-                                ageWindow.add(if(validAge)deltaUs else null,false)
-                                if(callbackUs>=0)callbackDrainWindow.add(callbackUs,false)
-                            }
-                            if(guardEnabled && attachedGeneration==currentSpec.generation && attachedAtMs>0L &&
-                                SystemClock.elapsedRealtime()-attachedAtMs>=3000L) {
-                                sourceHealth.observe(drainedNs/1000L,info.presentationTimeUs,callbackUs)?.let { health ->
-                                    if(reportEnabled)sessionReport?.noteEncoder("SourceHealth: frames=${health.frames}; valid=${health.valid}; old=${health.old}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; outputSpanUs=${health.outputSpanUs}; ptsSpanUs=${health.ptsSpanUs}; maxOutputGapUs=${health.maxOutputGapUs}; maxPtsGapUs=${health.maxPtsGapUs}; backwards=${health.backwards}; callbackMaxUs=${health.callbackMaxUs}; severeWindows=${health.severeWindows}",currentSpec.generation)
-                                    if(health.severeWindows>=SourceHealthMonitor.RECOVERY_WINDOWS)handler.post { recoverSlowSource(token,currentSpec.generation,health) }
-                                }
-                            } else sourceHealth.reset()
+                            sourceProgress.incrementAndGet();lastEncoderOutputMs=outputAtMs
+                            outputRecorded=true
                         }
                     }
                     val payload=checkNotNull(lease)
@@ -913,7 +904,29 @@ class StreamService:Service() {
                     true
                     }
                     if(!accepted)continue
-                    } finally { if(!transferred)lease?.close() }
+                    } finally {
+                        if(!transferred)lease?.close()
+                        // The AU has been handed off (or rejected) and the codec buffer
+                        // released. Keep measuring rejected complete frames as before.
+                        if(outputRecorded) {
+                            firstOutputMs?.let { ms ->
+                                sessionReport?.noteEncoder("FirstSourceOutput: attachToOutputMs=${ms}; ptsAgeUs=${if(validAge)deltaUs else -1L}",currentSpec.generation)
+                            }
+                            val available=callbacks?.lastAvailableNs ?: 0L
+                            val callbackUs=if(available>0L && drainedNs>=available) (drainedNs-available)/1000L else -1L
+                            if(reportEnabled) {
+                                ageWindow.add(if(validAge)deltaUs else null,false)
+                                if(callbackUs>=0)callbackDrainWindow.add(callbackUs,false)
+                            }
+                            if(guardEnabled && attachedGeneration==currentSpec.generation && attachedAtMs>0L &&
+                                SystemClock.elapsedRealtime()-attachedAtMs>=3000L) {
+                                sourceHealth.observe(drainedNs/1000L,info.presentationTimeUs,callbackUs)?.let { health ->
+                                    if(reportEnabled)sessionReport?.noteEncoder("SourceHealth: frames=${health.frames}; valid=${health.valid}; old=${health.old}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; outputSpanUs=${health.outputSpanUs}; ptsSpanUs=${health.ptsSpanUs}; maxOutputGapUs=${health.maxOutputGapUs}; maxPtsGapUs=${health.maxPtsGapUs}; backwards=${health.backwards}; callbackMaxUs=${health.callbackMaxUs}; severeWindows=${health.severeWindows}",currentSpec.generation)
+                                    if(health.severeWindows>=SourceHealthMonitor.RECOVERY_WINDOWS)handler.post { recoverSlowSource(token,currentSpec.generation,health) }
+                                }
+                            } else sourceHealth.reset()
+                        }
+                    }
                 }
             }
         } catch(e:Exception) {
