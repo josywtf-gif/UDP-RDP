@@ -117,41 +117,53 @@ class StreamService:Service() {
     private fun offers(w:Int,h:Int):List<EncoderChoice> {
         val i=requireNotNull(options)
         val locked=lockedProfile
-        val requested=locked?.mode?.mime ?: i.getStringExtra("codec") ?: "video/avc"
+        val requested=i.getStringExtra("codec") ?: "video/avc"
         val resolution=StreamResolution.fromShortEdge(i.getIntExtra("shortEdge",1080))
         val fps=locked?.mode?.fps ?: i.getIntExtra("fps",60)
         val bitrate=locked?.bitrate ?: i.getIntExtra("bitrate",12_000_000).coerceIn(2_000_000,50_000_000)
+        val ideal=resolution.dimensions(w,h)
+        // Rotation already creates a new generation. Recheck the requested
+        // size/codec for the new orientation; a portrait-only limitation must
+        // not force an unnecessary downgrade in a landscape game.
+        val requestedShort=minOf(ideal.width,ideal.height)
+        val tiers=CompatibleVideoSizes.shortEdges(w,h,requestedShort)
+        val mimes=CompatibleVideoSizes.codecOrder(requested)
         val encoders=CodecNegotiation.hardware(true)
         val result=ArrayList<EncoderChoice>()
-        val mime=requested
-        val rate=fps
-        val ideal=resolution.dimensions(w,h)
-        require(ideal.width in 16..4096 && ideal.height in 16..4096) {
-            "Разрешение ${ideal.width}×${ideal.height} вне диапазона протокола. Выберите меньший пресет."
-        }
-        run {
-            for(info in encoders.sortedByDescending {
-                CodecNegotiation.performanceScore(it,VideoMode(mime,ideal.width,ideal.height,rate))
-            }) {
+        // Gather at most two distinct aligned sizes per codec per tier.
+        // Ranking is resolution first, then the requested codec, then hardware
+        // performance points. Every offered tuple has passed the real size/rate
+        // and bitrate checks on this sender; the receiver independently agrees.
+        for(short in tiers) for(mime in mimes) {
+            val candidates=ArrayList<EncoderChoice>()
+            for(info in encoders) {
                 if(!info.supportedTypes.any { it.equals(mime,true) })continue
-                val choice=runCatching {
+                runCatching {
                     val vc=info.getCapabilitiesForType(mime).videoCapabilities
-                    val size=resolution.dimensions(w,h,vc.widthAlignment,vc.heightAlignment)
-                    val mode=VideoMode(mime,size.width,size.height,rate)
-                    if(size.width !in 16..4096 || size.height !in 16..4096)return@runCatching null
-                    EncoderChoice(info,mode).takeIf { CodecNegotiation.supports(info,mode) &&
-                        bitrate in vc.bitrateRange.lower..vc.bitrateRange.upper }
-                }.getOrNull() ?: continue
-                if(result.none { it.mode==choice.mode })result.add(choice)
-                // Include other aligned dimensions, but avoid duplicate codec aliases.
-                if(result.size>=48)return result
+                    if(bitrate !in vc.bitrateRange.lower..vc.bitrateRange.upper)return@runCatching
+                    for(size in CompatibleVideoSizes.aligned(w,h,short,vc.widthAlignment,vc.heightAlignment)) {
+                        val mode=VideoMode(mime,size.width,size.height,fps)
+                        if(size.width in 16..4096 && size.height in 16..4096 && CodecNegotiation.supports(info,mode))
+                            candidates.add(EncoderChoice(info,mode))
+                    }
+                }
+            }
+            val ranked=candidates.sortedWith(compareByDescending<EncoderChoice> {
+                it.mode.width.toLong()*it.mode.height
+            }.thenByDescending { CodecNegotiation.performanceScore(it.info,it.mode) })
+            var added=0
+            for(choice in ranked) {
+                if(result.any{it.mode==choice.mode})continue
+                result.add(choice)
+                if(result.size>=CodecNegotiation.MAX_MODES)return result
+                if(++added>=2)break
             }
         }
         return result
     }
     private fun negotiate(w:Int,h:Int):Negotiated {
         val available=offers(w,h)
-        check(available.isNotEmpty()) { "Аппаратный кодер не поддерживает выбранные параметры. Выберите другой пресет или кодек." }
+        check(available.isNotEmpty()) { "Источник: ни один аппаратный AVC/HEVC кодер не поддерживает ${w}×${h} с выбранными FPS и битрейтом, включая совместимые размеры. Попробуйте меньший FPS." }
         val target=requireNotNull(host)
         val nonce=UUID.randomUUID().toString()
         val modes=org.json.JSONArray()
@@ -176,11 +188,11 @@ class StreamService:Service() {
                 val accepted=reply.optJSONArray("accepted") ?: continue
                 val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
                 val acceptedIndices=available.indices.filter { it in indices }
-                // All offered modes have the requested codec, FPS and source-relative resolution.
-                // Only codec-required alignment may differ; no quality fallback.
+                // Prefer the requested resolution/codec. All alternatives retain
+                // the selected FPS and bitrate, with no mid-session adaptation.
                 val choice=acceptedIndices.firstOrNull()
-                    ?: error("Приёмник не поддерживает выбранные параметры. Выберите другой пресет или кодек.")
-                return Negotiated(available[choice],"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice")
+                    ?: error("Приёмник не поддерживает ни один из ${available.size} совместимых режимов источника с выбранными FPS. Попробуйте меньший FPS.")
+                return Negotiated(available[choice],"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}")
             }
         }
         error("Нет подтверждения совместимых видеорежимов от приёмника")
@@ -203,10 +215,25 @@ class StreamService:Service() {
             handler.post {
                 configurationInFlight=false
                 if(!active.get()||serial!=configurationSerial)return@post
+                // The orientation can change while capability queries are in flight.
+                // Ignore both stale successes and stale failures before locking a mode.
+                if(wantedW!=w || wantedH!=h) {
+                    scheduleConfiguration(wantedW,wantedH);return@post
+                }
                 result.onSuccess { (choice,profile,detail) ->
+                    val previous=lockedProfile
                     lockedProfile=profile
-                    if(wantedW!=w || wantedH!=h) {
-                        scheduleConfiguration(wantedW,wantedH);return@onSuccess
+                    if(previous==null || previous.mode.mime!=choice.mode.mime ||
+                        minOf(previous.mode.width,previous.mode.height)!=minOf(choice.mode.width,choice.mode.height)) {
+                        val opts=requireNotNull(options)
+                        val desired=StreamResolution.fromShortEdge(opts.getIntExtra("shortEdge",1080)).dimensions(w,h)
+                        val wantedShort=minOf(desired.width,desired.height)
+                        val actualShort=minOf(choice.mode.width,choice.mode.height)
+                        if(actualShort.toLong()*100<wantedShort.toLong()*98 || choice.mode.mime!=(opts.getStringExtra("codec") ?: "video/avc")) {
+                            val codecLabel=if(choice.mode.mime=="video/hevc")"HEVC" else "AVC"
+                            val notice="Совместимый режим: ${choice.mode.width}×${choice.mode.height} · ${choice.mode.fps} FPS · $codecLabel"
+                            main.post { if(active.get())android.widget.Toast.makeText(this,notice,android.widget.Toast.LENGTH_LONG).show() }
+                        }
                     }
                     selectedEncoder=choice
                     startupStatus="Подготовка видео…"

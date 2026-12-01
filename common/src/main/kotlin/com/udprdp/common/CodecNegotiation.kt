@@ -19,6 +19,7 @@ data class VideoMode(val mime:String,val width:Int,val height:Int,val fps:Int) {
 }
 object CodecNegotiation {
     const val SCHEMA=1
+    const val MAX_MODES=48
     fun hardware(encoder:Boolean):List<MediaCodecInfo> =
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter {
             it.isEncoder==encoder && it.isHardwareAccelerated && !it.isSoftwareOnly
@@ -40,7 +41,7 @@ object CodecNegotiation {
     fun answer(request:JSONObject,decoders:List<MediaCodecInfo>):JSONObject {
         val modes=request.optJSONArray("modes")
         val accepted=JSONArray()
-        if(modes!=null)for(index in 0 until minOf(modes.length(),48)) {
+        if(modes!=null)for(index in 0 until minOf(modes.length(),MAX_MODES)) {
             val mode=VideoMode.from(modes.optJSONArray(index)) ?: continue
             if(decoders.any { supports(it,mode) })accepted.put(index)
         }

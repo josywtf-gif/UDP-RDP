@@ -68,6 +68,9 @@ class AdaptiveRenderTest {
         val stats=d.snapshot()
         assertEquals(240.0,stats[8]!!,0.0)
         assertEquals(0.0,stats[11]!!,0.0)
-        assertEquals(60.0,stats[7]!!,0.001)
+        // The vendor delivered all callbacks, but two seconds too late for reliable live cadence.
+        assertNull(stats[7])
+        assertNull(stats[0])
+        assertEquals(100.0,stats[12]!!,0.001)
     }
 }
