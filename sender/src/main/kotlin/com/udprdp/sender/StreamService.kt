@@ -45,8 +45,23 @@ class StreamService:Service() {
     private var encodeThread:Thread?=null
     private var encoderOutput:EncoderOutput?=null
     private var asyncRejected=false
-    private var recoveryAsync=false
-    private var recoveryHeadroom=false
+    @Volatile private var activeNativeTx:NativeVideo?=null
+    @Volatile private var sourceRecoveryAttempts=0
+    @Volatile private var lastEncoderOutputMs=0L
+    @Volatile private var codecCallStartedMs=0L
+    private val sourceWatch=object:Runnable {
+        override fun run() {
+            if(!active.get())return
+            val now=SystemClock.elapsedRealtime()
+            val call=codecCallStartedMs
+            if(call>0 && now-call>=2500 && attachedGeneration!=0) {
+                sourceBlockedSince.compareAndSet(0,call)
+                sessionReport?.noteEncoder("Codec call stuck ms=${now-call}; lastOutputMs=$lastEncoderOutputMs",generation)
+                fail(IllegalStateException("Аппаратный кодер не отвечает"));return
+            }
+            handler.postDelayed(this,250)
+        }
+    }
     private val sourceBlockedSince=AtomicLong()
     private val sourceProgress=AtomicLong()
     private val staleDrops=AtomicInteger()
@@ -208,6 +223,13 @@ class StreamService:Service() {
         }
         error("Нет подтверждения совместимых видеорежимов от приёмника")
     }
+    private var pendingResize:Runnable?=null
+    private fun debounceResize(w:Int,h:Int) {
+        if(w<=0||h<=0)return
+        pendingResize?.let { handler.removeCallbacks(it) }
+        val task=Runnable { pendingResize=null; if(active.get() && (wantedW!=w || wantedH!=h))scheduleConfiguration(w,h) }
+        pendingResize=task;handler.postDelayed(task,180)
+    }
     private fun scheduleConfiguration(w:Int,h:Int) {
         if(!active.get() || w<=0 || h<=0)return
         wantedW=w;wantedH=h
@@ -267,7 +289,7 @@ class StreamService:Service() {
     private val callback=object:MediaProjection.Callback() {
         override fun onStop() { if(active.get()){ endReason="Захват экрана остановлен системой или пользователем";main.post { if(!destroyed.get())stopSelf() } } }
         override fun onCapturedContentResize(width:Int,height:Int) {
-            if(active.get() && (wantedW!=width || wantedH!=height)) scheduleConfiguration(width,height)
+            if(active.get()) debounceResize(width,height)
         }
     }
     override fun onBind(i:Intent?)=null
@@ -372,7 +394,10 @@ class StreamService:Service() {
         attachedGeneration=0;attachedAtMs=0L
         encoderToken++; acknowledged=false; connected=false; requestSync.set(false); confirmedLossSync.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
-        encodeThread?.join()
+        activeNativeTx?.cancel()
+        encodeThread?.join(1500)
+        check(encodeThread?.isAlive!=true) { "Предыдущий кодер не завершился безопасно" }
+        encodeThread=null;codecCallStartedMs=0L;lastEncoderOutputMs=0L
         sentPayloadBytes.set(0)
         if(!active.get())return
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
@@ -388,7 +413,7 @@ class StreamService:Service() {
         sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
         // Operating rate is a resource/performance hint, not the capture frame rate.
         // Opt-in only: some codecs advertise high-rate support but reject the hint.
-        val requestedOperatingRate=if((i.getBooleanExtra("encoder_headroom",false)||recoveryHeadroom) &&
+        val requestedOperatingRate=if(i.getBooleanExtra("encoder_headroom",false) &&
             runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
         var configuredOperatingRate=requestedOperatingRate
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
@@ -428,7 +453,7 @@ class StreamService:Service() {
             } catch(e:Exception) { runCatching { c.release() };callbacks?.close();throw e }
         }
         fun configure():MediaCodec {
-            if((i.getBooleanExtra("asyncEncoder",false)||recoveryAsync)&&!asyncRejected){
+            if(i.getBooleanExtra("asyncEncoder",false)&&!asyncRejected){
                 try{return configureAttempt(true)}catch(e:Exception){
                     asyncRejected=true
                     sessionReport?.noteEncoder("Async configure rejected; synchronous fallback: ${e.message}",generation+1)
@@ -480,6 +505,7 @@ class StreamService:Service() {
             val d=requireNotNull(display);val input=requireNotNull(surface)
             d.surface=input
             attachedGeneration=gen;attachedAtMs=SystemClock.elapsedRealtime()
+            handler.removeCallbacks(sourceWatch);handler.post(sourceWatch)
             requestSync.set(true)
             sessionReport?.noteEncoder("Capture surface attached after decoder ACK; physicalRefresh="+
                 runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()+
@@ -533,6 +559,7 @@ class StreamService:Service() {
             var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
                 if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true)
+                activeNativeTx=native
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
                     if(currentSpec.isNativeUdp && at-nativeStatsAt>=1000){
@@ -554,13 +581,14 @@ class StreamService:Service() {
                     }
                     maxQueueMs=maxOf(maxQueueMs,(start-unit.queuedNs)/1_000_000L)
                     maxCounter(sendQueueMaxUs,((start-unit.queuedNs)/1000).toInt())
+                    val wireFlags=if(key && workerNeedsKey) unit.flags or Wire.DISCONTINUITY else unit.flags
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
                     val sent=try {
-                        if(native!=null) native.sendDirect(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.payload.buffer,unit.payload.size,unit.bitrate,fecLevel,(smoothPackets || SystemClock.elapsedRealtime()<localPressureUntil) && start-unit.queuedNs<8_000_000L && sendQueue.isEmpty())
+                        if(native!=null) native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,unit.payload.buffer,unit.payload.size,unit.bitrate,fecLevel,(smoothPackets || SystemClock.elapsedRealtime()<localPressureUntil) && start-unit.queuedNs<8_000_000L && sendQueue.isEmpty())
                         else {
                             val bytes=ByteArray(unit.payload.size)
                             unit.payload.buffer.duplicate().apply { position(0);limit(bytes.size);get(bytes) }
-                            sendFrame(id,bytes,unit.flags,unit.bitrate,token);true
+                            sendFrame(id,bytes,wireFlags,unit.bitrate,token);true
                         }
                     } catch(_:java.io.IOException) { false }
                     val end=System.nanoTime()
@@ -573,7 +601,7 @@ class StreamService:Service() {
                     if(traceEnabled&&!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.payload.size,key,sent,unit.outputNs/1000,unit.dequeueWaitUs)))txTraceLost.incrementAndGet()
                     if(!sent) {
                         sendFailures.incrementAndGet()
-                        sendEpoch.incrementAndGet();sourceDrops.addAndGet(1+clearSendQueue()); sendFailed.set(true);  requestSync.set(true)
+                        sourceBlockedSince.compareAndSet(0,SystemClock.elapsedRealtime());sendEpoch.incrementAndGet();sourceDrops.addAndGet(1+clearSendQueue()); sendFailed.set(true);  requestSync.set(true)
                         continue
                     }
                     if(key) {
@@ -602,7 +630,7 @@ class StreamService:Service() {
             } catch(e:LinkageError) {
                 sending.set(false)
                 if(active.get() && token==encoderToken) handler.post { fail(e) }
-            } finally { native?.close() }
+            } finally { if(activeNativeTx===native)activeNativeTx=null;native?.close() }
         }
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         try {
@@ -615,7 +643,8 @@ class StreamService:Service() {
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
                 val blockedAt=sourceBlockedSince.get()
-                if(guardEnabled && acknowledged && attachedGeneration==currentSpec.generation &&
+                if(blockedAt==0L && lastSourceRecoveryMs?.let{now-it>=10_000L}==true)sourceRecoveryAttempts=0
+                if(guardEnabled && sourceRecoveryAttempts<1 && acknowledged && attachedGeneration==currentSpec.generation &&
                     recoveryPolicy.shouldRestart(now,blockedAt,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs) &&
                     lastRecoveryRequestMs?.let{now-it<1000}!=true) {
                     lastRecoveryRequestMs=now
@@ -624,11 +653,9 @@ class StreamService:Service() {
                         if(active.get() && token==encoderToken && wantedW==sourceW && wantedH==sourceH &&
                             sourceBlockedSince.get()==blockedAt &&
                             recoveryPolicy.shouldRestart(at,blockedAt,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs)) {
-                            lastSourceRecoveryMs=at
-                            if(callbacks==null && !asyncRejected)recoveryAsync=true
-                            else if(callbacks!=null){asyncRejected=true;recoveryAsync=false}
-                            recoveryHeadroom=true
-                            sessionReport?.noteEncoder("SourceRecovery ageMs=${lastSourceAgeUs.get()/1000}; blockedMs=${at-blockedAt}; asyncNext=${recoveryAsync&&!asyncRejected}; cooldownMs=${SourceRecoveryPolicy.COOLDOWN_MS}",currentSpec.generation)
+                            if(sourceRecoveryAttempts>=1)return@post
+                            lastSourceRecoveryMs=at;sourceRecoveryAttempts++
+                            sessionReport?.noteEncoder("SourceRecovery ageMs=${lastSourceAgeUs.get()/1000}; blockedMs=${at-blockedAt}; sameEncoderMode=true; attempt=$sourceRecoveryAttempts",currentSpec.generation)
                             runCatching { reconfigure(sourceW,sourceH,"persistent_source_age") }.onFailure { fail(it) }
                         }
                     }
@@ -668,7 +695,8 @@ class StreamService:Service() {
                     if(!syncOutstanding){requestSync.set(true);if(lossRequest)confirmedLossSync.set(true)}
                 }
                 val dequeueStartNs=System.nanoTime()
-                val index=if(callbacks!=null)callbacks.next(info) else codec.dequeueOutputBuffer(info,5000)
+                codecCallStartedMs=SystemClock.elapsedRealtime()
+                val index=try { if(callbacks!=null)callbacks.next(info) else codec.dequeueOutputBuffer(info,5000) } finally { codecCallStartedMs=0L }
                 if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val f=callbacks?.format ?: codec.outputFormat
                     sessionReport?.noteEncoder("outputFormat=$f",currentSpec.generation)
@@ -693,7 +721,7 @@ class StreamService:Service() {
                         }
                         if(!acknowledged || !b.hasRemaining() || token!=encoderToken)continue
                         encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,info.size)
-                        sourceProgress.incrementAndGet()
+                        sourceProgress.incrementAndGet();lastEncoderOutputMs=SystemClock.elapsedRealtime()
                         if(validAge)lastSourceAgeUs.set(deltaUs)
                         val action=if(guardEnabled) ageGuard.observe(if(validAge) deltaUs else null,key) else SourceAgeGuard.Action.PASS
                         if(traceEnabled)ageWindow.add(if(validAge) deltaUs else null,action==SourceAgeGuard.Action.RESET || action==SourceAgeGuard.Action.DROP)
@@ -760,7 +788,8 @@ class StreamService:Service() {
         finally {
             sending.set(false); clearSendQueue(); sendWorker.interrupt()
             // JNI send owns the lease until it returns. Do not outlive this generation.
-            sendWorker.join()
+            activeNativeTx?.cancel();sendWorker.join(1500)
+            if(sendWorker.isAlive) { android.util.Log.e("UDP-RDP","Native TX worker did not stop in time");sendWorker.join() }
             val stats=pool.stats()
             sessionReport?.noteEncoder("DirectPool allocated=${stats.allocated}; reused=${stats.reused}; cachedBytes=${stats.cachedBytes}",currentSpec.generation)
         }
@@ -841,7 +870,7 @@ class StreamService:Service() {
                         val txMbps=if(Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} staleDrops=${staleDrops.getAndSet(0)} waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} nativeTx=[$nativeTxStats]",
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} staleDrops=${staleDrops.getAndSet(0)} waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{now-it} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} nativeTx=[$nativeTxStats]",
                             trace.map { it.line() })
                         if(now-lastResourceAt>=5000){
                             sessionReport?.noteResources(current.generation)
@@ -926,6 +955,9 @@ class StreamService:Service() {
                                             bestClockRttUs=rtt;clockBestAt=now;clockOffsetUs=((t1-t0)+(t2-t3))/2
                                         }
                                     }
+                                }
+                                if(j.optString("type")=="videoDiag" && j.optInt("wire")==Wire.VERSION) {
+                                    sessionReport?.noteEncoder("TV video: "+j.optString("detail").take(420),current.generation)
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
                                     if(j.optBoolean("requestIdr",true)) {
@@ -1081,8 +1113,13 @@ class StreamService:Service() {
         runCatching { wifiLock?.release() };wifiLock=null
         runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
         video?.close(); audioSocket?.close()
-        runCatching { display?.surface=null };runCatching { encodeThread?.join() };runCatching { display?.release() }; runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
-        encoderOutput?.close();encoderOutput=null
+        handler.removeCallbacks(sourceWatch);pendingResize?.let { handler.removeCallbacks(it) }
+        runCatching { display?.surface=null };activeNativeTx?.cancel()
+        val oldThread=encodeThread;val oldCodec=encoder;val oldSurface=surface;val oldCallbacks=encoderOutput
+        runCatching { oldThread?.join(1500) };runCatching { display?.release() }
+        val releaseOld={ runCatching { oldCodec?.stop() };runCatching { oldCodec?.release() };runCatching { oldSurface?.release() };oldCallbacks?.close();Unit }
+        if(oldThread?.isAlive==true) thread(name="deferred-encoder-cleanup",isDaemon=true) { oldThread.join();releaseOld() } else releaseOld()
+        encoderOutput=null;encoder=null;surface=null
         runCatching { projection?.unregisterCallback(callback); projection?.stop() }
         val report=sessionReport;sessionReport=null
         if(report!=null) {

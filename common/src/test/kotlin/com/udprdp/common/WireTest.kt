@@ -80,6 +80,12 @@ class WireTest {
         assertNotNull(a.poll(6_000_002))
         assertTrue(a.consumeLoss())
     }
+    @Test fun discontinuitySurvivesAssembly() {
+        val flags=Wire.KEY or Wire.CONFIG or Wire.DISCONTINUITY
+        val a=Assembler();var frame:Frame?=null
+        for(part in parts(1,flags,ByteArray(5000),true))frame=a.push(part,0) ?: frame
+        assertEquals(flags,frame!!.flags)
+    }
     @Test fun atomicKeyUnit() {
         val c=byteArrayOf(1,2); val d=byteArrayOf(3,4,5)
         val result=Wire.splitKeyUnit(Wire.keyUnit(c,d))!!

@@ -17,6 +17,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun copyReceiveNative(handle:Long,buffer:ByteBuffer?,size:Int):Boolean
         @JvmStatic private external fun statsNative(handle: Long, stats: LongArray)
         @JvmStatic private external fun feedbackNative(handle:Long):Long
+        @JvmStatic private external fun cancelNative(handle: Long)
         @JvmStatic private external fun closeNative(handle: Long)
         fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false): NativeVideo {
             val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth")
@@ -45,5 +46,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     fun takeStats():LongArray { statsNative(handle,stats);return stats }
     /** High 32 bits: losses; low 32 bits: repaired shards. Consumes both. */
     fun takeFeedback():Long=feedbackNative(handle)
-    override fun close() { if(handle!=0L) { closeNative(handle); handle=0L } }
+    /** Only the network owner deletes the handle; cancellation can be concurrent. */
+    @Synchronized fun cancel() { if(handle!=0L) cancelNative(handle) }
+    @Synchronized override fun close() { if(handle!=0L) { closeNative(handle); handle=0L } }
 }

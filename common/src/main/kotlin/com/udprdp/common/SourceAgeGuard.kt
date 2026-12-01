@@ -5,14 +5,17 @@ class SourceAgeGuard(fps: Int) {
     private val limitUs = maxOf(120_000L, 6_000_000L / fps.coerceAtLeast(1))
     @Volatile var waitingFresh = false
         private set
+    private var lateRun=0
     enum class Action { PASS, RESET, DROP, RESUME }
     fun observe(ageUs: Long?, key: Boolean = false): Action {
-        if(ageUs == null) return if(waitingFresh) Action.DROP else Action.PASS
+        if(ageUs == null) { lateRun=0; return if(waitingFresh && key) { waitingFresh=false; Action.RESUME } else if(waitingFresh) Action.DROP else Action.PASS }
         if(ageUs > limitUs) {
             if(waitingFresh) return Action.DROP
-            waitingFresh = true
+            if(++lateRun < (if(ageUs>=250_000L) 2 else 4)) return Action.PASS
+            lateRun=0;waitingFresh = true
             return Action.RESET
         }
+        lateRun=0
         if(waitingFresh) {
             // Hysteresis: don't resume while the backlog is still substantial.
             if(ageUs > limitUs * 3 / 4 && !key) return Action.DROP
@@ -42,10 +45,10 @@ class SourceAgeWindow {
 
 /** Wall-clock recovery, even when codec output stops. */
 class SourceRecoveryPolicy {
-    companion object { const val COOLDOWN_MS=2000L }
+    companion object { const val COOLDOWN_MS=8000L }
     fun shouldRestart(now:Long,blockedSince:Long,ageUs:Long,lastRecoveryMs:Long?,attachedAt:Long):Boolean {
-        if(blockedSince<=0 || attachedAt<=0 || now-attachedAt<500L)return false
-        return now-blockedSince>=(if(ageUs>=250_000L)400L else 900L) &&
+        if(blockedSince<=0 || attachedAt<=0 || now-attachedAt<1500L)return false
+        return now-blockedSince>=(if(ageUs>=250_000L)2500L else 3500L) &&
             lastRecoveryMs?.let{now-it>=COOLDOWN_MS}!=false
     }
 }

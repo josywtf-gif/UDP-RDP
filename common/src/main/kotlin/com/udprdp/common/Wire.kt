@@ -13,12 +13,13 @@ object Wire {
     const val MAGIC = 0x55445052
     const val HEADER = 16
     const val MTU = 1350
-    const val VERSION = 5
+    const val VERSION = 6
     const val PAYLOAD = MTU - HEADER - 2 // space for parity length
     const val FEC = 8
     const val KEY = 1
     const val CONFIG = 2
     const val END = 4
+    const val DISCONTINUITY = 16 // independent reference-chain start
     fun socket(port: Int = 0): DatagramSocket = DatagramSocket(null).apply {
         reuseAddress = true
         bind(InetSocketAddress(port))
@@ -128,7 +129,7 @@ object Wire {
         if (b.get().toInt() != VERSION) return null
         val size = b.short.toInt() and 65535
         if (count !in 1..8192 || i >= count || size != n - HEADER || size == 0 ||
-            flags and (KEY or CONFIG or END or FEC).inv() != 0) return null
+            flags and (KEY or CONFIG or END or FEC or DISCONTINUITY).inv() != 0) return null
         if (flags and FEC != 0) {
             if (size != PAYLOAD+2 || i % groupSize(flags) != 0 || flags and END != 0) return null
         } else if (size > PAYLOAD || (i != count-1 && size != PAYLOAD) ||
@@ -157,7 +158,7 @@ class Assembler(private val reorderNs: Long = 6_000_000L) {
         val parity = HashMap<Int, ByteArray>()
         var received = 0
         fun add(p: Wire.Part): Int {
-            if (p.count != count || p.flags and (Wire.KEY or Wire.CONFIG) != flags) return 0
+            if (p.count != count || p.flags and (Wire.KEY or Wire.CONFIG or Wire.DISCONTINUITY) != flags) return 0
             val group = Wire.fecGroup(flags)
             val first = p.index / group * group
             if (p.flags and Wire.FEC != 0) parity[first] = p.data
@@ -207,7 +208,7 @@ class Assembler(private val reorderNs: Long = 6_000_000L) {
         if (p.id-next >= 3) {
             pending.clear(); expected=p.id; gapSince=null; lost=true
         }
-        val state = pending.getOrPut(p.id) { Pending(p.count,p.flags and (Wire.KEY or Wire.CONFIG)) }
+        val state = pending.getOrPut(p.id) { Pending(p.count,p.flags and (Wire.KEY or Wire.CONFIG or Wire.DISCONTINUITY)) }
         repaired += state.add(p)
         return poll(nowNs)
     }

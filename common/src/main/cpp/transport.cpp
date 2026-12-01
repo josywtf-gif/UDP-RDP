@@ -18,6 +18,7 @@
 #include <memory>
 #include <algorithm>
 #include <limits>
+#include <atomic>
 
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -31,7 +32,7 @@ constexpr auto MISSING_FRAME_WAIT=50ms;
 constexpr auto DELTA_FRAME_WAIT=65ms;
 constexpr auto KEY_FRAME_WAIT=120ms;
 constexpr uint32_t TCP_MAGIC=0x55525034;
-constexpr int KEY=1, CONFIG=2, END=4;
+constexpr int KEY=1, CONFIG=2, END=4, DISCONTINUITY=16;
 uint16_t u16(const uint8_t* b){return uint16_t(uint16_t(b[0])<<8|b[1]);}
 uint32_t u32(const uint8_t* b){return uint32_t(u16(b))<<16|u16(b+2);}
 uint64_t u64(const uint8_t* b){return uint64_t(u32(b))<<32|u32(b+4);}
@@ -131,6 +132,7 @@ struct Pending {
     std::unique_ptr<Frame> verifiedFrame; // only set after full CRC validation
 };
 struct Engine {
+    std::atomic<bool> cancelled{false};
     sockaddr_storage peer{};socklen_t peerLen=0;
     uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
     uint64_t previousTxPts=0;int64_t cadenceUs=16667;
@@ -301,7 +303,7 @@ struct Engine {
         closeFd(fd);return false;
     }
     bool writeAll(const uint8_t* b,size_t n,Clock::time_point deadline){
-        while(n&&Clock::now()<deadline){
+        while(n&&!cancelled.load(std::memory_order_relaxed)&&Clock::now()<deadline){
             ssize_t r=send(fd,b,n,MSG_NOSIGNAL|MSG_DONTWAIT);
             if(r>0){b+=r;n-=size_t(r);continue;}
             if(r<0&&errno==EINTR)continue;
@@ -311,7 +313,7 @@ struct Engine {
         return n==0;
     }
     bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false){
-        if(!n||n>MAX_FRAME||(flags&~(KEY|CONFIG)))return false;
+        if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
         const uint32_t checksum=crc32(data,n);
         if(tcp){
             if(!connectTcp())return false;
@@ -377,7 +379,7 @@ struct Engine {
             if(begin>=deadline)return false;
             burstRate=Clock::now()<socketPressureUntil?std::min(rate,std::max<int64_t>(pressureCap,pressureFloor)):rate;burstStarted=begin;
             size_t done=0;
-            while(done<used&&Clock::now()<deadline){
+            while(done<used&&!cancelled.load(std::memory_order_relaxed)&&Clock::now()<deadline){
                 const size_t attempt=Clock::now()<socketPressureUntil?std::min<size_t>(4,used-done):used-done;
                 const int sent=sendmmsg(fd,messages.data()+done,unsigned(attempt),MSG_DONTWAIT|MSG_NOSIGNAL);
                 txCalls++;
@@ -404,7 +406,7 @@ struct Engine {
             const bool ok=done==used;used=0;return ok;
         };
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
-            if(Clock::now()>=deadline)return false;
+            if(cancelled.load(std::memory_order_relaxed)||Clock::now()>=deadline)return false;
             auto& packet=batch[used];memcpy(packet.data(),header.data(),HEADER);
             packet[1]=uint8_t(96|(index==count-1&&!parity?128:0));p16(packet.data()+2,seq++);
             p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);
@@ -437,7 +439,7 @@ struct Engine {
         if(n<HEADER||b[0]!=0x80||(b[1]&127)!=96||u32(b+8)!=token){invalid++;return;}
         uint32_t id=u32(b+12),total=u32(b+16),flags=b[34];
         uint64_t pts=u64(b+20);int32_t enc=int32_t(u32(b+28));int idx=u16(b+32),parity=b[35];uint32_t checksum=u32(b+36);
-        if(!total||total>MAX_FRAME||(flags&~(KEY|CONFIG))||parity>3){invalid++;return;}
+        if(!total||total>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY))||parity>3){invalid++;return;}
         int count=int((total+rs::SHARD-1)/rs::SHARD),k=groupSize(flags);
         if(idx>=count||(parity&&idx%k)||n!=HEADER+parityBytes(total,idx)){invalid++;return;}
         observePacket(u16(b+2),n,kernelUs);
@@ -568,6 +570,7 @@ struct Engine {
         return nullptr;
     }
     std::unique_ptr<Frame> receiveUdp(){
+        if(cancelled.load(std::memory_order_relaxed))return nullptr;
         if(auto f=nextFrame(false))return f;
         pollfd p{fd,POLLIN,0};if(poll(&p,1,2)<=0)return nextFrame();
         auto deadline=Clock::now()+3ms;
@@ -651,7 +654,7 @@ struct Engine {
             if(header){
                 headRead+=size_t(n);if(headRead<tcpHeader.size())continue;
                 auto* b=tcpHeader.data();uint32_t size=u32(b+28),flags=u32(b+12);
-                if(u32(b)!=TCP_MAGIC||u32(b+4)!=token||!size||size>MAX_FRAME||(flags&~(KEY|CONFIG))){invalid++;resetClient(true);return nullptr;}
+                if(u32(b)!=TCP_MAGIC||u32(b+4)!=token||!size||size>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY))){invalid++;resetClient(true);return nullptr;}
                 tcpFrame.id=u32(b+8);tcpFrame.flags=flags|END;tcpFrame.pts=u64(b+16);tcpFrame.enc=int32_t(u32(b+24));tcpFrame.data.resize(size);tcpCrc=u32(b+32);
             }else{
                 bodyRead+=size_t(n);
@@ -770,4 +773,5 @@ extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative
     }
     env->SetLongArrayRegion(out,0,40,s);
 }
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_cancelNative(JNIEnv*,jclass,jlong handle){if(auto* e=engine(handle))e->cancelled.store(true,std::memory_order_relaxed);}
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}

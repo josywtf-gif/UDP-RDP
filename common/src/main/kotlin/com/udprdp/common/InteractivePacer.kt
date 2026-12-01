@@ -4,7 +4,7 @@ package com.udprdp.common
  * sleeps or extra queue; only early frames may use a bounded timed release. */
 class InteractivePacer(fps:Int) {
     private val periodUs=1_000_000L/fps.coerceIn(1,240)
-    private val maxWaitNs=minOf(8_000_000L,periodUs*1000/2)
+    private val maxWaitNs=minOf(4_000_000L,periodUs*1000/2)
     private var previousPts=-1L
     private var phase=Long.MIN_VALUE
     private var stable=0
