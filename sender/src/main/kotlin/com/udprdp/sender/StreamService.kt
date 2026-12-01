@@ -110,6 +110,8 @@ class StreamService:Service() {
     private val sendFailures=AtomicInteger()
     private val sendMaxUs=AtomicInteger()
     private val sendQueueMaxUs=AtomicInteger()
+    private val copyMaxUs=AtomicInteger()
+    private val drainToQueueMaxUs=AtomicInteger()
     private val maxFrameBytes=AtomicInteger()
     @Volatile private var nativeTxStats="—"
     private val idrRx=AtomicInteger()
@@ -416,6 +418,7 @@ class StreamService:Service() {
         val (mime,width,height,fps)=choice.mode
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
         nativeTxStats="—"
+        copyMaxUs.set(0);drainToQueueMaxUs.set(0)
         videoSequence.set(0)
         attachedGeneration=0;attachedAtMs=0L
         spec=null;encoderToken++; acknowledgedGeneration=0;remoteAudioReady=false; connected=false; requestSync.set(false); confirmedLossSync.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
@@ -595,8 +598,10 @@ class StreamService:Service() {
                         sendQueue.prepareNext { unit ->
                             if(active.get() && token==encoderToken && sending.get() && acknowledged && unit.epoch==sendEpoch.get()){
                                 val start=System.nanoTime()
-                                unit.prepared=engine.prepare(unit.payload,unit.flags,fecLevel)
-                                unit.preparationUs=(System.nanoTime()-start)/1000L
+                                if(budget.canPrepare(unit.flags and Wire.KEY!=0,start-unit.queuedNs)){
+                                    unit.prepared=engine.prepare(unit.payload,unit.flags,fecLevel)
+                                    unit.preparationUs=(System.nanoTime()-start)/1000L
+                                }
                             }
                         }
                     }
@@ -640,7 +645,7 @@ class StreamService:Service() {
                     if(unit.epoch!=workerEpoch) { workerEpoch=unit.epoch; workerNeedsKey=true }
                     val key=unit.flags and Wire.KEY!=0
                     if(workerNeedsKey && !key) { sourceDrops.incrementAndGet();waitingKeyDrops.incrementAndGet();continue }
-                    if(start-unit.queuedNs>(if(key)budget.keyQueueNs else budget.sendQueueNs) && !legacy) {
+                    if(start-unit.queuedNs>budget.sendAgeLimit(key) && !legacy) {
                         val reset=resetQueue(unit.epoch)
                         val discarded=1+reset.coerceAtLeast(0);sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                         if(reset>=0){localVideoPressure.incrementAndGet();sendFailed.set(true);requestSync.set(true)}
@@ -690,7 +695,7 @@ class StreamService:Service() {
                         logAt=now; frames=0; keys=0; maxKeyBytes=0; maxSendMs=0; maxQueueMs=0
                         preparedFrames=0;preparationFallback=0;maxPreparationUs=0
                     }
-                    } finally { unit.close() }
+                    } finally { try{unit.close()}finally{sendQueue.finishSend()} }
                 }
             } catch(e:InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -794,20 +799,32 @@ class StreamService:Service() {
                             if(available>0L && drainedNs>=available)
                                 callbackDrainWindow.add((drainedNs-available)/1000L,false)
                         }
-                        if(needsKey && !key) { waitingKeyDrops.incrementAndGet();sourceDrops.incrementAndGet();continue }
+                        // A failed send can invalidate the chain while this
+                        // output buffer is being drained. Avoid copying a
+                        // reference that the queue will reject anyway.
+                        if(!key && (needsKey || queuedKeyEpoch!=sendEpoch.get())) {
+                            needsKey=true;requestSync.set(true)
+                            waitingKeyDrops.incrementAndGet();sourceDrops.incrementAndGet();continue
+                        }
                         val size=b.remaining().toLong()+(if(key)4L+config.size else 0L)
                         if(size>VideoBufferPool.MAX_FRAME){
                             sourceDrops.addAndGet(1+resetQueue())
                             needsKey=true;syncOutstanding=false;requestSync.set(true);continue
                         }
+                        val copyStart=System.nanoTime()
                         val acquired=pool.tryAcquire(size.toInt())
                         if(acquired==null){sourceDrops.addAndGet(1+resetQueue());localVideoPressure.incrementAndGet();needsKey=true;syncOutstanding=false;requestSync.set(true);continue}
                         lease=acquired
                         if(key)acquired.buffer.putInt(config.size).put(config)
                         acquired.buffer.put(b);acquired.buffer.flip()
+                        if(reportEnabled)maxCounter(copyMaxUs,((System.nanoTime()-copyStart)/1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                     } finally { codecCall("releaseOutputBuffer") { codec.releaseOutputBuffer(index,false) } }
                     val payload=checkNotNull(lease)
-                    val queuedNs=System.nanoTime()
+                    val enqueueNs=System.nanoTime()
+                    // Include copying and releaseOutputBuffer in the local
+                    // sender budget, not only time spent in the FIFO.
+                    val queuedNs=drainedNs
+                    if(reportEnabled)maxCounter(drainToQueueMaxUs,((enqueueNs-drainedNs)/1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
                     if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false }
                     val accepted=synchronized(sendEpoch) {
@@ -816,10 +833,11 @@ class StreamService:Service() {
                         needsKey=true;syncOutstanding=false;requestSync.set(true);sourceDrops.incrementAndGet();return@synchronized false
                     }
                     val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get())
-                    val maxAge=budget.sendQueueNs
                     val oldest=sendQueue.peek()
                     var acceptedEpoch=unit.epoch
-                    if((oldest!=null && queuedNs-oldest.queuedNs>maxAge) || !sendQueue.offer(unit)) {
+                    // A queued IDR has a distinct deadline. Do not clear it
+                    // merely because a normal P-picture budget elapsed.
+                    if((oldest!=null && enqueueNs-oldest.queuedNs>budget.sendAgeLimit(oldest.flags and Wire.KEY!=0)) || !sendQueue.offer(unit)) {
                         val epoch=sendEpoch.incrementAndGet()
                         val discarded=clearSendQueue()+if(key) 0 else 1;sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded); 
                         localVideoPressure.incrementAndGet()
@@ -944,7 +962,7 @@ class StreamService:Service() {
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         val callbackDrain=callbackDrainWindow.snapshot()
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps staleDrops=0 waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{now-it} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} nativeTx=[$nativeTxStats]")
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps staleDrops=0 waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{now-it} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} copyMaxUs=${copyMaxUs.getAndSet(0)} drainToQueueMaxUs=${drainToQueueMaxUs.getAndSet(0)} nativeTx=[$nativeTxStats]")
                         if(now-lastResourceAt>=5000){
                             sessionReport?.noteResources(current.generation)
                             lastResourceAt=now

@@ -425,7 +425,28 @@ static void preparedFecUpgradeFallsBackToOriginal(){
     const int count=int((data.size()+rs::SHARD-1)/rs::SHARD);
     assert(tx.txDatagrams==count+3*((count+9)/10));
 }
+static uint32_t referenceCrc(const uint8_t* data,size_t n){
+    uint32_t c=0xffffffffu;
+    for(size_t i=0;i<n;i++){
+        c^=data[i];
+        for(int bit=0;bit<8;bit++)c=(c>>1)^((c&1)?0xedb88320u:0);
+    }
+    return c^0xffffffffu;
+}
+static void crcMatchesIeeeAndUnalignedInputs(){
+    const uint8_t known[]={'1','2','3','4','5','6','7','8','9'};
+    assert(crc32(known,sizeof(known))==0xcbf43926u);
+    std::vector<uint8_t> data(262160);
+    uint32_t seed=0x9e3779b9u;
+    for(auto& v:data){seed=seed*1664525u+1013904223u;v=uint8_t(seed>>24);}
+    for(size_t offset=0;offset<8;offset++){
+        for(size_t n=0;n<40;n++)assert(crc32(data.data()+offset,n)==referenceCrc(data.data()+offset,n));
+        for(size_t n:{size_t(1280),size_t(65537),size_t(262144)})
+            assert(crc32(data.data()+offset,n)==referenceCrc(data.data()+offset,n));
+    }
+}
 int main(){
+    crcMatchesIeeeAndUnalignedInputs();
     preparedParityMatchesOriginalAndReusesSlot();
     preparedFecUpgradeFallsBackToOriginal();
     roundTrip(false,false,true,true);

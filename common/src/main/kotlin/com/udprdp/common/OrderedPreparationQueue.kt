@@ -24,6 +24,9 @@ class OrderedPreparationQueue<T:Any>(
     private val lock=ReentrantLock()
     private val changed=lock.newCondition()
     private val entries=ArrayDeque<Entry<T>>(capacity)
+    // Only the single consumer changes this state. Look-ahead must not
+    // win the first-frame race against an otherwise idle network owner.
+    private var networkBusy=false
 
     fun offer(item:T):Boolean=lock.withLock {
         if(entries.size>=capacity)return@withLock false
@@ -35,16 +38,18 @@ class OrderedPreparationQueue<T:Any>(
     fun isEmpty():Boolean=lock.withLock { entries.isEmpty() }
 
     /** The caller becomes sole owner of the returned item. No extra wait if
-     * preparation has not started yet; preserve the fast path on idle links. */
+     * preparation has not started yet; preserve the fast path on idle links.
+     * Each successful poll must be paired with finishSend(), even on drops. */
     @Throws(InterruptedException::class)
     fun poll(timeout:Long,unit:TimeUnit):T? {
         var left=unit.toNanos(timeout)
         lock.lockInterruptibly()
         try {
+            check(!networkBusy){"Previous network item is still owned"}
             while(true){
                 val head=entries.peekFirst()
                 if(head!=null&&!head.preparing){
-                    entries.removeFirst();changed.signalAll();return head.item
+                    entries.removeFirst();networkBusy=true;changed.signalAll();return head.item
                 }
                 if(left<=0L)return null
                 left=changed.awaitNanos(left)
@@ -52,12 +57,18 @@ class OrderedPreparationQueue<T:Any>(
         }finally{lock.unlock()}
     }
 
+    fun finishSend()=lock.withLock {
+        check(networkBusy){"No network item to complete"}
+        networkBusy=false
+        changed.signalAll()
+    }
+
     private fun claim():Entry<T> {
         lock.lockInterruptibly()
         try {
             while(true){
                 val head=entries.peekFirst()
-                if(head!=null&&!head.ready&&!head.preparing){
+                if(networkBusy&&head!=null&&!head.ready&&!head.preparing){
                     head.preparing=true
                     return head
                 }

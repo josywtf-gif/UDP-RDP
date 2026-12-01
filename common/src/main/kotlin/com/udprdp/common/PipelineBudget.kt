@@ -6,6 +6,9 @@ class PipelineBudget(fps:Int) {
     private val period=1_000_000_000L/fps.coerceIn(1,240)
     val sendQueueNs=(period*2).coerceIn(20_000_000L,45_000_000L)
     val keyQueueNs=(period*4).coerceIn(40_000_000L,120_000_000L)
+    fun sendAgeLimit(key:Boolean):Long=if(key)keyQueueNs else sendQueueNs
+    // Optional work should not consume the remainder of an already old AU.
+    fun canPrepare(key:Boolean,ageNs:Long):Boolean=ageNs in 0..sendAgeLimit(key)/2
     val decodeQueueNs=(period*3).coerceIn(25_000_000L,50_000_000L)
     val catchUpNs=period*2
     // Network reordering may legitimately consume part of this budget. Do not

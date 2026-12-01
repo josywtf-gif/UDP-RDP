@@ -52,12 +52,28 @@ int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
     return std::clamp<int64_t>(std::max(int64_t(bitrate)*5/2,wireBits*1000000/budgetUs),20000000,key?140000000:100000000);
 }
 uint32_t crc32(const uint8_t* b,size_t n){
+    // IEEE CRC32, slicing-by-8. Same polynomial and wire value as the
+    // bytewise implementation; no ARM CRC extension or aligned load required.
     static const auto table=[]{
-        std::array<uint32_t,256> t{};
-        for(uint32_t i=0;i<256;i++){uint32_t x=i;for(int j=0;j<8;j++)x=(x>>1)^((x&1)?0xedb88320u:0);t[i]=x;}return t;
+        std::array<std::array<uint32_t,256>,8> t{};
+        for(uint32_t i=0;i<256;i++){
+            uint32_t x=i;
+            for(int j=0;j<8;j++)x=(x>>1)^((x&1)?0xedb88320u:0);
+            t[0][i]=x;
+        }
+        for(size_t row=1;row<t.size();row++)for(size_t i=0;i<256;i++){
+            const uint32_t x=t[row-1][i];t[row][i]=t[0][x&255]^(x>>8);
+        }
+        return t;
     }();
     uint32_t c=0xffffffffu;
-    for(size_t i=0;i<n;i++)c=table[(c^b[i])&255]^(c>>8);
+    while(n>=8){
+        c^=uint32_t(b[0])|(uint32_t(b[1])<<8)|(uint32_t(b[2])<<16)|(uint32_t(b[3])<<24);
+        c=table[7][c&255]^table[6][(c>>8)&255]^table[5][(c>>16)&255]^table[4][c>>24]
+            ^table[3][b[4]]^table[2][b[5]]^table[1][b[6]]^table[0][b[7]];
+        b+=8;n-=8;
+    }
+    while(n--){c=table[0][(c^*b++)&255]^(c>>8);}
     return c^0xffffffffu;
 }
 // A preparation slot is independent of the socket/Engine. The owner retains
@@ -77,8 +93,10 @@ struct PreparedFrame {
         parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
         checksum=crc32(data,n);
         const int count=int((n+rs::SHARD-1)/rs::SHARD);
-        groups.resize((count+k-1)/k);
-        for(auto& group:groups)group={};
+        const size_t groupCount=size_t((count+k-1)/k);
+        const size_t reused=std::min(groups.size(),groupCount);
+        groups.resize(groupCount); // new std::array entries are value-initialized
+        for(size_t i=0;i<reused;i++)groups[i]={};
         for(int i=0;i<count;i++){
             const size_t offset=size_t(i)*rs::SHARD;
             auto& g=groups[i/k];
@@ -360,7 +378,7 @@ struct Engine {
         }
         if(fd<0)return false;
         const int k=groupSize(flags),count=int((n+rs::SHARD-1)/rs::SHARD);
-        std::array<uint8_t,HEADER+rs::SHARD> header{};
+        std::array<uint8_t,HEADER> header{};
         header[0]=0x80;p32(header.data()+4,uint32_t((pts/1000)*90));p32(header.data()+8,token);
         p32(header.data()+12,id);p32(header.data()+16,uint32_t(n));p64(header.data()+20,pts);p32(header.data()+28,uint32_t(enc));
         header[34]=uint8_t(flags);p32(header.data()+36,checksum);
@@ -407,6 +425,15 @@ struct Engine {
         std::array<rs::Shard,TX_BATCH> parityScratch;
         std::array<std::array<iovec,2>,TX_BATCH> vectors{};
         std::array<mmsghdr,TX_BATCH> messages{};
+        // Invariant scatter/gather descriptors are set once per access unit.
+        // Payload lengths and RTP sequence remain per datagram.
+        for(size_t i=0;i<TX_BATCH;i++){
+            vectors[i][0]={batch[i].data(),HEADER};
+            messages[i].msg_hdr.msg_name=&peer;
+            messages[i].msg_hdr.msg_namelen=peerLen;
+            messages[i].msg_hdr.msg_iov=vectors[i].data();
+            messages[i].msg_hdr.msg_iovlen=2;
+        }
         size_t used=0;
         auto flush=[&](){
             if(!used)return true;
@@ -451,11 +478,8 @@ struct Engine {
             // Source data stays valid for the synchronous send. Parity lives
             // on a per-batch scratch slot, since an interleave window may end.
             if(parity&&!preparedParity){memcpy(parityScratch[used].data(),b,len);b=parityScratch[used].data();}
-            vectors[used][0]={packet.data(),HEADER};
             vectors[used][1]={const_cast<uint8_t*>(b),len};
-            auto& m=messages[used];m={};
-            m.msg_hdr.msg_name=&peer;m.msg_hdr.msg_namelen=peerLen;
-            m.msg_hdr.msg_iov=vectors[used].data();m.msg_hdr.msg_iovlen=2;
+            messages[used].msg_len=0;
             return ++used<batchLimit||flush();
         };
         constexpr int depth=6;
