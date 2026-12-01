@@ -84,14 +84,10 @@ class MainActivity:Activity() {
     private var loadingText:TextView?=null
     private var recoveryVisible=false
     private var videoStallVisible=false
-    private var lastRecoveryRequest=0L
     private var decoderRestarted=false
     private var runtimeAttempts=0
     private var sourceBlocked=false
     private var diagnosticAt=0L
-    private var probePending=false
-    private var probeCount=0
-    private var lastProbeAt=0L
     private var healthySince=0L
     private var probeOnly=false
     private var cachedDecoder=""
@@ -124,12 +120,7 @@ class MainActivity:Activity() {
             if(compatibilityAttempt)rebuildPlayerSurface() else restartPlayback()
             return
         }
-        if(state.recovering && (!recoveryVisible || now-lastRecoveryRequest>=1000)) {
-            val current=spec
-            if(current!=null)reply("idr",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation)
-                .put("requestIdr",true).put("networkLoss",false).put("overload",false).put("fecPressure",false))
-            lastRecoveryRequest=now
-        }
+        // Playback owns keyframe requests; the UI watchdog only monitors the session.
         recoveryVisible=state.recovering
         loading?.visibility=if(state.recovering || rendered==0L) View.VISIBLE else View.GONE
         loadingText?.text=if(probeOnly&&!state.recovering) "Диагностика сети…" else "Попытка подключения"
@@ -142,21 +133,6 @@ class MainActivity:Activity() {
             diagnosticAt=now
             val detail="rxAge=${if(player.lastRxMs>0)now-player.lastRxMs else -1}; inAge=${if(player.lastInputMs>0)now-player.lastInputMs else -1}; decodedAge=${if(player.lastDecodedMs>0)now-player.lastDecodedMs else -1}; releaseAge=${if(rendered>0)now-rendered else -1}; callbackAge=${if(player.lastCallbackMs>0)now-player.lastCallbackMs else -1}; flush=${player.flushCount}; surface=${output?.isValid}; format=${player.outputFormatInfo.take(120)}"
             reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("detail",detail))
-            val target=output
-            // Small diagnostic snapshot; a black image alone never triggers recovery.
-            if(Build.VERSION.SDK_INT>=26 && !probePending && target!=null && target.isValid && (probeCount<3 || state.videoStalled || now-lastProbeAt>=10_000L)) {
-                probePending=true;probeCount++;lastProbeAt=now
-                val token=playbackToken;val bitmap=android.graphics.Bitmap.createBitmap(16,16,android.graphics.Bitmap.Config.ARGB_8888)
-                try { PixelCopy.request(target,bitmap,{ result ->
-                    probePending=false
-                    if(token==playbackToken && session!=null){
-                        val pixels=IntArray(256);if(result==PixelCopy.SUCCESS)bitmap.getPixels(pixels,0,16,0,0,16,16)
-                        val dark=if(result==PixelCopy.SUCCESS)pixels.count{Color.red(it)<=12 && Color.green(it)<=12 && Color.blue(it)<=12} else -1
-                        reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("detail","PixelCopy result=$result; darkPixels=$dark/256; diagnostic only"))
-                    }
-                    bitmap.recycle()
-                },handler) } catch(e:Exception){probePending=false;bitmap.recycle()}
-            }
         }
     }
     private var dialog:AlertDialog?=null
@@ -275,9 +251,9 @@ class MainActivity:Activity() {
         if(session==null) {
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
-            runtimeAttempts=0;healthySince=0;sourceBlocked=false;probeCount=0;diagnosticAt=0
+            runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
             sessionAudio=SessionAudio(from.address)
-            compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
+            compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
@@ -286,8 +262,8 @@ class MainActivity:Activity() {
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
                 spec=next
-                probeCount=0;healthySince=0
-                compatibilityAttempt=runtimeAttempts>=2;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
+                healthySince=0
+                compatibilityAttempt=runtimeAttempts>=2;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false
                 // A decoder connected to the previous buffer queue may retain
                 // vendor-specific geometry after a portrait/landscape change.
                 // Destroy that queue before publishing a ready decoder/ACK.

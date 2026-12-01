@@ -74,8 +74,8 @@ internal class SessionReport private constructor(
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
                 w.appendLine("# Resources: CPU % одного логического ядра (может превышать 100%); Java/native heap — не полный RSS процесса; GC интервалы около 5с.")
                 w.appendLine("# SenderAge: независимые интервалы смартфона; возраст PTS→выход кодера, P95/P99 отдельных кадров; thermal — Android thermal status (0=none). RTT — последний допустимый замер.")
-                w.appendLine("# Schema=15. TX: gen;id;ptsUs;queuedUs;sendStartUs;sendEndUs;payloadBytes;key;ok;codecOutputUs;dequeueWaitUs. Все TX timestamps — монотонное время смартфона, мкс. PTS→codecOutput включает захват/ожидание/кодирование; queuedUs−codecOutputUs включает копирование и release буфера, а в async — ожидание после callback; codecOutputUs в async измерен при callback, в sync при dequeue; dequeueWaitUs — длительность ожидания dequeue/события, не аппаратное кодирование. SenderAge включает задержку до drain. SenderNet — независимый секундный интервал.")
-                w.appendLine("# Probe: независимый UDP control каждые ~80 мс; sent=id:t0; replies=id:t0:t1(TV):t3; все timestamps мкс monotonic. Ответ без UI-потока. Сопоставлять по id, включая соседние интервалы.")
+                w.appendLine("# Schema=16. Секундная диагностика без покадровой трассировки TX. Возраст PTS→выход кодера включает захват, ожидание и получение буфера; staleDrops=0: возраст сам по себе не сбрасывает видеопоток.")
+                w.appendLine("# Probe: независимый UDP control примерно каждые 80 мс; агрегированные RTT P95/P99 в SenderNet, без записи отдельных проб.")
                 w.appendLine("# nativeTx: интервал native TX worker; datagrams/calls — принятые сокетом пакеты/системные вызовы; partial — частичные batch; blocked — EAGAIN/ENOBUFS; maxGapUs — пауза между успешными batch, maxPaceUs — ожидание pacing, trafficClass — фактический IP TOS/TCLASS (-1 недоступно); smoothFrames/fastFrames — выбранные стратегии; pacingRateMbps/batch — последняя скорость отправки и размер пачки. Не измеряет передачу по радио.")
                 w.appendLine("# RTP seq holes — предварительные разрывы до учёта поздних пакетов, не окончательные потери; kernel timestamps доступны только при поддержке SO_TIMESTAMPNS. RX/Surface — вывод буфера, не физический показ панели.")
                 w.appendLine("# DiscoveryBroadcast=paused; Wi-Fi lock held не гарантирует активацию аппаратного режима. ID-колонки — границы интервала, среднее ID не имеет диагностического смысла.")
@@ -142,18 +142,12 @@ internal class SessionReport private constructor(
     }
 
     }
-    fun noteProbe(generation:Int,sent:String,replies:String)=enqueue {
-        if(failed)return@enqueue
-        writeSafely { writer.appendLine("# Probe gen=$generation sent=[$sent] replies=[$replies]") }
-    }
-
-    fun noteNetwork(generation:Int, details:String, trace:List<String>) {
+    fun noteNetwork(generation:Int, details:String) {
         val at=SystemClock.elapsedRealtime()
         enqueue {
         if(failed)return@enqueue
         writeSafely {
             writer.appendLine("# SenderNet t=${fmt((at-start)/1000.0)}s gen=$generation $details")
-            trace.forEach { writer.appendLine("# TX $it") }
         }
     }
 
