@@ -664,7 +664,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         sessionAudio.audioMinTrack.getAndSet(Int.MAX_VALUE).takeIf{it!=Int.MAX_VALUE && audioWanted}?.div(48.0),
                         sessionAudio.audioRxGapUs.getAndSet(0).takeIf{audioWanted && it>0}?.div(1000.0),
                         sessionAudio.audioRenderGapUs.getAndSet(0).takeIf{audioWanted && it>0}?.div(1000.0),
-                        sessionAudio.audioTargetFrames.get().takeIf{audioWanted && it>0}?.div(48.0)))
+                        sessionAudio.audioTargetFrames.get().takeIf{audioWanted && it>0}?.div(48.0),
+                        sessionAudio.audioSoftRate.get().takeIf{audioWanted}?.toDouble(),
+                        sessionAudio.audioStarveFrames.getAndSet(0).toDouble(),
+                        sessionAudio.audioBudgetFrames.get().takeIf{audioWanted && it>0}?.div(48.0),
+                        sessionAudio.audioStartCount.getAndSet(0).toDouble()))
                     previousPoolStats=poolStats
                     fastRecovery=0;dependencyDiscard=0
                     lastLog=now

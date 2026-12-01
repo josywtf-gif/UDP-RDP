@@ -34,6 +34,10 @@ class SessionAudio(private val host:InetAddress) {
     val audioRxGapUs=AtomicInteger()
     val audioRenderGapUs=AtomicInteger()
     val audioTargetFrames=AtomicInteger()
+    val audioSoftRate=AtomicInteger(48000)
+    val audioStarveFrames=AtomicInteger()
+    val audioBudgetFrames=AtomicInteger()
+    val audioStartCount=AtomicInteger()
     @Volatile private var wanted=false
     @Volatile private var closed=false
     @Volatile private var socket:DatagramSocket?=null
@@ -64,7 +68,7 @@ class SessionAudio(private val host:InetAddress) {
             val s=Wire.socket(Wire.AUDIO).apply { soTimeout=20;receiveBufferSize=32*1024 }
             local=s;socket=s
             if(!wanted || closed)return
-            val queue=AudioJitterBuffer()
+            val queue=AudioJitterBuffer(AudioPlayoutBudget.MAX_FRAMES)
             val renderer=Thread.currentThread()
             receiver=thread(name="audio-rx") {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
@@ -95,23 +99,26 @@ class SessionAudio(private val host:InetAddress) {
             val min=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT)
             track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
                 .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,5760)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
+                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,AudioPlayoutBudget.MAX_FRAMES*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
             val t=track
             check(t.state==AudioTrack.STATE_INITIALIZED)
-            runCatching { t.setBufferSizeInFrames(AudioQueuePolicy.TRACK_FRAMES) }
+            runCatching { t.setBufferSizeInFrames(AudioPlayoutBudget.MAX_TARGET) }
             audioTrackBuffer.set(t.bufferSizeInFrames);audioTrackPerformance.set(t.performanceMode)
             audioRateSupported.set(1)
-            // Reserve at least 10 ms for jitter before the AudioTrack queue.
-            val maximumTarget=minOf(AudioQueuePolicy.TRACK_FRAMES,t.bufferSizeInFrames.coerceAtLeast(240))
-            var target=minOf(960,maximumTarget)
-            audioTargetFrames.set(target)
+            val budget=AudioPlayoutBudget()
+            val maximumTarget=t.bufferSizeInFrames.coerceAtLeast(240)
+            var target=minOf(budget.targetFrames,maximumTarget)
+            audioTargetFrames.set(target);audioBudgetFrames.set(AudioPlayoutBudget.MAX_FRAMES)
             val pcm=ByteArray(AudioJitterBuffer.BYTES)
+            val output=ByteArray(AudioJitterBuffer.BYTES+16)
+            val adapter=PcmRateAdapter()
+            var softRate=48000
             var remaining=0;var offset=0;var written=0L
             var started=false;var primeAt=0L;var fade=false
             var lastLeft=0;var lastRight=0;var underruns=t.underrunCount
             var lastDrift=0L;var reportAt=SystemClock.elapsedRealtimeNanos()
             var minimum=Int.MAX_VALUE;var maxGap=0L;var lastLoop=reportAt
-            val drift=AudioDriftGovernor()
+            val drift=AudioDriftGovernor(1440,AudioPlayoutBudget.MAX_FRAMES)
             fun queued()=AudioQueuePolicy.queuedFrames(written,t.playbackHeadPosition)
             while(wanted && !closed && !s.isClosed) {
                 val now=SystemClock.elapsedRealtimeNanos()
@@ -120,31 +127,33 @@ class SessionAudio(private val host:InetAddress) {
                 updatePeak(audioRenderGapUs,(loopGap/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                 var q=queued()
                 val current=t.underrunCount
+                val starved=started && current>underruns
                 if(current>underruns) {
                     audioUnderruns.addAndGet(current-underruns);fade=true
-                    // Realtek/vendor mixers may consume larger bursts. Raise only the
-                    // hardware share after starvation, never the combined 30 ms cap.
-                    if(started && q<=AudioJitterBuffer.FRAMES) {
-                        target=maximumTarget;audioTargetFrames.set(target)
-                        if(queue.frames==0 && remaining==0) {
-                            t.pause();started=false;primeAt=0;drift.reset();audioFlushes.incrementAndGet()
-                            if(audioRateSupported.get()==1 && audioRate.get()!=48000) {
-                                if(runCatching{t.setPlaybackRate(48000)}.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
-                            }
-                        }
-                    }
                 }
                 underruns=current
-                queue.trim((AudioQueuePolicy.MAX_FRAMES-q-remaining/4).coerceAtLeast(0),now)
+                // Keep AudioTrack running through short and long holes. Only
+                // synthesize one 5 ms packet when real PCM cannot meet the deadline.
+                target=minOf(budget.update(now/1_000_000L,starved),maximumTarget)
+                audioTargetFrames.set(target)
+                queue.trim((AudioPlayoutBudget.MAX_FRAMES-q-remaining/4).coerceAtLeast(0),now)
                 if(remaining==0 && q+AudioJitterBuffer.FRAMES<=target) {
                     val n=queue.take(pcm,now,if(started)q else target)
-                    if(n!=AudioJitterBuffer.WAIT) {
+                    val starvation=n==AudioJitterBuffer.WAIT && started && q<=480
+                    if(n!=AudioJitterBuffer.WAIT || starvation) {
                         fade=queue.takeDiscontinuity() || fade
-                        if(n==AudioJitterBuffer.GAP) {
+                        if(n==AudioJitterBuffer.GAP || starvation) {
                             pcm.fill(0);AudioPcmFade.blend(pcm,0,pcm.size,lastLeft,lastRight)
-                            audioConcealed.addAndGet(AudioJitterBuffer.FRAMES);fade=true
+                            audioConcealed.addAndGet(AudioJitterBuffer.FRAMES)
+                            if(starvation) {
+                                audioStarveFrames.addAndGet(AudioJitterBuffer.FRAMES)
+                                target=minOf(budget.update(now/1_000_000L,true),maximumTarget)
+                                audioTargetFrames.set(target)
+                            }
+                            fade=true
                         } else if(fade) { AudioPcmFade.blend(pcm,0,n,lastLeft,lastRight);fade=false }
-                        remaining=pcm.size;offset=0
+                        remaining=if(softRate==48000){pcm.copyInto(output);pcm.size} else adapter.convert(pcm,output,softRate)
+                        offset=0
                         if(primeAt==0L)primeAt=now
                     }
                 }
@@ -152,17 +161,17 @@ class SessionAudio(private val host:InetAddress) {
                 var progress=false
                 if(remaining>0 && q<target) {
                     val allowed=minOf(remaining,(target-q)*4)
-                    val n=t.write(pcm,offset,allowed,AudioTrack.WRITE_NON_BLOCKING)
+                    val n=t.write(output,offset,allowed,AudioTrack.WRITE_NON_BLOCKING)
                     if(n<0)throw IllegalStateException("AudioTrack.write: $n")
                     if(n>0) {
                         check(n%4==0)
-                        lastLeft=AudioPcmFade.sample(pcm,offset+n-4);lastRight=AudioPcmFade.sample(pcm,offset+n-2)
+                        lastLeft=AudioPcmFade.sample(output,offset+n-4);lastRight=AudioPcmFade.sample(output,offset+n-2)
                         offset+=n;remaining-=n;written+=n/4;q=queued();progress=true
                         if(remaining>0)audioPartial.incrementAndGet()
                     }
                 }
-                if(!started && q>0 && (q>=target && (q+queue.frames>=1200 || now-primeAt>=25_000_000L) || now-primeAt>=30_000_000L)) {
-                    t.play();started=true;primeAt=0L
+                if(!started && q>0 && (q>=target || now-primeAt>=40_000_000L)) {
+                    t.play();started=true;primeAt=0L;audioStartCount.incrementAndGet()
                 }
                 val total=q+remaining/4+queue.frames
                 updatePeak(audioTrackPeak,q);updatePeak(audioQueuePeak,total)
@@ -172,24 +181,25 @@ class SessionAudio(private val host:InetAddress) {
                 }
                 if(started && now-lastDrift>=20_000_000L) {
                     lastDrift=now
-                    drift.sample(total)?.let { rate ->
+                    drift.sample((total-target+1440).coerceAtLeast(0))?.let { rate ->
                         if(audioRateSupported.get()==1 && rate!=audioRate.get()) {
                             if(runCatching{t.setPlaybackRate(rate)}.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
                             else audioRateSupported.set(0)
                         }
+                        if(audioRateSupported.get()==0) {softRate=rate;audioSoftRate.set(rate)}
                     }
                 }
                 if(now-reportAt>=5_000_000_000L) {
                     Log.i("UDP-RDP","Audio renderer minTrackFrames=${if(minimum==Int.MAX_VALUE)-1 else minimum}; maxLoopUs=${maxGap/1000}; targetFrames=$target; rate=${audioRate.get()}")
                     minimum=Int.MAX_VALUE;maxGap=0;reportAt=now
                 }
-                if(!progress)LockSupport.parkNanos(1_000_000L)
+                if(!progress)LockSupport.parkNanos(if(!started || q>480)2_000_000L else 500_000L)
             }
         } catch(e:Exception) { if(wanted && !closed){retryAt=SystemClock.elapsedRealtime()+1000L;Log.w("UDP-RDP","Audio playback",e)} }
         finally {
             local?.close();receiver?.join()
             if(socket===local)socket=null
-            audioRate.set(48000);audioTrackBuffer.set(0);audioTargetFrames.set(0)
+            audioRate.set(48000);audioTrackBuffer.set(0);audioTargetFrames.set(0);audioSoftRate.set(48000);audioBudgetFrames.set(0)
             runCatching{track?.stop()};runCatching{track?.release()}
         }
     }

@@ -3,9 +3,9 @@ package com.udprdp.common
 /** Fixed 5 ms PCM packets. RX and playout share only this short monitor;
  * no socket, AudioTrack, or sleeping operation runs while holding it.
  * Signed sequence differences support Int wrap within the small window. */
-class AudioJitterBuffer {
+class AudioJitterBuffer(private val maxFrames:Int=AudioQueuePolicy.MAX_FRAMES) {
     // Power of two prevents slot aliasing across signed Int sequence wrap.
-    private val capacity=8
+    private val capacity=16
     companion object { const val BYTES=960; const val FRAMES=240; const val WAIT=0; const val GAP=-1 }
     enum class Offer { ACCEPTED, REORDERED, LATE }
     private val data=Array(capacity){ByteArray(BYTES)}
@@ -31,7 +31,7 @@ class AudioJitterBuffer {
     @Synchronized fun offer(id:Int,bytes:ByteArray,offset:Int,senderNs:Long,now:Long):Offer {
         if(!initialized){expected=id;initialized=true}
         val delta=id-expected
-        if(delta<0 || (senderNs>0 && newestStamp>senderNs && newestStamp-senderNs>30_000_000L))return Offer.LATE
+        if(delta<0 || (senderNs>0 && newestStamp>senderNs && newestStamp-senderNs>maxFrames*1_000_000_000L/48000))return Offer.LATE
         if(delta>=capacity*2) {
             discarded+=used.count{it}*FRAMES
             missing+=(delta-used.count{it}).coerceIn(0,10000)
@@ -44,7 +44,7 @@ class AudioJitterBuffer {
         used[i]=true;seq[i]=id;arrival[i]=now
         newestStamp=maxOf(newestStamp,senderNs)
         // Physical slot count accommodates reordering; PCM backlog is capped at six packets.
-        trim(AudioQueuePolicy.MAX_FRAMES,now)
+        trim(maxFrames,now)
         return if(reordered)Offer.REORDERED else Offer.ACCEPTED
     }
     /** Keep total software + hardware PCM within the latency budget.
@@ -53,7 +53,7 @@ class AudioJitterBuffer {
         while(used.any{it}) {
             val i=nearest() 
             if(i<0)break
-            if(used.count{it}*FRAMES<=maxFrames && now-arrival[i]<=30_000_000L)break
+            if(used.count{it}*FRAMES<=maxFrames && now-arrival[i]<=maxOf(30_000_000L,this.maxFrames*1_000_000_000L/48000))break
             val delta=seq[i]-expected
             if(delta>0){missing+=delta;expected=seq[i]}
             skipOne()

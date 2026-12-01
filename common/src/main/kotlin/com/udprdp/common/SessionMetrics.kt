@@ -40,7 +40,9 @@ object SessionMetrics {
         "Audio: замещено PCM sample frames", "Audio: макс. очередь AudioTrack (мс)",
         "Audio: фактический буфер AudioTrack (frames)", "Audio: performance mode", "Audio: rate correction supported",
         "Audio: мин. очередь AudioTrack (мс)", "Audio: макс. интервал RX пакетов (мс)",
-        "Audio: макс. пауза renderer (мс)", "Audio: целевое заполнение AudioTrack (мс)"
+        "Audio: макс. пауза renderer (мс)", "Audio: целевое заполнение AudioTrack (мс)",
+        "Audio: software rate (Гц)", "Audio: PCM замещение при пустой очереди (frames)",
+        "Audio: лимит общей очереди (мс)", "Audio: старты AudioTrack"
     )
 
     class Range {

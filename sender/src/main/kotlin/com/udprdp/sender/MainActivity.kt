@@ -352,7 +352,7 @@ class MainActivity: Activity() {
         noB = toggle(latency, "Отключить B-кадры", "noB", true)
         realtime = toggle(latency, "Приоритет реального времени", "realtime", true)
         encoderHeadroom = toggle(latency, "Резерв производительности кодера ×2 (эксперимент)", "encoder_headroom", false)
-        asyncEncoder = toggle(latency, "Асинхронный кодер (эксперимент)", "async_encoder", false)
+        asyncEncoder = toggle(latency, "Асинхронный кодер (эксперимент)", "async_encoder", true)
         qpGuard = toggle(latency, "Ограничивать тяжёлые I-кадры (эксперимент)", "qp_guard_v2", false)
 
         val receiver = section(options, "Воспроизведение на ТВ", "Декодер, вывод, Wi-Fi и звук")
