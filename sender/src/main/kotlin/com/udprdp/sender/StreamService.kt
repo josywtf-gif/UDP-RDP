@@ -453,10 +453,9 @@ class StreamService:Service() {
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
         sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
-        // Reserve hardware processing headroom before the first frame in
-        // native 60 FPS streams; do not increase the negotiated capture FPS.
-        val wantsHeadroom=(fps==60 && i.getStringExtra("transport") in listOf("native","native_smooth")) ||
-            i.getBooleanExtra("encoder_headroom",false)
+        // Default to the negotiated FPS on every transport. Only the explicit
+        // experimental setting requests extra encoder operating-rate headroom.
+        val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false)
         val requestedOperatingRate=if(wantsHeadroom &&
             runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
         var configuredOperatingRate=requestedOperatingRate
