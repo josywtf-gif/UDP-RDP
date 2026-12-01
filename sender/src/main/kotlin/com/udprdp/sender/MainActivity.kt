@@ -183,6 +183,8 @@ class MainActivity: Activity() {
     private fun clickableCard(card:LinearLayout,radius:Int,action:()->Unit) {
         card.foregroundGravity=Gravity.FILL
         card.foreground=pressOverlay(radius)
+        // A touch must activate the card, not only acquire keyboard focus.
+        card.isFocusableInTouchMode=false
         card.isFocusable=true
         card.setOnClickListener { action() }
     }
@@ -284,7 +286,7 @@ class MainActivity: Activity() {
         val arrow = Ui.iconButton(this,com.udprdp.common.R.drawable.ui_chevron,"Раскрыть раздел $title") {}
         arrow.background=null
         arrow.setOnClickListener(null)
-        arrow.isClickable=false;arrow.isFocusable=false
+        arrow.isClickable=false;arrow.isLongClickable=false;arrow.isFocusableInTouchMode=false;arrow.isFocusable=false
         arrow.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         heading.addView(arrow,LinearLayout.LayoutParams(dp(48),dp(48)))
         val entry=Section(body,arrow,title)
