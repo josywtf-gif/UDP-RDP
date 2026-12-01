@@ -22,6 +22,14 @@ class AudioJitterBufferTest {
         assertEquals(960,q.take(out,5,0));assertEquals(4,out[0].toInt())
         assertEquals(0,q.take(out,6,0))
     }
+    @Test fun sixPacketsAcrossWrapDoNotAlias() {
+        val q=AudioJitterBuffer();val out=ByteArray(960)
+        val start=Int.MAX_VALUE-2
+        repeat(6){i->q.offer(start+i,packet(i),0,1L+i,1L+i)}
+        assertEquals(1440,q.frames)
+        repeat(6){i->assertEquals(960,q.take(out,10L+i,0));assertEquals(i,out[0].toInt())}
+        assertEquals(0,q.takeMissing())
+    }
     @Test fun queueBudgetAndSequenceWrap() {
         val q=AudioJitterBuffer();val out=ByteArray(960)
         q.offer(Int.MAX_VALUE,packet(1),0,1,1)

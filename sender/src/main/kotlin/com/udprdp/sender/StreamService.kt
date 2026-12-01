@@ -472,6 +472,7 @@ class StreamService:Service() {
         var lastKeyOutput=Long.MIN_VALUE
         val bitrate=initialBitrate
         var needsKey=true
+        var queuedKeyEpoch=-1
         var syncOutstanding=false
         val currentSpec=spec ?: return
         val legacy=currentSpec.transport=="legacy"
@@ -578,7 +579,7 @@ class StreamService:Service() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         try {
             while(active.get() && token==encoderToken) {
-                if(sendFailed.getAndSet(false)) { needsKey=true; syncOutstanding=false; requestSync.set(true) }
+                if(sendFailed.getAndSet(false) && queuedKeyEpoch!=sendEpoch.get()) { needsKey=true; syncOutstanding=false; requestSync.set(true) }
                 if(!acknowledged && wasAck) {
                     sendEpoch.incrementAndGet();clearSendQueue();needsKey=true;syncOutstanding=false
                 }
@@ -681,10 +682,11 @@ class StreamService:Service() {
                     val payload=checkNotNull(lease)
                     val queuedNs=System.nanoTime()
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
-                    if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false;requestSync.set(false);confirmedLossSync.set(false) }
+                    if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false;requestSync.set(false) }
                     val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get(),outputNs,(drainedNs-dequeueStartNs)/1000)
                     val maxAge=budget.sendQueueNs
                     val oldest=sendQueue.peek()
+                    var acceptedEpoch=unit.epoch
                     if((oldest!=null && queuedNs-oldest.queuedNs>maxAge) || !sendQueue.offer(unit)) {
                         val epoch=sendEpoch.incrementAndGet()
                         sourceDrops.addAndGet(clearSendQueue()+if(key) 0 else 1); 
@@ -693,9 +695,10 @@ class StreamService:Service() {
                         needsKey=true;syncOutstanding=false
                         if(!key) { requestSync.set(true); continue }
                         if(!sendQueue.offer(unit.copy(epoch=epoch))) { requestSync.set(true); continue }
+                        acceptedEpoch=epoch
                     }
                     transferred=true
-                    if(key) needsKey=false
+                    if(key) { needsKey=false;queuedKeyEpoch=acceptedEpoch;confirmedLossSync.set(false) }
                     } finally { if(!transferred)lease?.close() }
                 }
             }

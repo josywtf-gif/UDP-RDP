@@ -38,7 +38,9 @@ object SessionMetrics {
         "Surface release call interval P99 (мс)", "Surface release call 1% low FPS, оценка",
         "Audio: underruns", "Audio: пакеты в окне переупорядочивания", "Audio: поздние/дубли",
         "Audio: замещено PCM sample frames", "Audio: макс. очередь AudioTrack (мс)",
-        "Audio: фактический буфер AudioTrack (frames)", "Audio: performance mode", "Audio: rate correction supported"
+        "Audio: фактический буфер AudioTrack (frames)", "Audio: performance mode", "Audio: rate correction supported",
+        "Audio: мин. очередь AudioTrack (мс)", "Audio: макс. интервал RX пакетов (мс)",
+        "Audio: макс. пауза renderer (мс)", "Audio: целевое заполнение AudioTrack (мс)"
     )
 
     class Range {

@@ -3,12 +3,13 @@ package com.udprdp.common
 /** Fixed 5 ms PCM packets. RX and playout share only this short monitor;
  * no socket, AudioTrack, or sleeping operation runs while holding it.
  * Signed sequence differences support Int wrap within the small window. */
-class AudioJitterBuffer(private val capacity:Int=6) {
+class AudioJitterBuffer {
+    // Power of two prevents slot aliasing across signed Int sequence wrap.
+    private val capacity=8
     companion object { const val BYTES=960; const val FRAMES=240; const val WAIT=0; const val GAP=-1 }
     enum class Offer { ACCEPTED, REORDERED, LATE }
     private val data=Array(capacity){ByteArray(BYTES)}
     private val seq=IntArray(capacity)
-    private val stamp=LongArray(capacity)
     private val arrival=LongArray(capacity)
     private val used=BooleanArray(capacity)
     private var expected=0
@@ -40,8 +41,10 @@ class AudioJitterBuffer(private val capacity:Int=6) {
         if(used[i] && seq[i]==id)return Offer.LATE
         val reordered=id!=expected && !used[Math.floorMod(expected,capacity)]
         bytes.copyInto(data[i],0,offset,offset+BYTES)
-        used[i]=true;seq[i]=id;stamp[i]=senderNs;arrival[i]=now
+        used[i]=true;seq[i]=id;arrival[i]=now
         newestStamp=maxOf(newestStamp,senderNs)
+        // Physical slot count accommodates reordering; PCM backlog is capped at six packets.
+        trim(AudioQueuePolicy.MAX_FRAMES,now)
         return if(reordered)Offer.REORDERED else Offer.ACCEPTED
     }
     /** Keep total software + hardware PCM within the latency budget.

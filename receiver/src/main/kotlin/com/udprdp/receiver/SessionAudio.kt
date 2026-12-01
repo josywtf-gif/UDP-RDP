@@ -30,14 +30,20 @@ class SessionAudio(private val host:InetAddress) {
     val audioTrackBuffer=AtomicInteger()
     val audioTrackPerformance=AtomicInteger()
     val audioRateSupported=AtomicInteger()
+    val audioMinTrack=AtomicInteger(Int.MAX_VALUE)
+    val audioRxGapUs=AtomicInteger()
+    val audioRenderGapUs=AtomicInteger()
+    val audioTargetFrames=AtomicInteger()
     @Volatile private var wanted=false
     @Volatile private var closed=false
     @Volatile private var socket:DatagramSocket?=null
-    private var worker:Thread?=null
+    @Volatile private var worker:Thread?=null
+    @Volatile private var retryAt=0L
     fun setEnabled(enabled:Boolean) {
-        if(closed || wanted==enabled)return
+        if(closed)return
+        if(wanted==enabled && (!enabled || worker?.isAlive==true || SystemClock.elapsedRealtime()<retryAt))return
         wanted=enabled
-        if(!enabled)socket?.close()
+        if(!enabled){retryAt=0L;socket?.close()}
         lifecycle.execute {
             if(!wanted || closed || socket?.isClosed==true) {
                 socket?.close();worker?.join();worker=null
@@ -65,6 +71,7 @@ class SessionAudio(private val host:InetAddress) {
                 val bytes=ByteArray(Wire.MTU)
                 val packet=DatagramPacket(bytes,bytes.size)
                 val header=ByteBuffer.wrap(bytes)
+                var lastRx=0L
                 try {
                     while(wanted && !closed && !s.isClosed) {
                         packet.length=bytes.size
@@ -72,7 +79,10 @@ class SessionAudio(private val host:InetAddress) {
                         if(packet.address!=host || packet.length!=16+AudioJitterBuffer.BYTES)continue
                         header.clear();if(header.int!=Wire.MAGIC)continue
                         val id=header.int;val stamp=header.long
-                        when(queue.offer(id,bytes,16,stamp,SystemClock.elapsedRealtimeNanos())) {
+                        val now=SystemClock.elapsedRealtimeNanos()
+                        if(lastRx>0)updatePeak(audioRxGapUs,((now-lastRx)/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+                        lastRx=now
+                        when(queue.offer(id,bytes,16,stamp,now)) {
                             AudioJitterBuffer.Offer.REORDERED -> audioReordered.incrementAndGet()
                             AudioJitterBuffer.Offer.LATE -> audioLate.incrementAndGet()
                             else -> Unit
@@ -92,7 +102,9 @@ class SessionAudio(private val host:InetAddress) {
             audioTrackBuffer.set(t.bufferSizeInFrames);audioTrackPerformance.set(t.performanceMode)
             audioRateSupported.set(1)
             // Reserve at least 10 ms for jitter before the AudioTrack queue.
-            val target=minOf(960,t.bufferSizeInFrames.coerceAtLeast(240))
+            val maximumTarget=minOf(AudioQueuePolicy.TRACK_FRAMES,t.bufferSizeInFrames.coerceAtLeast(240))
+            var target=minOf(960,maximumTarget)
+            audioTargetFrames.set(target)
             val pcm=ByteArray(AudioJitterBuffer.BYTES)
             var remaining=0;var offset=0;var written=0L
             var started=false;var primeAt=0L;var fade=false
@@ -103,12 +115,24 @@ class SessionAudio(private val host:InetAddress) {
             fun queued()=AudioQueuePolicy.queuedFrames(written,t.playbackHeadPosition)
             while(wanted && !closed && !s.isClosed) {
                 val now=SystemClock.elapsedRealtimeNanos()
-                maxGap=maxOf(maxGap,now-lastLoop);lastLoop=now
+                val loopGap=now-lastLoop
+                maxGap=maxOf(maxGap,loopGap);lastLoop=now
+                updatePeak(audioRenderGapUs,(loopGap/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                 var q=queued()
                 val current=t.underrunCount
                 if(current>underruns) {
                     audioUnderruns.addAndGet(current-underruns);fade=true
-                    if(started && q==0) { t.pause();started=false;primeAt=0;drift.reset();audioFlushes.incrementAndGet() }
+                    // Realtek/vendor mixers may consume larger bursts. Raise only the
+                    // hardware share after starvation, never the combined 30 ms cap.
+                    if(started && q<=AudioJitterBuffer.FRAMES) {
+                        target=maximumTarget;audioTargetFrames.set(target)
+                        if(queue.frames==0 && remaining==0) {
+                            t.pause();started=false;primeAt=0;drift.reset();audioFlushes.incrementAndGet()
+                            if(audioRateSupported.get()==1 && audioRate.get()!=48000) {
+                                if(runCatching{t.setPlaybackRate(48000)}.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
+                            }
+                        }
+                    }
                 }
                 underruns=current
                 queue.trim((AudioQueuePolicy.MAX_FRAMES-q-remaining/4).coerceAtLeast(0),now)
@@ -142,7 +166,10 @@ class SessionAudio(private val host:InetAddress) {
                 }
                 val total=q+remaining/4+queue.frames
                 updatePeak(audioTrackPeak,q);updatePeak(audioQueuePeak,total)
-                if(started)minimum=minOf(minimum,q)
+                if(started){
+                    minimum=minOf(minimum,q)
+                    while(true){val old=audioMinTrack.get();if(q>=old||audioMinTrack.compareAndSet(old,q))break}
+                }
                 if(started && now-lastDrift>=20_000_000L) {
                     lastDrift=now
                     drift.sample(total)?.let { rate ->
@@ -158,11 +185,11 @@ class SessionAudio(private val host:InetAddress) {
                 }
                 if(!progress)LockSupport.parkNanos(1_000_000L)
             }
-        } catch(e:Exception) { if(wanted && !closed)Log.w("UDP-RDP","Audio playback",e) }
+        } catch(e:Exception) { if(wanted && !closed){retryAt=SystemClock.elapsedRealtime()+1000L;Log.w("UDP-RDP","Audio playback",e)} }
         finally {
             local?.close();receiver?.join()
             if(socket===local)socket=null
-            audioRate.set(48000);audioTrackBuffer.set(0)
+            audioRate.set(48000);audioTrackBuffer.set(0);audioTargetFrames.set(0)
             runCatching{track?.stop()};runCatching{track?.release()}
         }
     }
