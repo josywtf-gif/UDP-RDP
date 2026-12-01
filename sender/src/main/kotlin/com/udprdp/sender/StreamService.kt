@@ -813,6 +813,7 @@ class StreamService:Service() {
                     val encUs=if(validAge && deltaUs<=1_000_000L) deltaUs.toInt() else -1
                     var lease:VideoBufferPool.Lease?=null
                     var transferred=false
+                    var completeFrameBytes=0
                     try {
                     try {
                         var b=codecCall("getOutputBuffer") { codec.getOutputBuffer(index) } ?: continue
@@ -830,27 +831,9 @@ class StreamService:Service() {
                             }
                         }
                         if(!b.hasRemaining())continue
-                        if(firstSourceOutputGeneration!=currentSpec.generation) {
-                            firstSourceOutputGeneration=currentSpec.generation
-                            sessionReport?.noteEncoder("FirstSourceOutput: attachToOutputMs=${SystemClock.elapsedRealtime()-attachedAtMs}; ptsAgeUs=${if(validAge)deltaUs else -1L}",currentSpec.generation)
-                        }
+                        completeFrameBytes=b.remaining()
                         key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
                         if(!key && needsKey && NalContinuity.randomAccess(currentSpec.codec,b)==NalContinuity.Result.VALID)key=true
-                        encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,b.remaining())
-                        sourceProgress.incrementAndGet();lastEncoderOutputMs=SystemClock.elapsedRealtime()
-                        val available=callbacks?.lastAvailableNs ?: 0L
-                        val callbackUs=if(available>0L && drainedNs>=available) (drainedNs-available)/1000L else -1L
-                        if(reportEnabled) {
-                            ageWindow.add(if(validAge)deltaUs else null,false)
-                            if(callbackUs>=0)callbackDrainWindow.add(callbackUs,false)
-                        }
-                        if(guardEnabled && attachedGeneration==currentSpec.generation && attachedAtMs>0L &&
-                            SystemClock.elapsedRealtime()-attachedAtMs>=3000L) {
-                            sourceHealth.observe(drainedNs/1000L,info.presentationTimeUs,callbackUs)?.let { health ->
-                                if(reportEnabled)sessionReport?.noteEncoder("SourceHealth: frames=${health.frames}; valid=${health.valid}; old=${health.old}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; outputSpanUs=${health.outputSpanUs}; ptsSpanUs=${health.ptsSpanUs}; maxOutputGapUs=${health.maxOutputGapUs}; maxPtsGapUs=${health.maxPtsGapUs}; backwards=${health.backwards}; callbackMaxUs=${health.callbackMaxUs}; severeWindows=${health.severeWindows}",currentSpec.generation)
-                                if(health.severeWindows>=SourceHealthMonitor.RECOVERY_WINDOWS)handler.post { recoverSlowSource(token,currentSpec.generation,health) }
-                            }
-                        } else sourceHealth.reset()
                         // A failed send can invalidate the chain while this
                         // output buffer is being drained. Avoid copying a
                         // reference that the queue will reject anyway.
@@ -870,7 +853,32 @@ class StreamService:Service() {
                         if(key)acquired.buffer.putInt(config.size).put(config)
                         acquired.buffer.put(b);acquired.buffer.flip()
                         if(reportEnabled)maxCounter(copyMaxUs,((System.nanoTime()-copyStart)/1000L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
-                    } finally { codecCall("releaseOutputBuffer") { codec.releaseOutputBuffer(index,false) } }
+                    } finally {
+                        codecCall("releaseOutputBuffer") { codec.releaseOutputBuffer(index,false) }
+                        // Return the hardware output buffer before taking telemetry locks
+                        // or scheduling source recovery, including frames rejected downstream.
+                        if(completeFrameBytes>0) {
+                            if(firstSourceOutputGeneration!=currentSpec.generation) {
+                                firstSourceOutputGeneration=currentSpec.generation
+                                sessionReport?.noteEncoder("FirstSourceOutput: attachToOutputMs=${SystemClock.elapsedRealtime()-attachedAtMs}; ptsAgeUs=${if(validAge)deltaUs else -1L}",currentSpec.generation)
+                            }
+                            encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,completeFrameBytes)
+                            sourceProgress.incrementAndGet();lastEncoderOutputMs=SystemClock.elapsedRealtime()
+                            val available=callbacks?.lastAvailableNs ?: 0L
+                            val callbackUs=if(available>0L && drainedNs>=available) (drainedNs-available)/1000L else -1L
+                            if(reportEnabled) {
+                                ageWindow.add(if(validAge)deltaUs else null,false)
+                                if(callbackUs>=0)callbackDrainWindow.add(callbackUs,false)
+                            }
+                            if(guardEnabled && attachedGeneration==currentSpec.generation && attachedAtMs>0L &&
+                                SystemClock.elapsedRealtime()-attachedAtMs>=3000L) {
+                                sourceHealth.observe(drainedNs/1000L,info.presentationTimeUs,callbackUs)?.let { health ->
+                                    if(reportEnabled)sessionReport?.noteEncoder("SourceHealth: frames=${health.frames}; valid=${health.valid}; old=${health.old}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; outputSpanUs=${health.outputSpanUs}; ptsSpanUs=${health.ptsSpanUs}; maxOutputGapUs=${health.maxOutputGapUs}; maxPtsGapUs=${health.maxPtsGapUs}; backwards=${health.backwards}; callbackMaxUs=${health.callbackMaxUs}; severeWindows=${health.severeWindows}",currentSpec.generation)
+                                    if(health.severeWindows>=SourceHealthMonitor.RECOVERY_WINDOWS)handler.post { recoverSlowSource(token,currentSpec.generation,health) }
+                                }
+                            } else sourceHealth.reset()
+                        }
+                    }
                     val payload=checkNotNull(lease)
                     val enqueueNs=System.nanoTime()
                     // Include copying and releaseOutputBuffer in the local
@@ -1014,7 +1022,7 @@ class StreamService:Service() {
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         val callbackDrain=callbackDrainWindow.snapshot()
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps staleDrops=0 waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{now-it} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} copyMaxUs=${copyMaxUs.getAndSet(0)} drainToQueueMaxUs=${drainToQueueMaxUs.getAndSet(0)} nativeTx=[$nativeTxStats]")
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps staleDrops=0 waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{(SystemClock.elapsedRealtime()-it).coerceAtLeast(0L)} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} copyMaxUs=${copyMaxUs.getAndSet(0)} drainToQueueMaxUs=${drainToQueueMaxUs.getAndSet(0)} nativeTx=[$nativeTxStats]")
                         if(now-lastResourceAt>=5000){
                             sessionReport?.noteResources(current.generation)
                             lastResourceAt=now
