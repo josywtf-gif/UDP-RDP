@@ -321,7 +321,7 @@ class MainActivity:Activity() {
                         wifi?.frequency?.takeIf { it>0 }?.toDouble(),
                         if(Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.takeIf { it>0 }?.toDouble() else null
                     )
-                    (values+wifiValues).forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
+                    (values.take(54)+wifiValues+values.drop(54)).forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
                     telemetry.addLast(sample)
                     while(telemetry.size>3) telemetry.removeFirst()
                 }

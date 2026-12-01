@@ -397,6 +397,11 @@ class StreamService:Service() {
         var lastSync=0L
         var lastKeyOutput=Long.MIN_VALUE
         var bitrate=initialBitrate
+        var trafficStart=SystemClock.elapsedRealtime()
+        var trafficFrames=0
+        var trafficBytes=0L
+        var activeTraffic=false
+        var lastPictureMs=0L
         var needsKey=true
         var syncOutstanding=false
         val currentSpec=spec ?: return
@@ -516,6 +521,11 @@ class StreamService:Service() {
                     // Do not flood the main queue during a failed startup.
                     attachedAtMs=0L
                 }
+                if(now-trafficStart>=1000) {
+                    val dt=now-trafficStart
+                    activeTraffic=trafficFrames*1000L>=8*dt && trafficBytes*8000L>=bitrate.toLong()*dt*40/100
+                    trafficStart=now;trafficFrames=0;trafficBytes=0
+                }
                 if(acknowledged && !probeOnly) {
                     val network=networkPressure.getAndSet(false)
                     val severe=severeNetworkPressure.getAndSet(false)
@@ -524,8 +534,11 @@ class StreamService:Service() {
                     fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false))
                     // No video traffic while waiting for fresh output is not a clean-link sample.
                     if(!guardEnabled || !ageGuard.waitingFresh) {
-                        val next=ratePolicy.update(now,network,local,severe,lost)
-                        if(next!=bitrate) changeRate(next)
+                        val next=ratePolicy.update(now,network,local,severe,lost,activeTraffic && now-lastPictureMs<=250)
+                        if(next!=bitrate) {
+                            sessionReport?.noteEncoder("RatePolicy $bitrate->$next; network=$network local=$local severe=$severe loss=$lost activeTraffic=$activeTraffic",currentSpec.generation)
+                            changeRate(next)
+                        }
                     }
                 }
                 // Send the first request promptly, then allow the encoder time to produce
@@ -554,6 +567,7 @@ class StreamService:Service() {
                     } finally { codec.releaseOutputBuffer(index,false) }
                     if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG!=0) { if(bytes.isNotEmpty()) config=bytes; continue }
                     if(!acknowledged || SystemClock.elapsedRealtime()<probeOnlyUntil || bytes.isEmpty() || token!=encoderToken) continue
+                    lastPictureMs=SystemClock.elapsedRealtime();trafficFrames++;trafficBytes+=bytes.size
                     encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,bytes.size)
                     val key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
                     val queuedNs=System.nanoTime()
@@ -670,7 +684,7 @@ class StreamService:Service() {
                         val txMbps=if(Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
                         val payloadMbps=trace.filter { it.ok }.sumOf { it.bytes.toLong() }*8.0/(dt*1000.0)
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=${now<probeOnlyUntil} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs nativeTx=[$nativeTxStats]",
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=${now<probeOnlyUntil} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} nativeTx=[$nativeTxStats]",
                             trace.map { it.line() })
                         sessionReport?.noteProbe(current.generation,probeSent.joinToString(","),probeReplies.joinToString(","))
                         probeSent.clear();probeReplies.clear()

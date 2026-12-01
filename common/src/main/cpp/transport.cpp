@@ -299,11 +299,12 @@ struct Engine {
         }
         previousTxPts=pts;
         const bool key=(flags&KEY)!=0;
-        // Keep large IDRs on the low-latency path; a late IDR blocks every dependent frame.
-        const bool gentle=smooth||(adaptiveSmooth&&!key);
+        // On a congested path use smaller bursts for IDRs too, with a bounded
+        // send budget so dependent pictures are not starved.
+        const bool gentle=smooth||adaptiveSmooth;
         const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?240000000:180000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
-        const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/10));
+        const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
         const int64_t rate=smooth?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
         const size_t batchLimit=gentle?4:TX_BATCH;
         if(gentle)txSmoothFrames++;else txFastFrames++;

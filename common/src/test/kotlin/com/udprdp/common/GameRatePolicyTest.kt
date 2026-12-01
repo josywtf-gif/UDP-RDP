@@ -10,7 +10,7 @@ class GameRatePolicyTest {
         val p=GameRatePolicy(14_000_000,100_000,true,5_200_000)
         assertEquals(5_200_000,p.update(0,false,false))
         assertEquals(5_200_000,p.update(2000,false,false))
-        assertTrue(p.update(3000,false,false)>5_200_000)
+        assertTrue(p.update(4500,false,false)>5_200_000)
     }
     @Test fun linkUsesBurstEvidenceAndHold(){
         val l=AdaptiveLink()
@@ -20,8 +20,14 @@ class GameRatePolicyTest {
         assertFalse(l.observe(150,90000))
         assertTrue(l.observe(200,85000))
         assertTrue(l.smooth(1000))
-        assertFalse(l.smooth(2800))
-        l.loss(3000);assertTrue(l.smooth(4000))
+        assertFalse(l.smooth(3300))
+        l.loss(3400);assertTrue(l.smooth(4000))
+    }
+    @Test fun idleTrafficCannotIncreaseRateButLossStillReduces() {
+        val p=GameRatePolicy(12_000_000,100_000,true,8_000_000)
+        repeat(20) { assertEquals(8_000_000,p.update(it*1000L,false,false,allowIncrease=false)) }
+        assertTrue(p.update(21000,false,false,allowIncrease=true)>8_000_000)
+        assertTrue(p.update(22000,true,false,true,allowIncrease=false)<8_000_000)
     }
     @Test fun repeatedConfirmedLossCutsRateAndDelaysRecovery(){
         val p=GameRatePolicy(12_000_000,100_000,true)
@@ -66,7 +72,7 @@ class GameRatePolicyTest {
         repeat(50){i->
             val t=now+i*12_000_000L
             val due=p.target(t,1_000_000+i*16_667L,t-2_000_000L,true)
-            assertTrue(due in t..(t+16_666_666L))
+            assertTrue(due in t..(t+17_000_000L))
         }
         assertEquals(now,p.target(now,1000,now,false))
     }

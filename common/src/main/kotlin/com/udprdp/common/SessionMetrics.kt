@@ -19,7 +19,9 @@ object SessionMetrics {
         "Native: макс. непрерывный пропуск ID", "Native: первый пропущенный ID", "Native: последний пропущенный ID",
         "Native: первый собранный ID", "Native: последний собранный ID", "Native: UDP payload RX (Мбит/с)",
         "Макс. интервал RX кадров (мс)", "Макс. интервал PTS (мс)", "RX ключевые кадры", "Запросы IDR ТВ",
-        "TV Wi-Fi lock held", "TV Wi-Fi RSSI (-дБм)", "TV Wi-Fi frequency (МГц)", "TV Wi-Fi RX link (Мбит/с)"
+        "TV Wi-Fi lock held", "TV Wi-Fi RSSI (-дБм)", "TV Wi-Fi frequency (МГц)", "TV Wi-Fi RX link (Мбит/с)",
+        "Pacer target interval P50 (мс)", "Pacer target interval P95 (мс)", "Pacer target interval P99 (мс)",
+        "Pacer wait P95 (мс)", "Pacer late bypass", "Codec render interval P50 (мс)", "Codec render interval P95 (мс)", "Codec render interval P99 (мс)"
     )
 
     class Range {

@@ -163,6 +163,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val e2eSamples=AtomicInteger()
         val codecLock=Any()
         val metadata=HashMap<Long,Meta>()
+        val renderTiming=RenderTiming()
+        val pacingTiming=RenderTiming()
         fun workerError(stage:String,e:Throwable) {
             if(workers.getAndSet(false) && active.get()) {
                 ready=false
@@ -179,6 +181,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             if(!legacy) native=NativeVideo.open(host,spec,true)
             if(!active.get()) return
             val d=openDecoder();decoder=d
+            // The callback timestamp is codec-reported rendering, not panel scanout.
+            runCatching { d.setOnFrameRenderedListener({ _, _, nanoTime -> renderTiming.add(nanoTime) },main) }
             val inputTimes=HashMap<Long,Long>()
             outputThread=thread(name="video-render") {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
@@ -211,15 +215,16 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 val m=meta
                                 if(m!=null && m.epoch==epoch.get() && active.get() && workers.get()) {
                                     val now=System.nanoTime()
-                                    if(pacedEpoch!=m.epoch) { pacer.reset(); pacedEpoch=m.epoch }
+                                    if(pacedEpoch!=m.epoch) { pacer.reset(); pacingTiming.reset(); renderTiming.reset(); pacedEpoch=m.epoch }
                                     val sourcePts=if(m.sourcePtsUs>0) m.sourcePtsUs else pts
                                     val offsetForPacing=clockOffsetUs
                                     val captureAge=if(offsetForPacing!=null && clockRttUs in 0..50_000L && m.sourcePtsUs>0 && m.encodeUs>=0)
                                         now/1000-(m.sourcePtsUs+offsetForPacing) else -1L
                                     // Only bypass extra pacing when we have a credible old
                                     // capture timestamp or a locally delayed decoder output.
-                                    val late=captureAge in 60_000L..2_000_000L || now-m.arrivalNs>=25_000_000L
+                                    val late=captureAge in 75_000L..2_000_000L || now-m.arrivalNs>=35_000_000L
                                     val target=pacer.target(now,sourcePts,vsync.get(),balanced,late)
+                                    pacingTiming.add(target,(target-now).coerceAtLeast(0),late)
                                     if(balanced) {
                                         val hint=pacer.estimatedFps
                                         if(Build.VERSION.SDK_INT>=30 && hint!=lastHint && now-lastHintAt>=1_000_000_000L) {
@@ -472,7 +477,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         lost.toDouble(),fix.toDouble(),drop.toDouble(),over.toDouble(),if(legacy) null else jitterUs/1000.0,
                         actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
                         dec*1000.0/elapsed,if(legacy) null else packetCount.toDouble(),if(legacy) null else invalidCount.toDouble()
-                    )+senderStats+reasons+timing+frameTiming)
+                    )+senderStats+reasons+timing+frameTiming+pacingTiming.snapshot()+renderTiming.snapshot().take(3))
                     lastLog=now
                 }
                 val n=native
@@ -558,5 +563,31 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             }
         } catch(e:Exception) { if(active.get()) android.util.Log.w("UDP-RDP","Audio playback",e) }
         finally { audio?.close(); runCatching { track?.stop() }; runCatching { track?.release() } }
+    }
+}
+
+/** Thread-safe one-second diagnostic windows; callback time is not a panel timestamp. */
+private class RenderTiming {
+    private var previous=0L
+    private val gaps=ArrayList<Long>()
+    private val waits=ArrayList<Long>()
+    private var lateCount=0
+    @Synchronized fun reset(){previous=0;gaps.clear();waits.clear();lateCount=0}
+    @Synchronized fun add(ns:Long,wait:Long?=null,late:Boolean=false) {
+        if(ns<=0)return
+        if(previous>0 && ns>previous && gaps.size<1024)gaps.add(ns-previous)
+        if(ns>previous)previous=ns
+        if(wait!=null && waits.size<1024)waits.add(wait)
+        if(late)lateCount++
+    }
+    @Synchronized fun snapshot():List<Double?> {
+        fun percentile(values:List<Long>,p:Int):Double? {
+            if(values.isEmpty())return null
+            val ordered=values.sorted()
+            return ordered[(ordered.size*p+99)/100-1]/1_000_000.0
+        }
+        val result=listOf(percentile(gaps,50),percentile(gaps,95),percentile(gaps,99),percentile(waits,95),lateCount.toDouble())
+        gaps.clear();waits.clear();lateCount=0
+        return result
     }
 }

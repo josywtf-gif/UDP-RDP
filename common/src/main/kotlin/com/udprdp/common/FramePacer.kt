@@ -3,30 +3,41 @@ package com.udprdp.common
 /** Source-clock pacing with a bounded delay, never accumulating vsync rounding error.
  * Learn actual capture cadence from PTS, not network arrival times. */
 class FramePacer(fps:Int,refreshRate:Float) {
-    private val nominal=1_000_000L/fps.coerceAtLeast(1)
-    private val displayNs=(1_000_000_000.0/refreshRate.coerceIn(24f,240f)).toLong()
     private val intervals=LongArray(16)
     private var count=0
     private var cursor=0
     private var lastPts=-1L
-    private var anchorPts=-1L
-    private var anchorNs=0L
+    // Transit is measured on the receiver clock; the arbitrary source-clock
+    // offset cancels when comparing samples. No cross-device sync is required.
+    private val transit=LongArray(48)
+    private var transitCount=0
+    private var transitCursor=0
+    private var phaseOffset=Long.MIN_VALUE
+    private var budgetNs=8_000_000L
+    var lastWaitNs=0L
+        private set
+    var lateFrames=0L
+        private set
+    private fun resetTimeline() {
+        transitCount=0;transitCursor=0;phaseOffset=Long.MIN_VALUE
+        budgetNs=8_000_000L;lastTarget=0;lastWaitNs=0
+    }
     private var lastTarget=0L
     private var fastRun=0
     var estimatedFps=0f
         private set
-    fun reset(){count=0;cursor=0;lastPts=-1;anchorPts=-1;anchorNs=0;lastTarget=0;estimatedFps=0f;fastRun=0}
+    fun reset(){count=0;cursor=0;lastPts=-1;estimatedFps=0f;fastRun=0;resetTimeline()}
     fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean,late:Boolean=false):Long {
         if(!balanced) { reset();return now }
         val step=if(lastPts>=0)ptsUs-lastPts else 0L
         if(step<=0 || step>250_000) {
-            anchorPts=-1;lastTarget=0;fastRun=0
+            resetTimeline();fastRun=0
             if(step>250_000 || step<0) { count=0;cursor=0;estimatedFps=0f }
         } else if(step in 6_000..90_000) {
             // A film-to-game transition should not keep the film pacing budget.
             fastRun=if(step in 6_000..22_500)fastRun+1 else 0
             if(fastRun>=4 && estimatedFps in 1f..35f) {
-                count=0;cursor=0;estimatedFps=0f;anchorPts=-1
+                count=0;cursor=0;estimatedFps=0f;resetTimeline()
             }
             intervals[cursor]=step;cursor=(cursor+1)%intervals.size
             count=minOf(count+1,intervals.size)
@@ -42,27 +53,29 @@ class FramePacer(fps:Int,refreshRate:Float) {
             }
         }
         lastPts=ptsUs
-        val periodUs=if(estimatedFps>0)(1_000_000f/estimatedFps).toLong() else nominal
-        val budget=if(periodUs>=30_000)12_000_000L else 6_000_000L
-        // Already delayed pictures should not incur another phase wait. Keep
-        // timestamps monotonic for any earlier picture scheduled on Surface.
-        if(late) {
-            val immediate=maxOf(now,lastTarget).coerceAtMost(now+budget)
-            anchorPts=ptsUs;anchorNs=immediate;lastTarget=immediate
-            return immediate
+        val sourceNs=ptsUs*1000L
+        val arrivalOffset=now-sourceNs
+        // Do not train the normal playout delay on a known stale picture.
+        if(!late || transitCount==0) {
+            transit[transitCursor]=arrivalOffset
+            transitCursor=(transitCursor+1)%transit.size
+            transitCount=minOf(transitCount+1,transit.size)
+            val sorted=transit.copyOf(transitCount).apply { sort() }
+            val baseline=sorted[0]
+            val p90=sorted[(sorted.size-1)*9/10]
+            val wantedBudget=(4_000_000L+p90-baseline).coerceIn(8_000_000L,17_000_000L)
+            budgetNs=if(wantedBudget>budgetNs) minOf(wantedBudget,budgetNs+1_000_000L)
+                else maxOf(wantedBudget,budgetNs-250_000L)
+            val wantedOffset=baseline+budgetNs
+            phaseOffset=if(phaseOffset==Long.MIN_VALUE)wantedOffset
+                else phaseOffset+(wantedOffset-phaseOffset).coerceIn(-500_000L,1_000_000L)
         }
-        if(anchorPts<0) { anchorPts=ptsUs;anchorNs=now+budget/3 }
-        var due=anchorNs+(ptsUs-anchorPts)*1000
-        if(due<now-budget || due>now+budget) {
-            anchorPts=ptsUs;anchorNs=now+budget/3;due=anchorNs
-        }
-        // Keep the source timeline separate from display phase; do not add one vsync every frame.
-        val phase=if(periodUs>=30_000 && vsyncNs>0 && now-vsyncNs in 0..500_000_000L) {
-            val next=vsyncNs+((due-vsyncNs+displayNs/2).coerceAtLeast(0)/displayNs)*displayNs
-            next-2_000_000L
-        } else due
-        val target=maxOf(now,lastTarget,phase).coerceAtMost(now+budget)
-        lastTarget=target
+        // Large stalls must not shift the timeline on every delayed picture.
+        // Surface/SurfaceFlinger handles the final display-vsync quantization.
+        val due=if(late || phaseOffset==Long.MIN_VALUE)now else sourceNs+phaseOffset
+        val target=maxOf(now,lastTarget,due).coerceAtMost(now+17_000_000L)
+        if(late || due<now-2_000_000L)lateFrames++
+        lastTarget=target;lastWaitNs=target-now
         return target
     }
 }

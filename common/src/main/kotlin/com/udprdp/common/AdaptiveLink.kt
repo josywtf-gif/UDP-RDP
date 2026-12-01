@@ -18,15 +18,28 @@ class AdaptiveLink {
     private val high=ArrayDeque<Long>()
     private var baselineUs=Long.MAX_VALUE
     private var smoothUntil=0L
+    private val samples=ArrayDeque<Pair<Long,Long>>()
+    var p95Us=0L
+        private set
+    var p99Us=0L
+        private set
     private var lastPressure:Long?=null
     fun observe(now:Long,rttUs:Long):Boolean {
         if(rttUs !in 1..2_000_000)return false
         if(rttUs<baselineUs)baselineUs=rttUs
+        samples.addLast(now to rttUs)
+        while(samples.isNotEmpty() && (now-samples.first().first>2000 || samples.size>64))samples.removeFirst()
+        if(samples.size>=12) {
+            val ordered=samples.map { it.second }.sorted()
+            p95Us=ordered[(ordered.size*95+99)/100-1]
+            p99Us=ordered[(ordered.size*99+99)/100-1]
+        }
         while(high.isNotEmpty() && now-high.first()>500)high.removeFirst()
-        if(rttUs>=maxOf(30_000L,baselineUs*3)) {
+        val sustainedTail=samples.size>=12 && p95Us>=maxOf(30_000L,baselineUs*3)
+        if(rttUs>=maxOf(30_000L,baselineUs*3) || sustainedTail) {
             high.addLast(now)
             if(high.size>=3) {
-                smoothUntil=maxOf(smoothUntil,now+1800)
+                smoothUntil=maxOf(smoothUntil,now+3000)
                 if(lastPressure?.let { now-it>=250 }!=false) {
                     lastPressure=now
                     return true
@@ -35,6 +48,6 @@ class AdaptiveLink {
         }
         return false
     }
-    fun loss(now:Long) { smoothUntil=maxOf(smoothUntil,now+2500) }
+    fun loss(now:Long) { smoothUntil=maxOf(smoothUntil,now+3500) }
     fun smooth(now:Long)=now<smoothUntil
 }

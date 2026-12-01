@@ -15,7 +15,7 @@ class GameRatePolicy(private val target:Int, codecMin:Int, private val enabled:B
     private var firstUpdate=true
     private var lastLoss:Long?=null
     private var lastLossReduction:Long?=null
-    fun update(now:Long,networkPressure:Boolean,localPressure:Boolean,severePressure:Boolean=false,confirmedLoss:Boolean=false):Int {
+    fun update(now:Long,networkPressure:Boolean,localPressure:Boolean,severePressure:Boolean=false,confirmedLoss:Boolean=false,allowIncrease:Boolean=true):Int {
         if(!enabled)return target
         if(firstUpdate) { firstUpdate=false;if(rate<target) { lastPressure=now;lastChange=now } }
         while(recent.isNotEmpty() && now-recent.first()>2500)recent.removeFirst()
@@ -34,8 +34,8 @@ class GameRatePolicy(private val target:Int, codecMin:Int, private val enabled:B
             rate=maxOf(floor,(rate*85L/100).toInt());recent.clear();lastChange=now;lastLossReduction=now
         }else if(recent.size>=3 && since>=1500 && rate>floor){
             rate=maxOf(floor,(rate*90L/100).toInt());recent.clear();lastChange=now
-        }else if(rate<target && lastPressure?.let { now-it>=2500 }==true && lastLoss?.let { now-it>=6000 }!=false && since>=1500){
-            rate=minOf(target,rate+maxOf(1,target/(if(lastLoss?.let { now-it<15000 }==true) 40 else 20)));lastChange=now
+        }else if(allowIncrease && rate<target && lastPressure?.let { now-it>=4000 }==true && lastLoss?.let { now-it>=6000 }!=false && since>=3000){
+            rate=minOf(target,rate+maxOf(1,target/40));lastChange=now
         }
         return rate
     }
