@@ -2,7 +2,7 @@
 #include <cassert>
 #include <iostream>
 
-static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false){
+static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false,bool usePrepared=false){
     Engine rx,tx;
     rx.tcp=tx.tcp=tcp;rx.smooth=tx.smooth=smooth;rx.receiver=true;
     rx.token=tx.token=0xABC123;
@@ -17,7 +17,9 @@ static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false){
     std::unique_ptr<Frame> frame;
     std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&!frame)frame=tcp?rx.receiveTcp():rx.receiveUdp();});
     const int flags=KEY|CONFIG|(discontinuity?DISCONTINUITY:0);
-    assert(tx.sendFrame(1,flags,1234567,789,bytes.data(),bytes.size(),12000000));
+    PreparedFrame prep;
+    if(usePrepared)assert(prep.prepare(bytes.data(),bytes.size(),KEY|CONFIG,3));
+    assert(tx.sendFrame(1,flags,1234567,789,bytes.data(),bytes.size(),12000000,3,false,usePrepared?&prep:nullptr));
     reader.join();
     assert(frame);assert(frame->id==1);assert(frame->flags==(flags|END));
     assert(frame->pts==1234567);assert(frame->enc==789);assert(frame->data==bytes);
@@ -381,7 +383,53 @@ static void pendingMemoryBound(){
     const auto before=rx.expected;rx.nextFrame();
     assert(rx.expected!=before&&rx.losses>0);
 }
+static void preparedParityMatchesOriginalAndReusesSlot(){
+    PreparedFrame prepared;
+    for(const int flags:{0,KEY|CONFIG,0}){
+        const size_t size=flags&KEY?rs::SHARD*13+17:rs::SHARD*11+23;
+        std::vector<uint8_t> data(size);
+        for(size_t i=0;i<size;i++)data[i]=uint8_t(i*19+i/7);
+        const int fec=(flags&KEY)?3:2;
+        assert(prepared.prepare(data.data(),size,flags,fec));
+        assert(prepared.matches(data.data(),size,flags|DISCONTINUITY));
+        assert(!prepared.matches(data.data(),size-1,flags));
+        assert(prepared.checksum==crc32(data.data(),size));
+        const int k=groupSize(flags),count=int((size+rs::SHARD-1)/rs::SHARD);
+        for(int start=0;start<count;start+=k){
+            rs::Shard p{},q{},r{};
+            for(int i=0;i<k&&start+i<count;i++){
+                const size_t off=size_t(start+i)*rs::SHARD;
+                rs::accumulate(p,q,data.data()+off,std::min(rs::SHARD,size-off),i,fec==3?&r:nullptr);
+            }
+            const auto& group=prepared.groups[start/k];
+            assert(group[0]==p&&group[1]==q&&group[2]==r);
+        }
+    }
+}
+static void preparedFecUpgradeFallsBackToOriginal(){
+    Engine rx,tx;rx.receiver=true;rx.token=tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=0;rx.peerLen=sizeof(*a);
+    assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+    assert(tx.init());
+    std::vector<uint8_t> data(75031);
+    for(size_t i=0;i<data.size();i++)data[i]=uint8_t(i*7+i/5);
+    PreparedFrame prep;assert(prep.prepare(data.data(),data.size(),0,2));
+    std::unique_ptr<Frame> frame;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&!frame)frame=rx.receiveUdp();});
+    assert(tx.sendFrame(1,0,1234567,789,data.data(),data.size(),12000000,3,false,&prep));
+    reader.join();
+    assert(frame&&frame->data==data&&rx.losses==0);
+    const int count=int((data.size()+rs::SHARD-1)/rs::SHARD);
+    assert(tx.txDatagrams==count+3*((count+9)/10));
+}
 int main(){
+    preparedParityMatchesOriginalAndReusesSlot();
+    preparedFecUpgradeFallsBackToOriginal();
+    roundTrip(false,false,true,true);
+    roundTrip(false,true,false,true);
     pendingMemoryBound();
     cancellationStopsTransport();roundTrip(false,false,true);roundTrip(true,false,true);
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();

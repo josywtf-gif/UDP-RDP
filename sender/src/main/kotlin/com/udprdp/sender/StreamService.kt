@@ -13,7 +13,6 @@ import com.udprdp.common.*
 import java.net.*
 import java.nio.ByteBuffer
 import java.util.UUID
-import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -547,7 +546,12 @@ class StreamService:Service() {
                 "; requestedFps="+spec?.fps,gen)
         }.onFailure { fail(it) }
     }
-    private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int)
+    private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int):AutoCloseable {
+        // Written only by the optional preparation owner and handed off by FIFO.
+        var prepared:VideoPreparationEngine.Lease?=null
+        var preparationUs=-1L
+        override fun close(){try{prepared?.close()}finally{payload.close()}}
+    }
     private fun drain(codec:MediaCodec,token:Int,initialBitrate:Int,callbacks:EncoderOutput?) {
         val info=MediaCodec.BufferInfo()
         val currentSpec=spec ?: return
@@ -569,14 +573,12 @@ class StreamService:Service() {
         val minCodecRate=codec.codecInfo.getCapabilitiesForType(currentSpec.codec).videoCapabilities.bitrateRange.lower
         val presetRate=lockedProfile?.bitrate ?: initialBitrate
         val reportEnabled=sessionReport!=null
-        val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
+        val preparation=if(currentSpec.isNativeUdp)VideoPreparationEngine() else null
+        val sendQueue=OrderedPreparationQueue<OutgoingVideo>(3,
+            { preparation!=null && VideoPreparationEngine.worthPreparing(it.payload.size,it.flags) },
+            { it.close() })
         val pool=VideoBufferPool()
-        fun clearSendQueue():Int {
-            val removed=ArrayList<OutgoingVideo>(3)
-            sendQueue.drainTo(removed)
-            removed.forEach { it.payload.close() }
-            return removed.size
-        }
+        fun clearSendQueue():Int=sendQueue.clear()
         val sendEpoch=AtomicInteger()
         fun resetQueue(expectedEpoch:Int?=null):Int=synchronized(sendEpoch) {
             if(expectedEpoch!=null && sendEpoch.get()!=expectedEpoch)return@synchronized -1
@@ -585,10 +587,36 @@ class StreamService:Service() {
         val sendFailed=AtomicBoolean(false)
         val sending=AtomicBoolean(true)
         val localDrops=AtomicInteger()
+        val prepareWorker=preparation?.let { engine ->
+            thread(name="video-prepare") {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
+                try {
+                    while(active.get() && token==encoderToken && sending.get()){
+                        sendQueue.prepareNext { unit ->
+                            if(active.get() && token==encoderToken && sending.get() && acknowledged && unit.epoch==sendEpoch.get()){
+                                val start=System.nanoTime()
+                                unit.prepared=engine.prepare(unit.payload,unit.flags,fecLevel)
+                                unit.preparationUs=(System.nanoTime()-start)/1000L
+                            }
+                        }
+                    }
+                } catch(_:InterruptedException){Thread.currentThread().interrupt()}
+                catch(e:Exception){
+                    // Preparation is an optimization, not a required stream
+                    // component. The FIFO releases the head on failure and
+                    // the network continues with synchronous preparation.
+                    android.util.Log.w("UDP-RDP","Optional video preparation stopped",e)
+                    sessionReport?.noteEncoder("VideoPipeline fallback: "+e.javaClass.simpleName,currentSpec.generation)
+                } catch(e:LinkageError){
+                    android.util.Log.w("UDP-RDP","Optional video preparation unavailable",e)
+                }
+            }
+        }
         val sendWorker=thread(name="video-network") {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
             var logAt=SystemClock.elapsedRealtime()
             var frames=0; var keys=0; var maxKeyBytes=0; var maxSendMs=0L; var maxQueueMs=0L
+            var preparedFrames=0;var preparationFallback=0;var maxPreparationUs=0L
             var native:NativeVideo?=null
             var workerEpoch=-1
             var workerNeedsKey=true
@@ -622,8 +650,12 @@ class StreamService:Service() {
                     maxCounter(sendQueueMaxUs,((start-unit.queuedNs)/1000).toInt())
                     val wireFlags=if(key && workerNeedsKey) unit.flags or Wire.DISCONTINUITY else unit.flags
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
+                    if(unit.preparationUs>=0){
+                        maxPreparationUs=maxOf(maxPreparationUs,unit.preparationUs)
+                        if(unit.prepared!=null)preparedFrames++ else preparationFallback++
+                    }
                     val sent=try {
-                        if(native!=null) native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,unit.payload.buffer,unit.payload.size,unit.bitrate,fecLevel,smoothPackets && start-unit.queuedNs<8_000_000L && sendQueue.isEmpty())
+                        if(native!=null) native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,unit.payload.buffer,unit.payload.size,unit.bitrate,fecLevel,smoothPackets && start-unit.queuedNs<8_000_000L && sendQueue.isEmpty(),unit.prepared?.slot)
                         else {
                             val bytes=ByteArray(unit.payload.size)
                             unit.payload.buffer.duplicate().apply { position(0);limit(bytes.size);get(bytes) }
@@ -654,9 +686,11 @@ class StreamService:Service() {
                     val now=SystemClock.elapsedRealtime()
                     if(now-logAt>=5000) {
                         android.util.Log.i("UDP-RDP","Send 5s: frames=$frames keys=$keys maxKeyBytes=$maxKeyBytes maxSendMs=$maxSendMs maxQueueMs=$maxQueueMs bitrate=${unit.bitrate}")
+                        sessionReport?.noteEncoder("VideoPipeline 5s: frames=$frames; prepared=$preparedFrames; prepareFallback=$preparationFallback; maxPrepareUs=$maxPreparationUs; maxSendMs=$maxSendMs; maxQueueMs=$maxQueueMs",currentSpec.generation)
                         logAt=now; frames=0; keys=0; maxKeyBytes=0; maxSendMs=0; maxQueueMs=0
+                        preparedFrames=0;preparationFallback=0;maxPreparationUs=0
                     }
-                    } finally { unit.payload.close() }
+                    } finally { unit.close() }
                 }
             } catch(e:InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -816,10 +850,12 @@ class StreamService:Service() {
             }
         }
         finally {
-            sending.set(false); clearSendQueue(); sendWorker.interrupt()
-            // JNI send owns the lease until it returns. Do not outlive this generation.
+            sending.set(false); clearSendQueue(); prepareWorker?.interrupt();sendWorker.interrupt()
+            // Both native calls borrow a lease synchronously. Do not release
+            // slots or payloads until the owning workers have returned.
             activeNativeTx?.cancel();sendWorker.join(1500)
             if(sendWorker.isAlive) { android.util.Log.e("UDP-RDP","Native TX worker did not stop in time");sendWorker.join() }
+            prepareWorker?.join();preparation?.close()
             val stats=pool.stats()
             sessionReport?.noteEncoder("DirectPool allocated=${stats.allocated}; reused=${stats.reused}; cachedBytes=${stats.cachedBytes}",currentSpec.generation)
         }
