@@ -44,6 +44,7 @@ class StreamService:Service() {
     private var encodeThread:Thread?=null
     private var encoderOutput:EncoderOutput?=null
     private var asyncRejected=false
+    private var vendorLatencyRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var firstSourceOutputGeneration=0
@@ -252,7 +253,8 @@ class StreamService:Service() {
         if(w<=0||h<=0)return
         pendingResize?.let { handler.removeCallbacks(it) }
         val task=Runnable { pendingResize=null; if(active.get() && (wantedW!=w || wantedH!=h))scheduleConfiguration(w,h) }
-        pendingResize=task;handler.postDelayed(task,180)
+        // Ignore transient orientation changes while a game opens.
+        pendingResize=task;handler.postDelayed(task,450)
     }
     private fun scheduleConfiguration(w:Int,h:Int) {
         if(!active.get() || w<=0 || h<=0)return
@@ -483,16 +485,47 @@ class StreamService:Service() {
             info.getCapabilitiesForType(mime).isFeatureSupported("qp-bounds")
         if(qpRequested) format.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,24)
         var qpConfigured=qpRequested
+        // Only use the Qualcomm encoder extension if the actual codec advertises
+        // it. No vendor library, per-frame calls or extra processing stages.
+        val vendorLatencyKey="vendor.qti-ext-enc-low-latency.enable"
+        val tryVendorLatency=Build.VERSION.SDK_INT>=31 && i.getBooleanExtra("low",true) &&
+            i.getStringExtra("transport") in listOf("native","native_smooth") &&
+            (info.name.startsWith("c2.qti.") || info.name.startsWith("c2.qcom.") || info.name.startsWith("OMX.qcom."))
+        var vendorLatencyConfigured=false
         fun configureAttempt(async:Boolean):MediaCodec {
             val c=MediaCodec.createByCodecName(info.name)
             var callbacks:EncoderOutput?=null
+            var input:Surface?=null
+            var vendorHint=false
             try {
                 check(c.codecInfo.isHardwareAccelerated && !c.codecInfo.isSoftwareOnly) { "Выбран программный кодер ${c.name}" }
+                if(tryVendorLatency && !vendorLatencyRejected && Build.VERSION.SDK_INT>=31) {
+                    vendorHint=runCatching {
+                        vendorLatencyKey in c.supportedVendorParameters &&
+                            c.getParameterDescriptor(vendorLatencyKey)?.type==MediaFormat.TYPE_INTEGER
+                    }.getOrDefault(false)
+                }
+                if(vendorHint)format.setInteger(vendorLatencyKey,1)
                 if(async){callbacks=EncoderOutput();callbacks.install(c)}
                 codecCall("configure"){c.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)}
-                encoderOutput=callbacks
+                input=codecCall("createInputSurface"){c.createInputSurface()}
+                codecCall("start"){c.start()}
+                encoder=c;surface=input;encoderOutput=callbacks
+                vendorLatencyConfigured=vendorHint
                 return c
-            } catch(e:Exception) { runCatching { c.release() };callbacks?.close();throw e }
+            } catch(e:Exception) {
+                runCatching { codecCall("release"){c.release()} }
+                callbacks?.close();input?.release()
+                if(vendorHint) {
+                    vendorLatencyRejected=true
+                    format.removeKey(vendorLatencyKey)
+                    sessionReport?.noteEncoder("Vendor encoder latency hint rejected; retry unchanged mode: ${e.message}",generation+1)
+                    return configureAttempt(async)
+                }
+                throw e
+            } finally {
+                if(vendorHint)format.removeKey(vendorLatencyKey)
+            }
         }
         fun configure():MediaCodec {
             if(i.getBooleanExtra("asyncEncoder",true)&&!asyncRejected){
@@ -513,33 +546,20 @@ class StreamService:Service() {
         }
         // Retry rejected optional performance hints without changing the user FPS or bitrate.
         val runningCodec=try {
-        val codec=try { configure() } catch(first:Exception) {
-            configuredOperatingRate=fps
-            format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
-            if(qpConfigured) { format.removeKey(MediaFormat.KEY_VIDEO_QP_I_MIN);qpConfigured=false }
-            try { configure() } catch(second:Exception) {
-                // Optional hints are rejected by some vendor encoders. Keep hardware, size, rate and no B frames.
-                format.removeKey(MediaFormat.KEY_LOW_LATENCY);format.removeKey(MediaFormat.KEY_LATENCY)
-                format.removeKey(MediaFormat.KEY_OPERATING_RATE);format.removeKey(MediaFormat.KEY_PRIORITY)
-                format.removeKey(MediaFormat.KEY_MAX_FPS_TO_ENCODER)
-                configuredOperatingRate=0
-                sessionReport?.noteEncoder("Encoder optional hints rejected: ${second.message}",generation+1)
-                configure()
+            try { configure() } catch(first:Exception) {
+                configuredOperatingRate=fps
+                format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
+                if(qpConfigured) { format.removeKey(MediaFormat.KEY_VIDEO_QP_I_MIN);qpConfigured=false }
+                try { configure() } catch(second:Exception) {
+                    // Optional hints are rejected by some vendor encoders. Keep hardware, size, rate and no B frames.
+                    format.removeKey(MediaFormat.KEY_LOW_LATENCY);format.removeKey(MediaFormat.KEY_LATENCY)
+                    format.removeKey(MediaFormat.KEY_OPERATING_RATE);format.removeKey(MediaFormat.KEY_PRIORITY)
+                    format.removeKey(MediaFormat.KEY_MAX_FPS_TO_ENCODER)
+                    configuredOperatingRate=0
+                    sessionReport?.noteEncoder("Encoder optional hints rejected: ${second.message}",generation+1)
+                    configure()
+                }
             }
-        }
-        var candidate=codec
-        encoder=candidate
-        try {
-            surface=codecCall("createInputSurface"){candidate.createInputSurface()};codecCall("start"){candidate.start()}
-        } catch(e:Exception) {
-            if(encoderOutput==null)throw e
-            asyncRejected=true
-            sessionReport?.noteEncoder("Async start rejected; synchronous fallback: ${e.message}",generation+1)
-            runCatching{codecCall("release"){candidate.release()}};encoderOutput?.close();encoderOutput=null;surface?.release();surface=null
-            candidate=configure();encoder=candidate
-            surface=codecCall("createInputSurface"){candidate.createInputSurface()};codecCall("start"){candidate.start()}
-        }
-        candidate
         } catch(e:Exception) { throw EncoderStartupFailure(e) }
         val callbacks=encoderOutput
         val dpi=resources.displayMetrics.densityDpi
@@ -556,7 +576,7 @@ class StreamService:Service() {
         virtualWidth=width;virtualHeight=height;virtualDpi=dpi
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
         spec?.let { sessionReport?.setStream(it) }
-        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
+        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
         encodeThread=thread(name="video-encode") { drain(runningCodec,token,initialBitrate,callbacks) }
     }
@@ -795,6 +815,8 @@ class StreamService:Service() {
                             wantedW==sourceW && wantedH==sourceH &&
                             firstSourceOutputGeneration!=currentSpec.generation) {
                             startupRetried=true
+                            // A vendor hint must not be re-applied on no-picture recovery.
+                            vendorLatencyRejected=true
                             if(callbacks!=null)asyncRejected=true
                             sessionReport?.noteEncoder("Startup recovery: no encoder picture after capture attach; asyncFallback=${callbacks!=null}",currentSpec.generation)
                             runCatching { reconfigure(sourceW,sourceH,"startup_no_picture") }.onFailure { fail(it) }
