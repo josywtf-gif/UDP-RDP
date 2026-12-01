@@ -113,6 +113,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val audioDiscard=AtomicInteger()
     private val audioFlushes=AtomicInteger()
     private val audioQueuePeak=AtomicInteger()
+    private val audioRate=AtomicInteger(48000)
     private var vt:Thread?=null
     private var at:Thread?=null
     private val vsync=AtomicLong()
@@ -156,8 +157,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val legacy=spec.transport=="legacy"
         val queue=ArrayBlockingQueue<DecodeUnit>(if(!legacy && spec.fps>=50)6 else 4)
         val period=1_000_000_000L/spec.fps
-        val maxQueueAgeNs=if(legacy) period*3 else (period*3).coerceIn(25_000_000L,50_000_000L)
-        val catchUpAgeNs=period*2
+        val budget=PipelineBudget(spec.fps)
+        val maxQueueAgeNs=if(legacy)period*3 else budget.decodeQueueNs
+        val catchUpAgeNs=budget.catchUpNs
         val losses=AtomicInteger()
         val repairs=AtomicInteger()
         val packets=AtomicInteger()
@@ -180,6 +182,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val renderTiming=RenderDiagnostics()
         val pacingTiming=RenderTiming()
         val alignedFrames=AtomicInteger()
+        val slotDrops=AtomicInteger()
         fun workerError(stage:String,e:Throwable) {
             if(workers.getAndSet(false) && active.get()) {
                 ready=false
@@ -210,6 +213,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
                 val out=MediaCodec.BufferInfo()
                 val pacer=FramePacer(spec.fps,refreshRate)
+                val slots=RenderSlotGate()
                 var pacedEpoch=-1
                 var lastHint=0f
                 var candidateHint=0f
@@ -240,7 +244,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 if(m!=null && m.epoch==epoch.get() && active.get() && workers.get()) {
                                     val now=System.nanoTime()
                                     if(pacedEpoch!=m.epoch) {
-                                        pacer.reset();pacingTiming.reset();renderTiming.reset()
+                                        pacer.reset();slots.reset();pacingTiming.reset();renderTiming.reset()
                                         candidateHint=0f;candidateSince=now;pacedEpoch=m.epoch
                                     }
                                     val sourcePts=if(m.sourcePtsUs>0) m.sourcePtsUs else pts
@@ -251,7 +255,13 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     // capture timestamp or a locally delayed decoder output.
                                     val late=captureAge in 75_000L..2_000_000L || now-m.arrivalNs>=35_000_000L
                                     pacer.updateRefreshRate(currentRefreshRate)
-                                    val target=pacer.target(now,sourcePts,vsync.get(),balanced,late)
+                                    val phase=vsync.get()
+                                    val remaining=budget.pacingBudget(captureAge,now-m.arrivalNs)
+                                    val target=pacer.target(now,sourcePts,phase,balanced,late,remaining)
+                                    if(balanced&&!slots.accept(now,target,phase,currentRefreshRate)){
+                                        d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();slotDrops.incrementAndGet()
+                                        return@synchronized
+                                    }
                                     pacingTiming.add(target,(target-now).coerceAtLeast(0),pacer.lastBypassed)
                                     if(pacer.lastAligned)alignedFrames.incrementAndGet()
                                     renderTiming.schedule(pts,now,target)
@@ -519,7 +529,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(spec.isNativeUdp)dependencyDiscard.toDouble() else null,
                         audioMissing.getAndSet(0).toDouble(),audioPartial.getAndSet(0).toDouble(),
                         audioDiscard.getAndSet(0).toDouble(),audioFlushes.getAndSet(0).toDouble(),
-                        audioQueuePeak.getAndSet(0)/48.0))
+                        audioQueuePeak.getAndSet(0)/48.0,slotDrops.getAndSet(0).toDouble(),
+                        if(audioWanted)audioRate.get().toDouble() else null))
                     fastRecovery=0;dependencyDiscard=0
                     lastLog=now
                 }
@@ -584,7 +595,15 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val t=track
             t.play()
             var written=0L; var lastSeq:Int?=null; var baseTime=0L; var baseRemote=0L
-            fun flush() { t.pause(); t.flush(); t.play(); written=0L;audioFlushes.incrementAndGet() }
+            val drift=AudioDriftGovernor()
+            var rateSupported=true
+            fun setRate(rate:Int){
+                if(!rateSupported||audioRate.get()==rate)return
+                val result=runCatching { t.setPlaybackRate(rate) }
+                if(result.getOrNull()==AudioTrack.SUCCESS)audioRate.set(rate)
+                else rateSupported=false
+            }
+            fun flush() { t.pause();t.flush();t.play();written=0L;drift.reset();setRate(48000);audioFlushes.incrementAndGet() }
             fun queued():Int=AudioQueuePolicy.queuedFrames(written,t.playbackHeadPosition)
             fun writeBounded(bytes:ByteArray,offset:Int,length:Int) {
                 val deadline=System.nanoTime()+3_000_000L
@@ -633,6 +652,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(advance==2&&queued()<240&&p.length-16<=silence.size)
                     writeBounded(silence,0,p.length-16)
                 writeBounded(b,16,p.length-16)
+                if(advance==1)drift.sample(queued())?.let{setRate(it)} else drift.reset()
             }
         } catch(e:Exception) { if(active.get()) android.util.Log.w("UDP-RDP","Audio playback",e) }
         finally { audio?.close(); runCatching { track?.stop() }; runCatching { track?.release() } }

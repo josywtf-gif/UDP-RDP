@@ -634,6 +634,14 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNat
         return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data.data(),data.size(),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;
     }catch(...){return JNI_FALSE;}
 }
+extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendDirectNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jobject buffer,jint n,jint bitrate,jint fec,jboolean adaptiveSmooth){
+    auto* e=engine(handle);if(!e||!buffer||n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
+    const auto* data=static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
+    if(!data||env->GetDirectBufferCapacity(buffer)<n)return JNI_FALSE;
+    // The Kotlin lease stays alive throughout this synchronous JNI call.
+    try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;}
+    catch(...){return JNI_FALSE;}
+}
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle,jlongArray meta){
     auto* e=engine(handle);if(!e)return nullptr;
     try{

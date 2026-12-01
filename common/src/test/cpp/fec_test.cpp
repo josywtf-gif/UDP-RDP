@@ -4,6 +4,13 @@
 #include <iostream>
 int main(){
     std::mt19937 rng(12345);
+    for(int factor=0;factor<256;factor++){
+        rs::Shard input{},out{},expected{};
+        for(size_t i=0;i<rs::SHARD;i++){input[i]=uint8_t(rng());out[i]=expected[i]=uint8_t(rng());}
+        const size_t n=rs::SHARD-7;
+        for(size_t i=0;i<n;i++)expected[i]^=rs::gf().mul(uint8_t(factor),input[i]);
+        rs::xorMul(out.data(),input.data(),n,uint8_t(factor));assert(out==expected);
+    }
     for(int k=1;k<=rs::MAX_DATA;k++){
         rs::Shard original[rs::MAX_DATA]{},p{},q{};
         for(int i=0;i<k;i++){

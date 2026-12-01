@@ -25,12 +25,12 @@ class FramePacer(fps:Int,refreshRate:Float) {
     /** Quantize only against a recent Choreographer timestamp. Keep the same
      * display phase for integer refresh/source ratios, never extend the wait
      * beyond one source-frame budget. Unavailable/stale phase uses PTS only. */
-    private fun align(now:Long,due:Long,vsync:Long,stepUs:Long):Long? {
+    private fun align(now:Long,due:Long,vsync:Long,stepUs:Long,waitNs:Long):Long? {
         val p=displayPeriodNs
         if(p<=0 || vsync<=0 || now-vsync !in -1_000_000L..(p*3))return null
         val earliest=maxOf(now+1_000_000L,lastTarget,
             if(lastAlignedTarget>0)lastAlignedTarget+p/2 else 0L)
-        val deadline=now+maxWaitNs
+        val deadline=now+waitNs
         if(earliest>deadline)return null
         val nearest=vsync+Math.floorDiv(due-vsync+p/2,p)*p
         val first=vsync+Math.floorDiv(earliest-vsync+p-1,p)*p
@@ -73,7 +73,7 @@ class FramePacer(fps:Int,refreshRate:Float) {
     var estimatedFps=0f
         private set
     fun reset(){count=0;cursor=0;lastPts=-1;estimatedFps=0f;fastRun=0;resetTimeline()}
-    fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean,late:Boolean=false):Long {
+    fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean,late:Boolean=false,remainingNs:Long=Long.MAX_VALUE):Long {
         if(!balanced) { reset();return now }
         val step=if(lastPts>=0)ptsUs-lastPts else 0L
         if(step<=0 || step>250_000) {
@@ -120,8 +120,9 @@ class FramePacer(fps:Int,refreshRate:Float) {
         // The PTS timeline remains continuous even when phase is unavailable.
         val due=if(late || phaseOffset==Long.MIN_VALUE)now else sourceNs+phaseOffset
         lastBypassed=late || due<now-2_000_000L
-        val aligned=if(late)null else align(now,due,vsyncNs,step)
-        val target=if(late)now else aligned ?: maxOf(now,lastTarget,due).coerceAtMost(now+maxWaitNs)
+        val waitNs=minOf(maxWaitNs,remainingNs.coerceAtLeast(0))
+        val aligned=if(late||waitNs==0L)null else align(now,due,vsyncNs,step,waitNs)
+        val target=if(late)now else aligned ?: maxOf(now,lastTarget,due).coerceAtMost(now+waitNs)
         lastAligned=aligned!=null
         // A fallback does not erase the last real display slot until it is
         // past; otherwise the next frame may select the same future slot.

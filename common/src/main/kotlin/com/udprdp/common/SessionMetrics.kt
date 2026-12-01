@@ -29,7 +29,8 @@ object SessionMetrics {
         "Pacer VSync aligned frames", "Display refresh (Гц)",
         "Native: быстрый переход к IDR", "Native: отброшенные зависимые кадры",
         "Audio: пропущенные пакеты", "Audio: частичные записи",
-        "Audio: отброшенные PCM sample frames", "Audio: сбросы очереди", "Audio: макс. очередь (мс)"
+        "Audio: отброшенные PCM sample frames", "Audio: сбросы очереди", "Audio: макс. очередь (мс)",
+        "Pacer: конфликт слота (пропуск декодированного кадра)", "Audio: playback rate (Гц)"
     )
 
     class Range {

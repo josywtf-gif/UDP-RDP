@@ -3,6 +3,9 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstring>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 
 // Systematic GF(256) erasure code with up to three independent parity rows.
 // Rows 1, x, x^2 for distinct nonzero data columns are invertible for <=3 erasures.
@@ -26,10 +29,30 @@ inline uint8_t coefficient(int row,int column){
     uint8_t x=uint8_t(column+1);
     return row==0?1:row==1?x:gf().mul(x,x);
 }
+// Multiplication by a constant is linear in GF(256). Two 16-byte
+// nibble lookup tables replace scattered scalar loads on ARM64.
+inline void xorMul(uint8_t* dst,const uint8_t* src,size_t n,uint8_t factor){
+    if(!factor)return;
+    const auto* table=gf().table[factor];
+    size_t i=0;
+#if defined(__aarch64__)
+    if(factor==1){
+        for(;i+16<=n;i+=16)vst1q_u8(dst+i,veorq_u8(vld1q_u8(dst+i),vld1q_u8(src+i)));
+    }else{
+        uint8_t high[16];for(unsigned j=0;j<16;j++)high[j]=table[j<<4];
+        const auto lo=vld1q_u8(table),hi=vld1q_u8(high),mask=vdupq_n_u8(15);
+        for(;i+16<=n;i+=16){
+            const auto v=vld1q_u8(src+i);
+            const auto product=veorq_u8(vqtbl1q_u8(lo,vandq_u8(v,mask)),vqtbl1q_u8(hi,vshrq_n_u8(v,4)));
+            vst1q_u8(dst+i,veorq_u8(vld1q_u8(dst+i),product));
+        }
+    }
+#endif
+    for(;i<n;i++)dst[i]^=table[src[i]];
+}
 inline void accumulate(Shard& p,Shard& q,const uint8_t* data,size_t n,int i,Shard* r=nullptr){
-    const auto& f=gf();
-    const auto* t=f.table[i+1];const auto* u=f.table[coefficient(2,i)];
-    for(size_t j=0;j<n;j++){p[j]^=data[j];q[j]^=t[data[j]];if(r)(*r)[j]^=u[data[j]];}
+    xorMul(p.data(),data,n,1);xorMul(q.data(),data,n,uint8_t(i+1));
+    if(r)xorMul(r->data(),data,n,coefficient(2,i));
 }
 inline int repair(Shard* data,int k,unsigned present,const Shard* p,const Shard* q,const Shard* r=nullptr){
     int missing[MAX_PARITY],rows[MAX_PARITY],n=0,available=0;
@@ -46,8 +69,7 @@ inline int repair(Shard* data,int k,unsigned present,const Shard* p,const Shard*
         for(int b=0;b<n;b++)matrix[a][b]=coefficient(rows[a],missing[b]);
         matrix[a][n+a]=1;
         for(int i=0;i<k;i++)if(present&(1u<<i)){
-            const auto* t=f.table[coefficient(rows[a],i)];
-            for(size_t j=0;j<SHARD;j++)residual[a][j]^=t[data[i][j]];
+            xorMul(residual[a].data(),data[i].data(),SHARD,coefficient(rows[a],i));
         }
     }
     for(int c=0;c<n;c++){
@@ -64,8 +86,7 @@ inline int repair(Shard* data,int k,unsigned present,const Shard* p,const Shard*
     for(int a=0;a<n;a++){
         data[missing[a]].fill(0);
         for(int b=0;b<n;b++){
-            const auto* t=f.table[matrix[a][n+b]];
-            for(size_t j=0;j<SHARD;j++)data[missing[a]][j]^=t[residual[b][j]];
+            xorMul(data[missing[a]].data(),residual[b].data(),SHARD,matrix[a][n+b]);
         }
     }
     return n;

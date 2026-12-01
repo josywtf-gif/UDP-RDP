@@ -1,6 +1,7 @@
 package com.udprdp.common
 
 import java.net.InetAddress
+import java.nio.ByteBuffer
 
 /** Each handle belongs exclusively to its network worker. No JNI call can race close(). */
 class NativeVideo private constructor(private var handle: Long) : AutoCloseable {
@@ -10,6 +11,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         init { System.loadLibrary("udprdp_native") }
         @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean): Long
         @JvmStatic private external fun sendNative(handle: Long, id: Int, flags: Int, ptsUs: Long, encodeUs: Int, data: ByteArray, bitrate: Int, fec: Int, adaptiveSmooth: Boolean): Boolean
+        @JvmStatic private external fun sendDirectNative(handle:Long,id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean):Boolean
         @JvmStatic private external fun receiveNative(handle: Long, metadata: LongArray): ByteArray?
         @JvmStatic private external fun statsNative(handle: Long, stats: LongArray)
         @JvmStatic private external fun closeNative(handle: Long)
@@ -21,6 +23,8 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     }
     fun send(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteArray,bitrate:Int,fec:Int=3,adaptiveSmooth:Boolean=false):Boolean =
         sendNative(handle,id,flags,ptsUs,encodeUs,data,bitrate,fec,adaptiveSmooth)
+    fun sendDirect(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean):Boolean =
+        sendDirectNative(handle,id,flags,ptsUs,encodeUs,data,size,bitrate,fec,adaptiveSmooth)
     fun receive(): Frame? {
         val payload=receiveNative(handle,metadata) ?: return null
         return Frame(metadata[0].toInt(),metadata[1].toInt(),payload,metadata[2],metadata[3].toInt())
