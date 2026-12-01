@@ -1,26 +1,32 @@
 package com.udprdp.common
 
-/** Correct only early arrivals, never sleep the worker or accumulate a playout queue.
- * A late frame or discontinuity reanchors the timeline immediately. */
+/** Keep a source-clock phase across isolated decoder/network stalls. No
+ * sleeps or extra queue; only early frames may use a bounded timed release. */
 class InteractivePacer(fps:Int) {
     private val periodUs=1_000_000L/fps.coerceIn(1,240)
-    private val maxWaitNs=minOf(5_000_000L,periodUs*1000/3)
+    private val maxWaitNs=minOf(8_000_000L,periodUs*1000/2)
     private var previousPts=-1L
-    private var previousTarget=0L
-    private var fastRun=0
-    fun reset(){previousPts=-1;previousTarget=0;fastRun=0}
+    private var phase=Long.MIN_VALUE
+    private var stable=0
+    private var highRun=0
+    private var lowRun=0
+    fun reset(){previousPts=-1;phase=Long.MIN_VALUE;stable=0;highRun=0;lowRun=0}
     fun target(now:Long,ptsUs:Long,remainingNs:Long,late:Boolean):Long {
         val step=if(previousPts>=0)ptsUs-previousPts else 0L
         previousPts=ptsUs
-        if(late || step !in (periodUs*3/4)..(periodUs*5/4)) {
-            fastRun=0;previousTarget=now;return now
+        val offset=now-ptsUs*1000
+        if(phase==Long.MIN_VALUE || step !in (periodUs*3/4)..(periodUs*5/4)) {
+            phase=offset;stable=0;highRun=0;lowRun=0;return now
         }
-        fastRun=minOf(4,fastRun+1)
-        val cap=minOf(maxWaitNs,remainingNs.coerceAtLeast(0))
-        val desired=previousTarget+step*1000
-        val wait=if(fastRun>=4 && cap>=1_000_000L) (desired-now).coerceIn(0L,cap) else 0L
-        val target=if(wait>1_000_000L)now+wait else now
-        previousTarget=target
-        return target
+        if(late)return now
+        stable=minOf(4,stable+1)
+        val error=offset-phase
+        highRun=if(error>8_000_000L)highRun+1 else 0
+        lowRun=if(error< -2_000_000L)lowRun+1 else 0
+        if(highRun>=6)phase+=minOf(error,1_000_000L)
+        if(lowRun>=8)phase-=minOf(-error,500_000L)
+        if(stable<4)return now
+        val wait=(ptsUs*1000+phase-now).coerceIn(0L,minOf(maxWaitNs,remainingNs.coerceAtLeast(0)))
+        return if(wait>1_000_000L)now+wait else now
     }
 }

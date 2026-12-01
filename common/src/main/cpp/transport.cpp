@@ -343,11 +343,16 @@ struct Engine {
         const bool key=(flags&KEY)!=0;
         // On a congested path use smaller bursts for IDRs too, with a bounded
         // send budget so dependent pictures are not starved.
-        const bool gentle=smooth||adaptiveSmooth;
+        const bool pressure=Clock::now()<socketPressureUntil;
+        const bool gentle=smooth||adaptiveSmooth||pressure;
         const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?240000000:180000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
         const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
-        const int64_t rate=smooth?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
+        const int64_t normalRate=smooth?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
+        // Avoid extending a large access unit beyond the deadline merely to smooth it.
+        const int64_t pressureFloor=wireBits*1000/(key?45:24);
+        const int64_t pressureCap=key?160000000:120000000;
+        const int64_t rate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing rate/deadline/FEC, but interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
@@ -366,7 +371,7 @@ struct Engine {
             const auto begin=Clock::now();
             txMaxPaceUs=std::max<int64_t>(txMaxPaceUs,std::chrono::duration_cast<std::chrono::microseconds>(begin-before).count());
             if(begin>=deadline)return false;
-            burstRate=rate;burstStarted=begin;
+            burstRate=Clock::now()<socketPressureUntil?std::min(rate,std::max<int64_t>(pressureCap,pressureFloor)):rate;burstStarted=begin;
             size_t done=0;
             while(done<used&&Clock::now()<deadline){
                 const size_t attempt=Clock::now()<socketPressureUntil?std::min<size_t>(4,used-done):used-done;

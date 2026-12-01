@@ -1,0 +1,82 @@
+package com.udprdp.common
+
+/** Fixed 5 ms PCM packets. RX and playout share only this short monitor;
+ * no socket, AudioTrack, or sleeping operation runs while holding it.
+ * Signed sequence differences support Int wrap within the small window. */
+class AudioJitterBuffer(private val capacity:Int=6) {
+    companion object { const val BYTES=960; const val FRAMES=240; const val WAIT=0; const val GAP=-1 }
+    enum class Offer { ACCEPTED, REORDERED, LATE }
+    private val data=Array(capacity){ByteArray(BYTES)}
+    private val seq=IntArray(capacity)
+    private val stamp=LongArray(capacity)
+    private val arrival=LongArray(capacity)
+    private val used=BooleanArray(capacity)
+    private var expected=0
+    private var initialized=false
+    private var newestStamp=0L
+    private var discarded=0
+    private var missing=0
+    private var discontinuity=false
+    @get:Synchronized val frames:Int get()=used.count{it}*FRAMES
+    @Synchronized fun takeDiscarded():Int=discarded.also{discarded=0}
+    @Synchronized fun takeMissing():Int=missing.also{missing=0}
+    @Synchronized fun takeDiscontinuity():Boolean=discontinuity.also{discontinuity=false}
+    private fun skipOne() {
+        val i=Math.floorMod(expected,capacity)
+        if(used[i] && seq[i]==expected){used[i]=false;discarded+=FRAMES}
+        else missing++
+        expected++;discontinuity=true
+    }
+    @Synchronized fun offer(id:Int,bytes:ByteArray,offset:Int,senderNs:Long,now:Long):Offer {
+        if(!initialized){expected=id;initialized=true}
+        val delta=id-expected
+        if(delta<0 || (senderNs>0 && newestStamp>senderNs && newestStamp-senderNs>30_000_000L))return Offer.LATE
+        if(delta>=capacity*2) {
+            discarded+=used.count{it}*FRAMES
+            missing+=(delta-used.count{it}).coerceIn(0,10000)
+            used.fill(false);expected=id;discontinuity=true
+        } else while(id-expected>=capacity)skipOne()
+        val i=Math.floorMod(id,capacity)
+        if(used[i] && seq[i]==id)return Offer.LATE
+        val reordered=id!=expected && !used[Math.floorMod(expected,capacity)]
+        bytes.copyInto(data[i],0,offset,offset+BYTES)
+        used[i]=true;seq[i]=id;stamp[i]=senderNs;arrival[i]=now
+        newestStamp=maxOf(newestStamp,senderNs)
+        return if(reordered)Offer.REORDERED else Offer.ACCEPTED
+    }
+    /** Keep total software + hardware PCM within the latency budget.
+     * Drop only queued packets, never an AudioTrack-owned buffer. */
+    @Synchronized fun trim(maxFrames:Int,now:Long) {
+        while(used.any{it}) {
+            val i=nearest() 
+            if(i<0)break
+            if(used.count{it}*FRAMES<=maxFrames && now-arrival[i]<=30_000_000L)break
+            val delta=seq[i]-expected
+            if(delta>0){missing+=delta;expected=seq[i]}
+            skipOne()
+        }
+    }
+    private fun nearest():Int {
+        var index=-1;var delta=Int.MAX_VALUE
+        for(i in used.indices)if(used[i]){
+            val d=seq[i]-expected
+            if(d in 0 until delta){index=i;delta=d}
+        }
+        return index
+    }
+    /** Wait only while actual hardware headroom permits it. A missing packet
+     * is declared at the playout deadline, not immediately on UDP reordering. */
+    @Synchronized fun take(out:ByteArray,now:Long,headroomFrames:Int):Int {
+        if(!initialized)return WAIT
+        val i=Math.floorMod(expected,capacity)
+        if(used[i] && seq[i]==expected){
+            data[i].copyInto(out,0,0,BYTES);used[i]=false;expected++;return BYTES
+        }
+        val next=nearest()
+        if(next<0)return WAIT
+        if(headroomFrames>FRAMES && now-arrival[next]<15_000_000L)return WAIT
+        missing+=(seq[next]-expected).coerceIn(1,10000)
+        expected=seq[next];discontinuity=true
+        return GAP
+    }
+}

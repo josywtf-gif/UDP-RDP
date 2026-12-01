@@ -21,7 +21,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     private val renderLock=Any()
     @Volatile var ready=false; private set
@@ -112,35 +112,27 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         throw IllegalStateException("Не удалось запустить аппаратный декодер ${spec.codec} ${spec.width}×${spec.height}/${spec.fps}: "+failures.lastOrNull(),cause)
     }
     @Volatile var audioWanted=spec.audio && allowAudio
-        set(value) {
-            if(field==value)return
-            field=value
-            lifecycle.execute { if(active.get())syncAudio() }
-        }
-    private val audioRunning=AtomicBoolean(false)
     @Volatile var clockOffsetUs:Long?=null
     @Volatile var clockRttUs:Long=-1
     @Volatile var actualBitrate=0
     @Volatile var sourceDrops=0
     @Volatile var senderStats:List<Double?> = List(8){null}
     @Volatile private var video:DatagramSocket?=null
-    @Volatile private var audio:DatagramSocket?=null
-    private val audioMissing=AtomicInteger()
-    private val audioPartial=AtomicInteger()
-    private val audioDiscard=AtomicInteger()
-    private val audioFlushes=AtomicInteger()
-    private val audioQueuePeak=AtomicInteger()
-    private val audioRate=AtomicInteger(48000)
-    private val audioUnderruns=AtomicInteger()
-    private val audioReordered=AtomicInteger()
-    private val audioLate=AtomicInteger()
-    private val audioConcealed=AtomicInteger()
-    private val audioTrackPeak=AtomicInteger()
-    private val audioTrackBuffer=AtomicInteger()
-    private val audioTrackPerformance=AtomicInteger()
-    private val audioRateSupported=AtomicInteger()
+    private val audioMissing get()=sessionAudio.audioMissing
+    private val audioPartial get()=sessionAudio.audioPartial
+    private val audioDiscard get()=sessionAudio.audioDiscard
+    private val audioFlushes get()=sessionAudio.audioFlushes
+    private val audioQueuePeak get()=sessionAudio.audioQueuePeak
+    private val audioRate get()=sessionAudio.audioRate
+    private val audioUnderruns get()=sessionAudio.audioUnderruns
+    private val audioReordered get()=sessionAudio.audioReordered
+    private val audioLate get()=sessionAudio.audioLate
+    private val audioConcealed get()=sessionAudio.audioConcealed
+    private val audioTrackPeak get()=sessionAudio.audioTrackPeak
+    private val audioTrackBuffer get()=sessionAudio.audioTrackBuffer
+    private val audioTrackPerformance get()=sessionAudio.audioTrackPerformance
+    private val audioRateSupported get()=sessionAudio.audioRateSupported
     private var vt:Thread?=null
-    private var at:Thread?=null
     private val vsync=AtomicLong()
     @Volatile private var currentRefreshRate=refreshRate
     private var lastRefreshCheck=0L
@@ -164,28 +156,18 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             if(!active.get())return@execute
             if(Build.VERSION.SDK_INT>=30)runCatching { surface.setFrameRate(if(balanced)0f else spec.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
             vt=thread(name="video-decode") { videoLoop() }
-            syncAudio()
-        }
-    }
-    private fun syncAudio() {
-        if(!active.get() || !audioWanted) {
-            audioRunning.set(false);audio?.close()
-            at?.join();at=null
-        } else if(at?.isAlive!=true) {
-            audioRunning.set(true)
-            at=thread(name="audio-playback") { audioLoop() }
         }
     }
     // SurfaceHolder requires that no further rendering happen after surfaceDestroyed.
     // Wait only for an in-flight render submission, never for worker shutdown on UI.
     fun detachSurface() { active.set(false);synchronized(renderLock) {} }
     fun close(after:()->Unit={}) {
-        active.set(false);ready=false;audioRunning.set(false);video?.close();audio?.close()
+        active.set(false);ready=false;video?.close()
         main.post { Choreographer.getInstance().removeFrameCallback(frameCallback) }
         lifecycle.execute {
             // Joining is off the UI thread. The worker releases its own codec
             // only after input/output threads have exited.
-            syncAudio();vt?.join();vt=null
+            vt?.join();vt=null
             after()
         }
     }
@@ -718,154 +700,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             runCatching { callbackThread?.quitSafely();callbackThread?.join() }
         }
     }
-    private fun audioLoop() {
-        var track:AudioTrack?=null
-        try {
-            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
-            val s=Wire.socket(Wire.AUDIO).apply { soTimeout=2; receiveBufferSize=32*1024 }
-            audio=s
-            if(!active.get() || !audioRunning.get()) { s.close(); return }
-            val min=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT)
-            track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,5760)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
-            val t=track
-            check(t.state==AudioTrack.STATE_INITIALIZED)
-            runCatching { t.setBufferSizeInFrames(AudioQueuePolicy.TRACK_FRAMES) }
-            audioTrackBuffer.set(t.bufferSizeInFrames)
-            audioTrackPerformance.set(t.performanceMode)
-            audioRateSupported.set(1)
-            var written=0L
-            var started=false
-            var primeAt=0L
-            var timeout=2
-            val drift=AudioDriftGovernor()
-            var rateSupported=true
-            var lastDriftAt=0L
-            fun setRate(rate:Int) {
-                if(!rateSupported || audioRate.get()==rate)return
-                val result=runCatching { t.setPlaybackRate(rate) }
-                if(result.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
-                else { rateSupported=false;audioRateSupported.set(0) }
-            }
-            // One nonblocking owner; receive timeouts are short even with an empty
-            // pending queue. Reorder slots and playout slots are preallocated.
-            val capacity=8
-            val slots=Array(capacity){ByteArray(Wire.MTU-16)}
-            val lengths=IntArray(capacity)
-            val discontinuities=BooleanArray(capacity)
-            var head=0;var count=0;var offset=0;var pendingFrames=0
-            var nextDiscontinuity=false;var fadeHead=false
-            var lastLeft=0;var lastRight=0
-            var reorder:AudioReorderBuffer?=null
-            fun queued():Int=AudioQueuePolicy.queuedFrames(written,t.playbackHeadPosition)
-            fun updatePeak(counter:AtomicInteger,q:Int) {
-                while(true){val old=counter.get();if(q<=old||counter.compareAndSet(old,q))break}
-            }
-            fun peak() {
-                val q=queued()
-                updatePeak(audioTrackPeak,q)
-                updatePeak(audioQueuePeak,q+pendingFrames+(reorder?.pendingFrames ?: 0))
-            }
-            fun removeHead() { head=(head+1)%capacity;count--;offset=0 }
-            fun discardHead() {
-                val frames=(lengths[head]-offset)/4
-                pendingFrames-=frames;audioDiscard.addAndGet(frames);removeHead()
-                fadeHead=true
-            }
-            fun enqueue(bytes:ByteArray,from:Int,length:Int) {
-                val frames=length/4
-                val reserve=reorder?.pendingFrames ?: 0
-                while(count>0 && (count==capacity || queued()+pendingFrames+frames+reserve>AudioQueuePolicy.MAX_FRAMES))discardHead()
-                if(queued()+pendingFrames+frames+reserve>AudioQueuePolicy.MAX_FRAMES) {
-                    audioDiscard.addAndGet(frames);nextDiscontinuity=true;return
-                }
-                val tail=(head+count)%capacity
-                bytes.copyInto(slots[tail],0,from,from+length)
-                lengths[tail]=length;discontinuities[tail]=nextDiscontinuity;nextDiscontinuity=false
-                count++;pendingFrames+=frames
-                if(!started && primeAt==0L)primeAt=SystemClock.elapsedRealtimeNanos()
-                peak()
-            }
-            fun pump() {
-                while(count>0 && active.get() && audioRunning.get() && audioWanted) {
-                    val remaining=lengths[head]-offset
-                    val allowed=minOf(remaining,(AudioQueuePolicy.TRACK_FRAMES-queued()).coerceAtLeast(0)*4)
-                    if(allowed==0)break
-                    if(fadeHead || discontinuities[head]) {
-                        AudioPcmFade.blend(slots[head],offset,remaining,lastLeft,lastRight)
-                        fadeHead=false;discontinuities[head]=false
-                    }
-                    val n=t.write(slots[head],offset,allowed,AudioTrack.WRITE_NON_BLOCKING)
-                    if(n<0)throw IllegalStateException("AudioTrack.write: $n")
-                    if(n==0)break
-                    check(n%4==0)
-                    lastLeft=AudioPcmFade.sample(slots[head],offset+n-4)
-                    lastRight=AudioPcmFade.sample(slots[head],offset+n-2)
-                    offset+=n;written+=n/4;pendingFrames-=n/4
-                    if(offset==lengths[head])removeHead()
-                    else { audioPartial.incrementAndGet();break }
-                }
-                if(!started && written>0L &&
-                    (queued()>=AudioQueuePolicy.PRIME_FRAMES || SystemClock.elapsedRealtimeNanos()-primeAt>=20_000_000L)) {
-                    t.play();started=true
-                }
-                peak()
-            }
-            val b=ByteArray(Wire.MTU)
-            val silence=ByteArray(960)
-            val packet=DatagramPacket(b,b.size)
-            val header=ByteBuffer.wrap(b)
-            var underruns=t.underrunCount
-            val order=AudioReorderBuffer(Wire.MTU-16,
-                deliver={bytes,from,length -> pump();enqueue(bytes,from,length)},
-                missing={missing ->
-                    audioMissing.addAndGet(missing)
-                    // Conceal only a bounded 5 ms gap; never accumulate a backlog
-                    // or insert seconds of silence after a network interruption.
-                    nextDiscontinuity=true
-                    if(missing==1 && queued()+pendingFrames<480) {
-                        enqueue(silence,0,silence.size)
-                        audioConcealed.addAndGet(240)
-                        nextDiscontinuity=true
-                    }
-                })
-            reorder=order
-            android.util.Log.i("UDP-RDP","AudioTrack rate=${t.sampleRate}; channels=${t.channelCount}; bufferFrames=${t.bufferSizeInFrames}; performance=${t.performanceMode}")
-            while(active.get() && audioRunning.get() && audioWanted) {
-                val now=SystemClock.elapsedRealtimeNanos()
-                order.expire(now)
-                pump()
-                if(started && now-lastDriftAt>=20_000_000L) {
-                    lastDriftAt=now
-                    drift.sample(queued()+pendingFrames+order.pendingFrames)?.let{setRate(it)}
-                }
-                val currentUnderruns=t.underrunCount
-                if(currentUnderruns>underruns) {
-                    audioUnderruns.addAndGet(currentUnderruns-underruns)
-                    nextDiscontinuity=true
-                }
-                underruns=currentUnderruns
-                val nextTimeout=if(started || count>0 || order.pendingFrames>0 || written>0L)2 else 20
-                if(timeout!=nextTimeout) { s.soTimeout=nextTimeout;timeout=nextTimeout }
-                packet.length=b.size
-                try { s.receive(packet) } catch(_:SocketTimeoutException) { continue }
-                if(packet.address!=host || packet.length<=16 || (packet.length-16)%4!=0)continue
-                header.clear()
-                if(header.int!=Wire.MAGIC)continue
-                val seq=header.int
-                header.long // sender monotonic timestamp; sequence drives reordering
-                when(order.offer(seq,b,16,packet.length-16,SystemClock.elapsedRealtimeNanos(),
-                    (AudioQueuePolicy.MAX_FRAMES-queued()-pendingFrames).coerceAtLeast(0))) {
-                    AudioReorderBuffer.Result.HELD -> audioReordered.incrementAndGet()
-                    AudioReorderBuffer.Result.LATE -> audioLate.incrementAndGet()
-                    else -> Unit
-                }
-                pump()
-            }
-        } catch(e:Exception) { if(active.get() && audioRunning.get() && audioWanted) android.util.Log.w("UDP-RDP","Audio playback",e) }
-        finally { audio?.close();audio=null;audioRate.set(48000);audioTrackBuffer.set(0);runCatching { track?.stop() }; runCatching { track?.release() } }
-    }
+
 }
 
 /** Thread-safe one-second diagnostic windows; callback time is not a panel timestamp. */

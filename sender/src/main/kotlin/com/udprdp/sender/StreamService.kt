@@ -501,6 +501,7 @@ class StreamService:Service() {
             var workerEpoch=-1
             var workerNeedsKey=true
             val frameBudget=FrameBudgetPressure(currentSpec.fps)
+            var localPressureUntil=0L
             var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
                 if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true)
@@ -527,7 +528,7 @@ class StreamService:Service() {
                     maxCounter(sendQueueMaxUs,((start-unit.queuedNs)/1000).toInt())
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
                     val sent=try {
-                        if(native!=null) native.sendDirect(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.payload.buffer,unit.payload.size,unit.bitrate,fecLevel,smoothPackets && start-unit.queuedNs<8_000_000L && sendQueue.isEmpty())
+                        if(native!=null) native.sendDirect(id,unit.flags,unit.ptsUs,unit.encodeUs,unit.payload.buffer,unit.payload.size,unit.bitrate,fecLevel,(smoothPackets || SystemClock.elapsedRealtime()<localPressureUntil) && start-unit.queuedNs<8_000_000L && sendQueue.isEmpty())
                         else {
                             val bytes=ByteArray(unit.payload.size)
                             unit.payload.buffer.duplicate().apply { position(0);limit(bytes.size);get(bytes) }
@@ -537,7 +538,7 @@ class StreamService:Service() {
                     val end=System.nanoTime()
                     if(sent && currentSpec.isNativeUdp && frameBudget.observe(SystemClock.elapsedRealtime(),
                         unit.ptsUs,(end-start)/1000,(start-unit.queuedNs)/1000,key)) {
-                        
+                        localPressureUntil=SystemClock.elapsedRealtime()+500L
                         android.util.Log.i("UDP-RDP","Sustained high-FPS send budget pressure")
                     }
                     maxCounter(sendMaxUs,((end-start)/1000).toInt())
@@ -577,7 +578,7 @@ class StreamService:Service() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         try {
             while(active.get() && token==encoderToken) {
-                if(sendFailed.getAndSet(false)) { needsKey=true; syncOutstanding=false;sourceDrops.addAndGet(clearSendQueue()); requestSync.set(true) }
+                if(sendFailed.getAndSet(false)) { needsKey=true; syncOutstanding=false; requestSync.set(true) }
                 if(!acknowledged && wasAck) {
                     sendEpoch.incrementAndGet();clearSendQueue();needsKey=true;syncOutstanding=false
                 }
@@ -680,7 +681,7 @@ class StreamService:Service() {
                     val payload=checkNotNull(lease)
                     val queuedNs=System.nanoTime()
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
-                    if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false;requestSync.set(false) }
+                    if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false;requestSync.set(false);confirmedLossSync.set(false) }
                     val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get(),outputNs,(drainedNs-dequeueStartNs)/1000)
                     val maxAge=budget.sendQueueNs
                     val oldest=sendQueue.peek()
@@ -903,6 +904,7 @@ class StreamService:Service() {
             var savedVolume:Int?=null
             var muteAttempted=false
             var disconnectedAt=0L
+            var audioEstablished=false
             fun restoreLocalVolume() {
                 val previous=savedVolume
                 savedVolume=null;muteAttempted=false
@@ -948,27 +950,33 @@ class StreamService:Service() {
                 var filled=0
                 var failures=0
                 var windowPackets=0;var windowErrors=0;var maxGapUs=0L;var lastSendNs=0L
+                var maxReadUs=0L;var maxCaptureGapUs=0L;var lastCaptureNs=0L
                 var windowStart=SystemClock.elapsedRealtimeNanos()
                 sessionReport?.noteEncoder("Audio UDP trafficClass="+runCatching { audioSocket?.trafficClass }.getOrNull()+
                     "; sendBuffer="+runCatching { audioSocket?.sendBufferSize }.getOrNull(),spec?.generation ?: generation)
                 while(active.get() && token==audioToken) {
+                    val readStart=SystemClock.elapsedRealtimeNanos()
                     val n=record.read(pcm,filled,pcm.size-filled,AudioRecord.READ_BLOCKING)
+                    maxReadUs=maxOf(maxReadUs,(SystemClock.elapsedRealtimeNanos()-readStart)/1000)
                     if(n<0)break
                     if(n==0)continue
                     if(n%4!=0){filled=0;continue}
                     filled+=n
                     if(filled<pcm.size)continue
                     filled=0
+                    val captureAt=SystemClock.elapsedRealtimeNanos()
+                    if(lastCaptureNs>0)maxCaptureGapUs=maxOf(maxCaptureGapUs,(captureAt-lastCaptureNs)/1000)
+                    lastCaptureNs=captureAt
                     if(!active.get() || token!=audioToken || !audioEnabled)break
                     val now=SystemClock.elapsedRealtime()
-                    if(acknowledged && connected)disconnectedAt=0L
+                    if(acknowledged && connected){disconnectedAt=0L;audioEstablished=true}
                     else {
                         if(disconnectedAt==0L)disconnectedAt=now
                         // A short decoder renegotiation should not toggle media volume.
-                        if(now-disconnectedAt>=500 && muteAttempted)restoreLocalVolume()
+                        if(now-disconnectedAt>=1500 && muteAttempted)restoreLocalVolume()
                     }
-                    if(acknowledged) {
-                        header.clear();header.putInt(Wire.MAGIC).putInt(audioId.incrementAndGet()).putLong(SystemClock.elapsedRealtimeNanos()).put(pcm)
+                    if(acknowledged || (audioEstablished && disconnectedAt>0L && now-disconnectedAt<1500)) {
+                        header.clear();header.putInt(Wire.MAGIC).putInt(audioId.incrementAndGet()).putLong(captureAt).put(pcm)
                         packet.length=bytes.size
                         val sent=runCatching { requireNotNull(audioSocket).send(packet) }.isSuccess
                         if(sent && connected)muteLocalVolume()
@@ -978,8 +986,8 @@ class StreamService:Service() {
                             if(lastSendNs>0)maxGapUs=maxOf(maxGapUs,(sentAt-lastSendNs)/1000)
                             lastSendNs=sentAt;windowPackets++
                             if(sentAt-windowStart>=1_000_000_000L) {
-                                sessionReport?.noteEncoder("AudioTX dtMs=${(sentAt-windowStart)/1_000_000}; packets=$windowPackets; errors=$windowErrors; maxGapUs=$maxGapUs",spec?.generation ?: generation)
-                                windowStart=sentAt;windowPackets=0;windowErrors=0;maxGapUs=0
+                                sessionReport?.noteEncoder("AudioTX dtMs=${(sentAt-windowStart)/1_000_000}; packets=$windowPackets; errors=$windowErrors; maxGapUs=$maxGapUs; maxReadUs=$maxReadUs; maxCaptureGapUs=$maxCaptureGapUs",spec?.generation ?: generation)
+                                windowStart=sentAt;windowPackets=0;windowErrors=0;maxGapUs=0;maxReadUs=0;maxCaptureGapUs=0
                             }
                         }
                     }

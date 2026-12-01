@@ -30,6 +30,7 @@ class MainActivity:Activity() {
     @Volatile private var peer:InetSocketAddress?=null
     @Volatile private var spec:StreamSpec?=null
     private var playback:Playback?=null
+    private var sessionAudio:SessionAudio?=null
     private var playbackToken=0L
     private var compatibilityAttempt=false
     private var decoderHistory=""
@@ -242,6 +243,7 @@ class MainActivity:Activity() {
         if(session==null) {
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
+            sessionAudio=SessionAudio(from.address)
             compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
@@ -264,6 +266,7 @@ class MainActivity:Activity() {
                 playback?.audioWanted=next.audio && !receiverOptions.mute
             }
         }
+        sessionAudio?.setEnabled(next.audio && !receiverOptions.mute)
         probeOnly=j.optBoolean("probeOnly",false)
         val player=playback
         recovery.heartbeat(now,if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly,j.optLong("ackSilenceMs",0))
@@ -378,6 +381,7 @@ class MainActivity:Activity() {
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
         diagnostic?.text=StreamOverlay.format(s.width,s.height,emptyList())
         val id=session
+        val audioEngine=sessionAudio ?: return
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
         playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure ->
             handler.post {
@@ -404,7 +408,7 @@ class MainActivity:Activity() {
                 }
             }
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
-            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz }) { e ->
+            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
                     val info=playback?.decoderInfo.orEmpty()
@@ -453,6 +457,7 @@ class MainActivity:Activity() {
             }
         }
         telemetry.clear()
+        sessionAudio?.close();sessionAudio=null
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
         val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
