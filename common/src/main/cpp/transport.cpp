@@ -137,6 +137,7 @@ struct Engine {
     int64_t rxCadenceUs=0;
     int cadenceSamples=0;
     std::vector<uint8_t> txScratch; // network-thread-owned reusable JNI copy
+    std::unique_ptr<Frame> stagedRx; // held only between synchronous worker JNI calls
     Clock::time_point lastPacketAt{},lastBlackout{};
     int64_t lastKernelUs=0;
     bool haveSeq=false;uint16_t highSeq=0;
@@ -653,6 +654,26 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_recei
         env->SetByteArrayRegion(out,0,jsize(f->data.size()),reinterpret_cast<jbyte*>(f->data.data()));
         return out;
     }catch(...){e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return nullptr;}
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_udprdp_common_NativeVideo_stageReceiveNative(JNIEnv* env,jclass,jlong handle,jlongArray meta){
+    auto* e=engine(handle);if(!e||!meta||env->GetArrayLength(meta)<4)return 0;
+    try{
+        // Never silently abandon a staged reference picture.
+        if(e->stagedRx){e->stagedRx.reset();e->losses++;}
+        e->stagedRx=e->tcp?e->receiveTcp():e->receiveUdp();
+        if(!e->stagedRx)return 0;
+        const auto& f=*e->stagedRx;
+        const jlong h[4]={jlong(f.id),jlong(f.flags),jlong(f.pts),jlong(f.enc)};
+        env->SetLongArrayRegion(meta,0,4,h);
+        return jint(f.data.size());
+    }catch(...){e->stagedRx.reset();e->pending.clear();e->haveExpected=false;e->losses++;if(e->tcp)e->resetClient(false);return 0;}
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_copyReceiveNative(JNIEnv* env,jclass,jlong handle,jobject buffer,jint n){
+    auto* e=engine(handle);if(!e||!e->stagedRx)return JNI_FALSE;
+    auto f=std::move(e->stagedRx);
+    auto* dst=buffer?static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer)):nullptr;
+    if(!dst||n<=0||size_t(n)!=f->data.size()||env->GetDirectBufferCapacity(buffer)<n){e->losses++;return JNI_FALSE;}
+    memcpy(dst,f->data.data(),f->data.size());return JNI_TRUE;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle,jlongArray out){
     if(!out||env->GetArrayLength(out)<40)return;

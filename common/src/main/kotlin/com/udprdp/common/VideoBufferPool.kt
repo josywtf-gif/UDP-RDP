@@ -28,9 +28,13 @@ class VideoBufferPool(private val maxCachedBytes:Int=8*1024*1024,private val max
         return Lease(this,b,size)
     }
     @Synchronized private fun recycle(b:ByteBuffer){
-        if(free.size<maxCached&&cachedBytes+b.capacity()<=maxCachedBytes){
-            b.clear();free.add(b);cachedBytes+=b.capacity()
+        if(maxCached<=0||b.capacity()>maxCachedBytes)return
+        // Evict the oldest idle size class instead of repeatedly allocating
+        // larger AUs when a cache full of small frames cannot satisfy them.
+        while(free.isNotEmpty()&&(free.size>=maxCached||cachedBytes+b.capacity()>maxCachedBytes)){
+            cachedBytes-=free.removeAt(0).capacity()
         }
+        b.clear();free.add(b);cachedBytes+=b.capacity()
     }
     @Synchronized fun stats()=Stats(created,reused,cachedBytes)
 }

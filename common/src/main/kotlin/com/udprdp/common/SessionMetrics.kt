@@ -30,7 +30,8 @@ object SessionMetrics {
         "Native: быстрый переход к IDR", "Native: отброшенные зависимые кадры",
         "Audio: пропущенные пакеты", "Audio: частичные записи",
         "Audio: отброшенные PCM sample frames", "Audio: сбросы очереди", "Audio: макс. очередь (мс)",
-        "Pacer: конфликт слота (пропуск декодированного кадра)", "Audio: playback rate (Гц)"
+        "Pacer: конфликт слота (пропуск декодированного кадра)", "Audio: playback rate (Гц)",
+        "RX Pool: выделено буферов", "RX Pool: повторно использовано", "RX Pool: кеш (КиБ)"
     )
 
     class Range {

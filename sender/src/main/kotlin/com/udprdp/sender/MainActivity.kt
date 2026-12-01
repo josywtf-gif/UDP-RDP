@@ -38,6 +38,7 @@ class MainActivity: Activity() {
     private lateinit var adaptive: Switch
     private lateinit var qpGuard: Switch
     private lateinit var encoderHeadroom: Switch
+    private lateinit var asyncEncoder: Switch
     private lateinit var videoQos: Switch
     private lateinit var probeBaseline: Switch
     private lateinit var status: TextView
@@ -357,6 +358,7 @@ class MainActivity: Activity() {
         noB = toggle(latency, "Отключить B-кадры", "noB", true)
         realtime = toggle(latency, "Приоритет реального времени", "realtime", true)
         encoderHeadroom = toggle(latency, "Резерв производительности кодера ×2 (эксперимент)", "encoder_headroom", false)
+        asyncEncoder = toggle(latency, "Асинхронный кодер (эксперимент)", "async_encoder", false)
         qpGuard = toggle(latency, "Ограничивать тяжёлые I-кадры (если поддерживается)", "qp_guard", true)
 
         val receiver = section(options, "Воспроизведение на ТВ", "Декодер, вывод, Wi-Fi и звук")
@@ -548,7 +550,7 @@ class MainActivity: Activity() {
         resolution.setSelection(res); fps.setSelection(rate); bitrate.progress=mbps-2
         mode.setSelection(0); transport.setSelection(0); adaptive.isChecked=true; key.setSelection(4); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
         tvLow.isChecked=true; tvSurface.isChecked=true; tvBalanced.isChecked=mbps!=12
-        encoderHeadroom.isChecked=false; videoQos.isChecked=false; qpGuard.isChecked=true
+        encoderHeadroom.isChecked=false; asyncEncoder.isChecked=false; videoQos.isChecked=false; qpGuard.isChecked=true
         val preferred=supported.indexOf(if(mbps==18) "video/hevc" else "video/avc")
         if(preferred>=0)codec.setSelection(preferred)
         save()
@@ -560,7 +562,7 @@ class MainActivity: Activity() {
         prefs.edit().remove("ip").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
-            .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
+            .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("async_encoder",asyncEncoder.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
             .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
@@ -602,7 +604,7 @@ class MainActivity: Activity() {
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("autoProfile",selectedProfile()==0)
             .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
-            .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
+            .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",selectedProfile()==0 || tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)

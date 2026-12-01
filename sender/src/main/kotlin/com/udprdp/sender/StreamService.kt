@@ -36,6 +36,8 @@ class StreamService:Service() {
     private var encoder:MediaCodec?=null
     private var surface:Surface?=null
     private var encodeThread:Thread?=null
+    private var encoderOutput:EncoderOutput?=null
+    private var asyncRejected=false
     private var audioThread:Thread?=null
     private var control:DatagramSocket?=null
     private var video:DatagramSocket?=null
@@ -332,6 +334,7 @@ class StreamService:Service() {
         display?.surface=null
         encodeThread?.join(500)
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
+        encoderOutput?.close();encoderOutput=null
         encoder=null; surface=null
         val requestedBitrate=if(i.getBooleanExtra("autoProfile",false)) {
             val pixels=width.toLong()*height*fps
@@ -381,13 +384,25 @@ class StreamService:Service() {
             info.getCapabilitiesForType(mime).isFeatureSupported("qp-bounds")
         if(qpRequested) format.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,24)
         var qpConfigured=qpRequested
-        fun configure():MediaCodec {
+        fun configureAttempt(async:Boolean):MediaCodec {
             val c=MediaCodec.createByCodecName(info.name)
+            var callbacks:EncoderOutput?=null
             try {
                 check(c.codecInfo.isHardwareAccelerated && !c.codecInfo.isSoftwareOnly) { "Выбран программный кодер ${c.name}" }
+                if(async){callbacks=EncoderOutput();callbacks.install(c)}
                 c.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)
+                encoderOutput=callbacks
                 return c
-            } catch(e:Exception) { runCatching { c.release() };throw e }
+            } catch(e:Exception) { runCatching { c.release() };callbacks?.close();throw e }
+        }
+        fun configure():MediaCodec {
+            if(i.getBooleanExtra("asyncEncoder",false)&&!asyncRejected){
+                try{return configureAttempt(true)}catch(e:Exception){
+                    asyncRejected=true
+                    sessionReport?.noteEncoder("Async configure rejected; synchronous fallback: ${e.message}",generation+1)
+                }
+            }
+            return configureAttempt(false)
         }
         // Retry rejected optional performance hints without changing the user FPS or bitrate.
         val codec=try { configure() } catch(first:Exception) {
@@ -403,16 +418,27 @@ class StreamService:Service() {
                 configure()
             }
         }
-        encoder=codec
-        val input=codec.createInputSurface(); surface=input; codec.start()
+        var runningCodec=codec
+        encoder=runningCodec
+        try {
+            surface=runningCodec.createInputSurface();runningCodec.start()
+        } catch(e:Exception) {
+            if(encoderOutput==null)throw e
+            asyncRejected=true
+            sessionReport?.noteEncoder("Async start rejected; synchronous fallback: ${e.message}",generation+1)
+            runCatching{runningCodec.release()};encoderOutput?.close();encoderOutput=null;surface?.release();surface=null
+            runningCodec=configure();encoder=runningCodec
+            surface=runningCodec.createInputSurface();runningCodec.start()
+        }
+        val callbacks=encoderOutput
         val dpi=resources.displayMetrics.densityDpi
         if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,handler)
         else { display!!.resize(width,height,dpi) }
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
         spec?.let { sessionReport?.setStream(it) }
-        sessionReport?.noteEncoder("${codec.name}; canonical=${codec.canonicalName}; hardware=${codec.codecInfo.isHardwareAccelerated}; softwareOnly=${codec.codecInfo.isSoftwareOnly}; vendor=${codec.codecInfo.isVendor}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; inputFormat=${runCatching { codec.inputFormat }.getOrNull()}", generation)
+        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
-        encodeThread=thread(name="video-encode") { drain(codec,token,targetBitrate,vc.bitrateRange.lower,initialBitrate) }
+        encodeThread=thread(name="video-encode") { drain(runningCodec,token,targetBitrate,vc.bitrateRange.lower,initialBitrate,callbacks) }
     }
     // Do not feed the first picture into an encoder whose receiver is not ready yet.
     // Attach once per generation, on the projection owner thread.
@@ -427,7 +453,7 @@ class StreamService:Service() {
         }.onFailure { fail(it) }
     }
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val outputNs:Long,val dequeueWaitUs:Long)
-    private fun drain(codec:MediaCodec,token:Int,targetBitrate:Int,codecMin:Int,initialBitrate:Int) {
+    private fun drain(codec:MediaCodec,token:Int,targetBitrate:Int,codecMin:Int,initialBitrate:Int,callbacks:EncoderOutput?) {
         val info=MediaCodec.BufferInfo()
         var config=ByteArray(0)
         var wasAck=false
@@ -574,7 +600,8 @@ class StreamService:Service() {
                     handler.post {
                         if(active.get() && token==encoderToken && !startupRetried && wantedW==sourceW && wantedH==sourceH && videoSequence.get()==0L) {
                             startupRetried=true
-                            sessionReport?.noteEncoder("Startup recovery: no picture after capture attach",currentSpec.generation)
+                            if(callbacks!=null)asyncRejected=true
+                            sessionReport?.noteEncoder("Startup recovery: no picture after capture attach; asyncFallback=${callbacks!=null}",currentSpec.generation)
                             runCatching { reconfigure(sourceW,sourceH,"startup_no_picture") }.onFailure { fail(it) }
                         }
                     }
@@ -624,9 +651,9 @@ class StreamService:Service() {
                     if(!syncOutstanding)requestSync.set(true)
                 }
                 val dequeueStartNs=System.nanoTime()
-                val index=codec.dequeueOutputBuffer(info,5000)
+                val index=if(callbacks!=null)callbacks.next(info) else codec.dequeueOutputBuffer(info,5000)
                 if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                    val f=codec.outputFormat
+                    val f=callbacks?.format ?: codec.outputFormat
                     sessionReport?.noteEncoder("outputFormat=$f",currentSpec.generation)
                     config=(0..2).mapNotNull { n-> f.getByteBuffer("csd-$n")?.duplicate()?.let { b->ByteArray(b.remaining()).also{b.get(it)} } }.fold(ByteArray(0)){a,b->a+b}
                 } else if(index>=0) {
@@ -713,7 +740,17 @@ class StreamService:Service() {
                     } finally { if(!transferred)lease?.close() }
                 }
             }
-        } catch(e:Exception) { if(active.get() && token==encoderToken) handler.post { fail(e) } }
+        } catch(e:Exception) {
+            if(active.get()&&token==encoderToken)handler.post {
+                if(active.get()&&token==encoderToken){
+                    if(callbacks!=null&&!asyncRejected){
+                        asyncRejected=true
+                        sessionReport?.noteEncoder("Async runtime fallback: ${e.message}",currentSpec.generation)
+                        runCatching{reconfigure(sourceW,sourceH,"async_fallback")}.onFailure{fail(it)}
+                    }else fail(e)
+                }
+            }
+        }
         finally {
             sending.set(false); clearSendQueue(); sendWorker.interrupt()
             runCatching { sendWorker.join(250) }
@@ -932,6 +969,7 @@ class StreamService:Service() {
         runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
         video?.close(); audioSocket?.close()
         runCatching { display?.release() }; runCatching { encodeThread?.join(500) }; runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
+        encoderOutput?.close();encoderOutput=null
         runCatching { projection?.unregisterCallback(callback); projection?.stop() }
         val report=sessionReport;sessionReport=null
         if(report!=null) {

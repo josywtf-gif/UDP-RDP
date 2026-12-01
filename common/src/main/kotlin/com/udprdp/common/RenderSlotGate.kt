@@ -6,6 +6,19 @@ class RenderSlotGate {
     private var lastSlot=Long.MIN_VALUE
     private var period=0L
     fun reset(){lastSlot=Long.MIN_VALUE;period=0}
+    /** Prefer the next free slot if it fits the remaining frame budget.
+     * Immediate submissions are not reliable display reservations. */
+    fun resolve(now:Long,target:Long,vsync:Long,hz:Float,remainingNs:Long):Long? {
+        if(target<=now+1_000_000L)return target
+        if(accept(now,target,vsync,hz))return target
+        if(period<=0)return target
+        val next=vsync+Math.floorDiv(lastSlot-vsync+period/2,period)*period+period
+        if(next>now&&next<=now+remainingNs.coerceAtLeast(0)){
+            lastSlot=next
+            return next
+        }
+        return null
+    }
     fun accept(now:Long,target:Long,vsync:Long,hz:Float):Boolean {
         if(!hz.isFinite()||hz !in 20f..240f||vsync<=0)return true
         val p=(1_000_000_000.0/hz).toLong()

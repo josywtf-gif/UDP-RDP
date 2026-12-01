@@ -11,6 +11,9 @@ import android.widget.*
 import com.udprdp.common.*
 import java.net.*
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.math.*
 
@@ -123,6 +126,7 @@ class MainActivity:Activity() {
     override fun onStop() {
         stopSession(true)
         handler.removeCallbacks(watchdog); active.set(false); control?.close(); discovery.stop()
+        replyWorker.queue.clear()
         super.onStop()
     }
     override fun onResume() { super.onResume(); updater.resume() }
@@ -188,10 +192,18 @@ class MainActivity:Activity() {
             }
         }
     }
+    // One bounded reply worker instead of creating a thread for every
+    // heartbeat/telemetry/IDR. Independent probe replies remain immediate.
+    private val replyWorker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(32),
+        { task -> Thread(task,"receiver-control-reply") },ThreadPoolExecutor.DiscardOldestPolicy())
+    override fun onDestroy(){
+        replyWorker.shutdownNow()
+        super.onDestroy()
+    }
     private fun reply(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
         val s=control ?: return; val p=peer ?: return; val id=session ?: return
         val bytes=Wire.control(kind,id,extra)
-        thread { runCatching { Wire.send(s,p.address,p.port,bytes) } }
+        if(!replyWorker.isShutdown)replyWorker.execute { if(!s.isClosed)runCatching { Wire.send(s,p.address,p.port,bytes) } }
     }
     private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long) {
         val id=j.optString("session")

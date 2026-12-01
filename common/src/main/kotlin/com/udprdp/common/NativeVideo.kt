@@ -13,6 +13,8 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun sendNative(handle: Long, id: Int, flags: Int, ptsUs: Long, encodeUs: Int, data: ByteArray, bitrate: Int, fec: Int, adaptiveSmooth: Boolean): Boolean
         @JvmStatic private external fun sendDirectNative(handle:Long,id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean):Boolean
         @JvmStatic private external fun receiveNative(handle: Long, metadata: LongArray): ByteArray?
+        @JvmStatic private external fun stageReceiveNative(handle:Long,metadata:LongArray):Int
+        @JvmStatic private external fun copyReceiveNative(handle:Long,buffer:ByteBuffer?,size:Int):Boolean
         @JvmStatic private external fun statsNative(handle: Long, stats: LongArray)
         @JvmStatic private external fun closeNative(handle: Long)
         fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false): NativeVideo {
@@ -28,6 +30,14 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     fun receive(): Frame? {
         val payload=receiveNative(handle,metadata) ?: return null
         return Frame(metadata[0].toInt(),metadata[1].toInt(),payload,metadata[2],metadata[3].toInt())
+    }
+    /** Worker-owned staging; no Java byte array is allocated for native RX. */
+    fun receivePooled(pool:VideoBufferPool):VideoAccessUnit? {
+        val size=stageReceiveNative(handle,metadata)
+        if(size<=0)return null
+        val lease=try {pool.acquire(size)} catch(t:Throwable){copyReceiveNative(handle,null,0);throw t}
+        if(!copyReceiveNative(handle,lease.buffer,size)){lease.close();return null}
+        return VideoAccessUnit(metadata[0].toInt(),metadata[1].toInt(),metadata[2],metadata[3].toInt(),lease.buffer,lease)
     }
     /** Interval counters: lost frames, repaired shards, RX datagrams, invalid datagrams, partial expiry, missing IDs, reorder overflow, CRC failure, kernel socket drops (-1 if unavailable), actual RX buffer bytes, full UDP receive batches. */
     /** Borrowed worker-owned array: consume before the next call. */

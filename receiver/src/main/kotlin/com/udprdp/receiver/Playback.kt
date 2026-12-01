@@ -39,6 +39,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         private fun describe(e:Throwable):String =
             if(e is MediaCodec.CodecException) "${e.message}; diagnostic=${e.diagnosticInfo}; code=${e.errorCode}; recoverable=${e.isRecoverable}; transient=${e.isTransient}"
             else "${e.javaClass.simpleName}: ${e.message ?: "ошибка"}"
+        private fun annexB(data:ByteBuffer):Boolean {
+            val p=data.position()
+            return data.remaining()>=4&&data.get(p)==0.toByte()&&data.get(p+1)==0.toByte()&&
+                (data.get(p+2)==1.toByte()||(data.get(p+2)==0.toByte()&&data.get(p+3)==1.toByte()))
+        }
         private fun annexB(data:ByteArray):Boolean =
             data.size>=4 && data[0]==0.toByte() && data[1]==0.toByte() &&
                 (data[2]==1.toByte() || (data[2]==0.toByte() && data[3]==1.toByte()))
@@ -144,7 +149,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         main.post { Choreographer.getInstance().removeFrameCallback(frameCallback) }
         runCatching { vt?.join(500) }; runCatching { at?.join(500) }
     }
-    private data class DecodeUnit(val frame:Frame,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false)
+    private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false):AutoCloseable {
+        override fun close(){frame.close()}
+    }
     private data class Meta(val arrivalNs:Long,val sourcePtsUs:Long,val encodeUs:Int,val epoch:Int)
     private fun videoLoop() {
         var decoder:MediaCodec?=null
@@ -156,6 +163,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val epoch=DecodeRecoveryGate()
         val legacy=spec.transport=="legacy"
         val queue=ArrayBlockingQueue<DecodeUnit>(if(!legacy && spec.fps>=50)6 else 4)
+        val rxPool=VideoBufferPool(maxCachedBytes=12*1024*1024,maxCached=10)
+        fun clearQueue(){
+            val removed=ArrayList<DecodeUnit>(6);queue.drainTo(removed);removed.forEach{it.close()}
+        }
         val period=1_000_000_000L/spec.fps
         val budget=PipelineBudget(spec.fps)
         val maxQueueAgeNs=if(legacy)period*3 else budget.decodeQueueNs
@@ -257,8 +268,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     pacer.updateRefreshRate(currentRefreshRate)
                                     val phase=vsync.get()
                                     val remaining=budget.pacingBudget(captureAge,now-m.arrivalNs)
-                                    val target=pacer.target(now,sourcePts,phase,balanced,late,remaining)
-                                    if(balanced&&!slots.accept(now,target,phase,currentRefreshRate)){
+                                    val proposed=pacer.target(now,sourcePts,phase,balanced,late,remaining)
+                                    val target=if(balanced)slots.resolve(now,proposed,phase,currentRefreshRate,remaining) else proposed
+                                    if(target==null){
                                         d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();slotDrops.incrementAndGet()
                                         return@synchronized
                                     }
@@ -308,7 +320,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 var currentEpoch=-1
                 var installedConfig=ByteArray(0)
                 var lastPts=0L
-                fun submit(data:ByteArray,flags:Int,pts:Long,unit:DecodeUnit):Boolean {
+                fun submit(data:ByteBuffer,flags:Int,pts:Long,unit:DecodeUnit,prefix:ByteArray?=null):Boolean {
+                    val size=data.remaining()+(prefix?.size ?: 0)
                     val start=System.nanoTime()
                     val key=unit.frame.flags and Wire.KEY!=0
                     val wait=if(!legacy && spec.fps>=50) {
@@ -321,15 +334,15 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             val index=if(unit.epoch==epoch.get())d.dequeueInputBuffer(0) else -1
                             if(index>=0) {
                                 val input=d.getInputBuffer(index)
-                                if(input==null || input.capacity()<data.size) {
+                                if(input==null || input.capacity()<size) {
                                     d.queueInputBuffer(index,0,0,pts,0); status=-1
                                 } else {
-                                    input.clear(); input.put(data)
+                                    input.clear();if(prefix!=null)input.put(prefix);input.put(data.duplicate())
                                     if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0) {
                                         metadata[pts]=Meta(unit.arrivalNs,unit.frame.ptsUs,unit.frame.encodeUs,unit.epoch)
                                         inputTimes[pts]=System.nanoTime()
                                     }
-                                    d.queueInputBuffer(index,0,data.size,pts,flags); status=1
+                                    d.queueInputBuffer(index,0,size,pts,flags); status=1
                                 }
                             }
                         }
@@ -341,13 +354,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 fun recover(failedEpoch:Int) {
                     synchronized(epoch) {
                         if(epoch.fail(failedEpoch)) {
-                            needKey=true;overload.incrementAndGet();queue.clear()
+                            needKey=true;overload.incrementAndGet();clearQueue()
                         }
                     }
                 }
                 try {
                     while(active.get() && workers.get()) {
                         val unit=queue.poll(5,TimeUnit.MILLISECONDS) ?: continue
+                        try {
                         if(unit.epoch!=epoch.get()) continue
                         val key=unit.frame.flags and Wire.KEY!=0
                         if(unit.epoch!=currentEpoch || unit.resync) {
@@ -366,18 +380,20 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(synchronized(codecLock) { metadata.size>=16 }) { recover(unit.epoch); continue }
                         val pts=maxOf(lastPts+1,if(unit.frame.ptsUs>0) unit.frame.ptsUs else unit.arrivalNs/1000)
                         lastPts=pts
-                        var payload=unit.frame.bytes
+                        val payload=unit.payload
+                        var prefix:ByteArray?=null
                         if(key && unit.config.isNotEmpty() && !installedConfig.contentEquals(unit.config)) {
-                            // Certain OMX decoders accept parameter sets only in-band at
-                            // the random access picture. Only concatenate Annex B units.
-                            if(inlineConfig && annexB(unit.config) && annexB(payload)) payload=unit.config+payload
-                            else if(!submit(unit.config,MediaCodec.BUFFER_FLAG_CODEC_CONFIG,pts,unit)) { recover(unit.epoch); continue }
+                            // In-band CSD is copied directly into MediaCodec, not
+                            // concatenated into another full-size access unit.
+                            if(inlineConfig && annexB(unit.config) && annexB(payload))prefix=unit.config
+                            else if(!submit(ByteBuffer.wrap(unit.config),MediaCodec.BUFFER_FLAG_CODEC_CONFIG,pts,unit)) { recover(unit.epoch); continue }
                             installedConfig=unit.config
                         }
                         if(unit.epoch!=epoch.get()) continue
-                        if(!submit(payload,if(key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,pts,unit)) { recover(unit.epoch); continue }
+                        if(!submit(payload,if(key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,pts,unit,prefix)) { recover(unit.epoch); continue }
                         submitted.incrementAndGet()
                         if(key) needKey=false
+                        } finally {unit.close()}
                     }
                 } catch(e:Exception) { workerError("input",e) }
             }
@@ -404,6 +420,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val nativeTiming=LongArray(16){-1L}
             var maxArrivalGapUs=0L;var maxPtsGapUs=0L;var rxKeys=0;var idrRequests=0
             var lastRepaired=0
+            var previousPoolStats=rxPool.stats()
             var previousArrivalUs=0L
             var previousSourceUs=-1L
             var jitterUs=0.0
@@ -418,7 +435,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 synchronized(epoch) {
                     consumeInputReset()
                     if(!waitingKey || queue.isNotEmpty()) {
-                        epoch.advance();queue.clear();firstRecovery=true
+                        epoch.advance();clearQueue();firstRecovery=true
                     }
                     waitingKey=true;pendingResync=true
                 }
@@ -431,8 +448,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 }
             }
             var lastSourceDrops=sourceDrops
-            fun accept(frame:Frame?) {
+            fun accept(frame:VideoAccessUnit?) {
                 if(frame==null) return
+                var transferred=false
+                try {
                 synchronized(epoch) {
                 consumeInputReset()
                 received.incrementAndGet()
@@ -448,19 +467,21 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val key=frame.flags and Wire.KEY!=0
                 if(key)rxKeys++
                 val payload=if(key && frame.flags and Wire.CONFIG!=0) {
-                    val split=Wire.splitKeyUnit(frame.bytes)
+                    val split=frame.keyParts()
                     if(split==null) { recover(); return }
-                    if(split.first.isNotEmpty()) config=split.first
-                    split.second
-                } else frame.bytes
+                    if(split.config.isNotEmpty()) config=split.config
+                    split.picture
+                } else frame.data
                 if(waitingKey && !key) { waitingDrops.incrementAndGet();return }
-                val unit=DecodeUnit(frame.copy(bytes=payload),config,now,epoch.get(),key&&pendingResync)
+                val unit=DecodeUnit(frame,payload,config,now,epoch.get(),key&&pendingResync)
                 if(!queue.offer(unit)) {
                     overload.incrementAndGet(); pressure=true; recover()
                     if(!key || !queue.offer(unit.copy(epoch=epoch.get(),resync=true))) return
                 }
+                transferred=true
                 if(key) { waitingKey=false;pendingResync=false;firstRecovery=true }
                 }
+                } finally {if(!transferred)frame.close()}
             }
             fun consumeLegacy() {
                 val a=assembler ?: return
@@ -516,6 +537,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     nativeTiming.fill(-1);maxArrivalGapUs=0;maxPtsGapUs=0;rxKeys=0;idrRequests=0
                     android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=$packetCount invalid=$invalidCount")
                     fun value(sum:Long,n:Int):Double?=if(n>0) sum.toDouble()/n/1000.0 else null
+                    val poolStats=rxPool.stats()
                     report(text,elapsed,listOf(
                         rx*1000.0/elapsed,sub*1000.0/elapsed,r*1000.0/elapsed,
                         value(enc,en),value(d,r),value(ms,r),value(end,endN),
@@ -530,13 +552,17 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         audioMissing.getAndSet(0).toDouble(),audioPartial.getAndSet(0).toDouble(),
                         audioDiscard.getAndSet(0).toDouble(),audioFlushes.getAndSet(0).toDouble(),
                         audioQueuePeak.getAndSet(0)/48.0,slotDrops.getAndSet(0).toDouble(),
-                        if(audioWanted)audioRate.get().toDouble() else null))
+                        if(audioWanted)audioRate.get().toDouble() else null,
+                        if(legacy)null else (poolStats.allocated-previousPoolStats.allocated).toDouble(),
+                        if(legacy)null else (poolStats.reused-previousPoolStats.reused).toDouble(),
+                        if(legacy)null else poolStats.cachedBytes/1024.0))
+                    previousPoolStats=poolStats
                     fastRecovery=0;dependencyDiscard=0
                     lastLog=now
                 }
                 val n=native
                 if(n!=null) {
-                    val frame=n.receive()
+                    val frame=n.receivePooled(rxPool)
                     val stat=n.takeStats()
                     if(stat[0]>0) { losses.addAndGet(stat[0].toInt()); networkGap() }
                     repairs.addAndGet(stat[1].toInt());repairedWindow+=stat[1]
@@ -566,9 +592,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         socket.receive(packet)
                         if(packet.address==host) Wire.part(buffer,packet.length)?.let { frame=a.push(it) }
                     } catch(_:SocketTimeoutException) {}
-                    consumeLegacy();accept(frame)
+                    consumeLegacy();accept(frame?.let{VideoAccessUnit.legacy(it)})
                     while(true) {
-                        val next=a.poll();consumeLegacy();accept(next)
+                        val next=a.poll();consumeLegacy();accept(next?.let{VideoAccessUnit.legacy(it)})
                         if(next==null) break
                     }
                 }
@@ -576,8 +602,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         } catch(e:Exception) { if(active.get() && workers.get()) { android.util.Log.e("UDP-RDP","Video setup/receive: $decoderInfo",e);error(e) } }
         catch(e:LinkageError) { if(active.get() && workers.get()) error(e) }
         finally {
-            ready=false;workers.set(false);video?.close();native?.close()
+            ready=false;workers.set(false);video?.close();native?.close();clearQueue()
             runCatching { inputThread?.join(500) };runCatching { outputThread?.join(500) }
+            clearQueue()
             runCatching { decoder?.stop() };runCatching { decoder?.release() }
             runCatching { callbackThread?.quitSafely();callbackThread?.join(300) }
         }
