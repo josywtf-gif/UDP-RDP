@@ -21,6 +21,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.*
 import com.udprdp.common.*
+import rikka.shizuku.Shizuku
 
 class MainActivity: Activity() {
     private lateinit var discovery: Discovery
@@ -73,6 +74,16 @@ class MainActivity: Activity() {
     private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
+    private lateinit var screenOff: Switch
+    private var changingScreenOff=false
+    private val screenPermissionListener=Shizuku.OnRequestPermissionResultListener { code, result ->
+        if(code==41) handler.post {
+            if(!isDestroyed && ::screenOff.isInitialized) {
+                if(result==PackageManager.PERMISSION_GRANTED) screenOff.isChecked=true
+                else Toast.makeText(this,"Нет разрешения Shizuku",Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     private val deviceButtons = linkedMapOf<String, Button>()
     private val presetButtons = mutableListOf<Button>()
     private var pendingAddress: String? = null
@@ -383,6 +394,30 @@ class MainActivity: Activity() {
         videoQos = toggle(diagnostic, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
+        val power = section(appOptions, "Экран смартфона", "Экспериментально · Android 15+ и Shizuku", true)
+        screenOff = toggle(power, "Выключать экран", "screen_off_stream", false)
+        screenOff.isEnabled=Build.VERSION.SDK_INT>=35
+        power.full(label("Отключает физический дисплей при трансляции. Для восстановления остановите трансляцию на ТВ. Требуется запущенный Shizuku.",13f,mutedColor))
+        Shizuku.addRequestPermissionResultListener(screenPermissionListener)
+        screenOff.setOnCheckedChangeListener { _, checked ->
+            if(!changingScreenOff) {
+                if(checked && !DisplayPowerController.authorized()) {
+                    changingScreenOff=true
+                    screenOff.isChecked=false
+                    changingScreenOff=false
+                    prefs.edit().putBoolean("screen_off_stream",false).apply()
+                    val requested=runCatching {
+                        if(Build.VERSION.SDK_INT>=35 && Shizuku.pingBinder() && !Shizuku.isPreV11() && !Shizuku.shouldShowRequestPermissionRationale()) {
+                            Shizuku.requestPermission(41);true
+                        } else false
+                    }.getOrDefault(false)
+                    if(!requested)Toast.makeText(this,"Запустите Shizuku и разрешите доступ UDP-RDP",Toast.LENGTH_LONG).show()
+                } else {
+                    prefs.edit().putBoolean("screen_off_stream",checked).apply()
+                    if(StreamService.running)startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_POWER).putExtra("screenOff",checked))
+                }
+            }
+        }
         val app = section(appOptions, "Приложение", "Версия " + Ui.version(this), true)
         app.full(button("Проверить обновления") { updater.check() })
 
@@ -531,6 +566,7 @@ class MainActivity: Activity() {
     override fun onStart() { super.onStart(); discovery.start(); handler.post(refreshTask) }
     override fun onStop() { handler.removeCallbacks(refreshTask); discovery.stop(); found.clear(); super.onStop() }
     override fun onPause() { save(); super.onPause() }
+    override fun onDestroy() { Shizuku.removeRequestPermissionResultListener(screenPermissionListener);super.onDestroy() }
     override fun onResume() { super.onResume(); updater.resume(); refreshConnection() }
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
@@ -617,7 +653,7 @@ class MainActivity: Activity() {
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
-            .putExtra("saveReport",saveReport.isChecked)
+            .putExtra("saveReport",saveReport.isChecked).putExtra("screenOff",screenOff.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         startForegroundService(i); refreshConnection()
     }

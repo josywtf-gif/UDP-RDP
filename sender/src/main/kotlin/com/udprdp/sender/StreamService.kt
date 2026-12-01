@@ -23,7 +23,7 @@ import kotlin.math.*
 
 class StreamService:Service() {
     companion object {
-        const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"
+        const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"; const val DISPLAY_POWER="com.udprdp.DISPLAY_POWER"
         @Volatile var running=false; private set
         @Volatile var targetAddress: String? = null; private set
         @Volatile var connected=false; private set
@@ -65,6 +65,7 @@ class StreamService:Service() {
                 sessionReport?.noteEncoder("Codec call stuck operation=$codecCallName ms=${now-call}; lastOutputMs=$lastEncoderOutputMs",generation)
                 fail(IllegalStateException("Аппаратный кодер не отвечает"));return
             }
+            if(screenOffWanted)updateDisplayPower()
             main.postDelayed(this,250)
         }
     }
@@ -74,6 +75,25 @@ class StreamService:Service() {
     private val queueDrops=AtomicInteger()
     private val callbackDrainWindow=SourceAgeWindow()
     private var cpuLock:PowerManager.WakeLock?=null
+    // Main-thread only; no work on the encoder or network threads.
+    private var screenOffWanted=false
+    private var displayPower:DisplayPowerController?=null
+    private fun updateDisplayPower() {
+        if(!active.get() || !screenOffWanted) {
+            displayPower?.setEnabled(false)
+            return
+        }
+        if(!connected || lastEncoderOutputMs<=0L)return
+        if(displayPower==null)displayPower=DisplayPowerController(this, onApplied={ off ->
+            sessionReport?.noteEncoder("DisplayPower physical display off=$off",generation)
+        }) { message ->
+            screenOffWanted=false
+            displayPower?.close();displayPower=null
+            sessionReport?.noteEncoder("DisplayPower: "+message,generation)
+            android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
+        }
+        displayPower?.setEnabled(true)
+    }
     private var audioThread:Thread?=null
     private var audioStopRequested:Thread?=null
     @Volatile private var audioRecord:AudioRecord?=null
@@ -340,6 +360,7 @@ class StreamService:Service() {
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         when(i?.action) {
             STOP -> { endReason="Остановка на смартфоне";stopSelf() }
+            DISPLAY_POWER -> if(active.get()) { screenOffWanted=i.getBooleanExtra("screenOff",false);updateDisplayPower() }
             AUDIO -> if(active.get()) handler.post {
                 if(!active.get())return@post
                 val enabled=i.getBooleanExtra("audio",false) &&
@@ -354,6 +375,7 @@ class StreamService:Service() {
             START -> if(!active.get()) {
                 foreground()
                 active.set(true)
+                screenOffWanted=i.getBooleanExtra("screenOff",false)
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
                 runCatching { cpuLock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"UDP-RDP:active-stream").apply { setReferenceCounted(false); acquire() } }
                 targetAddress=i.getStringExtra("ip")
@@ -1341,6 +1363,7 @@ class StreamService:Service() {
     }
     override fun onDestroy() {
         destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
+        screenOffWanted=false;displayPower?.close();displayPower=null
         handler.post {
         encoderToken++;stopAudioCapture()
         controlThread?.join(750);controlThread=null
