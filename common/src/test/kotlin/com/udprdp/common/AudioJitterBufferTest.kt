@@ -14,13 +14,14 @@ class AudioJitterBufferTest {
         assertEquals(960,q.take(out,10_000_006,240));assertEquals(3,out[0].toInt())
         assertEquals(0,q.takeMissing())
     }
-    @Test fun gapIsConcealedOnlyOnce() {
+    @Test fun shortGapPreservesBothMissingPacketDurations() {
         val q=AudioJitterBuffer();val out=ByteArray(960)
         q.offer(1,packet(1),0,1,1);q.take(out,2,960)
         q.offer(4,packet(4),0,15_000_001,3)
-        assertEquals(AudioJitterBuffer.GAP,q.take(out,4,0));assertEquals(2,q.takeMissing())
-        assertEquals(960,q.take(out,5,0));assertEquals(4,out[0].toInt())
-        assertEquals(0,q.take(out,6,0))
+        assertEquals(AudioJitterBuffer.GAP,q.take(out,4,0));assertEquals(1,q.takeMissing())
+        assertEquals(AudioJitterBuffer.GAP,q.take(out,5,0));assertEquals(1,q.takeMissing())
+        assertEquals(960,q.take(out,6,0));assertEquals(4,out[0].toInt())
+        assertEquals(0,q.take(out,7,0))
     }
     @Test fun sixPacketsAcrossWrapDoNotAlias() {
         val q=AudioJitterBuffer();val out=ByteArray(960)

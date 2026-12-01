@@ -14,7 +14,9 @@ import kotlin.concurrent.thread
 
 /** Audio is session-scoped, not decoder-scoped. The RX worker only receives
  * and copies PCM; the renderer is the sole owner of AudioTrack. */
-class SessionAudio(private val host:InetAddress) {
+class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
+    @Volatile var fecEnabled=false
+    val fecRecovered=AtomicInteger()
     companion object { private val lifecycle=Executors.newSingleThreadExecutor() }
     val audioMissing=AtomicInteger()
     val audioPartial=AtomicInteger()
@@ -77,14 +79,26 @@ class SessionAudio(private val host:InetAddress) {
                 val packet=DatagramPacket(bytes,bytes.size)
                 val header=ByteBuffer.wrap(bytes)
                 var lastRx=0L
+                val fec=AudioPacketFec.Receiver()
+                fun offerRepair(repair:AudioPacketFec.Repair?,now:Long){
+                    if(repair!=null && queue.offer(repair.id,repair.pcm,0,0L,now)!=AudioJitterBuffer.Offer.LATE)fecRecovered.incrementAndGet()
+                }
                 try {
                     while(wanted && !closed && !s.isClosed) {
                         packet.length=bytes.size
                         try{s.receive(packet)}catch(_:SocketTimeoutException){continue}
                         if(packet.address!=host || packet.length!=16+AudioJitterBuffer.BYTES)continue
-                        header.clear();if(header.int!=Wire.MAGIC)continue
-                        val id=header.int;val stamp=header.long
+                        header.clear();val magic=header.int
                         val now=SystemClock.elapsedRealtimeNanos()
+                        if(magic==AudioPacketFec.MAGIC){
+                            val base=header.int;val token=header.int;val version=header.int
+                            if(fecEnabled && token==fecToken && version==AudioPacketFec.VERSION){
+                                offerRepair(fec.parity(base,bytes,16,now),now);LockSupport.unpark(renderer)
+                            }
+                            continue
+                        }
+                        if(magic!=Wire.MAGIC)continue
+                        val id=header.int;val stamp=header.long
                         if(lastRx>0)updatePeak(audioRxGapUs,((now-lastRx)/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                         lastRx=now
                         when(queue.offer(id,bytes,16,stamp,now)) {
@@ -92,17 +106,23 @@ class SessionAudio(private val host:InetAddress) {
                             AudioJitterBuffer.Offer.LATE -> audioLate.incrementAndGet()
                             else -> Unit
                         }
+                        if(fecEnabled)offerRepair(fec.data(id,bytes,16,now),now)
                         LockSupport.unpark(renderer)
                     }
                 }catch(e:Exception){if(wanted && !closed && !s.isClosed)Log.w("UDP-RDP","Audio RX",e)}
                 finally{s.close();LockSupport.unpark(renderer)}
             }
             val min=AudioTrack.getMinBufferSize(48000,AudioFormat.CHANNEL_OUT_STEREO,AudioFormat.ENCODING_PCM_16BIT)
-            track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-                .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,AudioPlayoutBudget.TRACK_FRAMES*4)).setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY).build()
-            val t=track
-            check(t.state==AudioTrack.STATE_INITIALIZED)
+            fun makeTrack(low:Boolean):AudioTrack {
+                val candidate=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())
+                    .setAudioFormat(AudioFormat.Builder().setSampleRate(48000).setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+                    .setTransferMode(AudioTrack.MODE_STREAM).setBufferSizeInBytes(maxOf(min,AudioPlayoutBudget.TRACK_FRAMES*4))
+                    .setPerformanceMode(if(low)AudioTrack.PERFORMANCE_MODE_LOW_LATENCY else AudioTrack.PERFORMANCE_MODE_NONE).build()
+                if(candidate.state!=AudioTrack.STATE_INITIALIZED){candidate.release();error("AudioTrack initialization failed")}
+                return candidate
+            }
+            val t=try{makeTrack(true)}catch(e:Exception){Log.w("UDP-RDP","Low latency AudioTrack rejected; compatible output",e);makeTrack(false)}
+            track=t
             runCatching { t.setBufferSizeInFrames(AudioPlayoutBudget.TRACK_FRAMES) }
             audioTrackBuffer.set(t.bufferSizeInFrames);audioTrackPerformance.set(t.performanceMode)
             audioRateSupported.set(1)
@@ -112,6 +132,7 @@ class SessionAudio(private val host:InetAddress) {
             audioTargetFrames.set(target);audioBudgetFrames.set(budget.totalFrames)
             val pcm=ByteArray(AudioJitterBuffer.BYTES)
             val output=ByteArray(AudioJitterBuffer.BYTES+16)
+            var writeBuffer=pcm
             val adapter=PcmRateAdapter()
             var softRate=48000
             var remaining=0;var offset=0;var written=0L
@@ -151,6 +172,7 @@ class SessionAudio(private val host:InetAddress) {
                             pcm.fill(0);AudioPcmFade.blend(pcm,0,pcm.size,lastLeft,lastRight)
                             audioConcealed.addAndGet(AudioJitterBuffer.FRAMES)
                             if(starvation) {
+                                queue.noteStarvation()
                                 audioStarveFrames.addAndGet(AudioJitterBuffer.FRAMES)
                                 val before=target
                                 target=minOf(budget.update(now/1_000_000L,true),maximumTarget)
@@ -160,7 +182,7 @@ class SessionAudio(private val host:InetAddress) {
                             }
                             fade=true
                         } else if(fade) { AudioPcmFade.blend(pcm,0,n,lastLeft,lastRight);fade=false }
-                        remaining=if(softRate==48000){pcm.copyInto(output);pcm.size} else adapter.convert(pcm,output,softRate)
+                        remaining=if(softRate==48000){writeBuffer=pcm;pcm.size} else {writeBuffer=output;adapter.convert(pcm,output,softRate)}
                         offset=0
                         if(primeAt==0L)primeAt=now
                     }
@@ -171,11 +193,11 @@ class SessionAudio(private val host:InetAddress) {
                 var progress=false
                 if(remaining>0 && q<target) {
                     val allowed=minOf(remaining,(target-q)*4)
-                    val n=t.write(output,offset,allowed,AudioTrack.WRITE_NON_BLOCKING)
+                    val n=t.write(writeBuffer,offset,allowed,AudioTrack.WRITE_NON_BLOCKING)
                     if(n<0)throw IllegalStateException("AudioTrack.write: $n")
                     if(n>0) {
                         check(n%4==0)
-                        lastLeft=AudioPcmFade.sample(output,offset+n-4);lastRight=AudioPcmFade.sample(output,offset+n-2)
+                        lastLeft=AudioPcmFade.sample(writeBuffer,offset+n-4);lastRight=AudioPcmFade.sample(writeBuffer,offset+n-2)
                         offset+=n;remaining-=n;written+=n/4;q=queued();progress=true
                         if(remaining>0)audioPartial.incrementAndGet()
                     }
@@ -206,7 +228,7 @@ class SessionAudio(private val host:InetAddress) {
                     }
                 }
                 if(now-reportAt>=5_000_000_000L) {
-                    Log.i("UDP-RDP","Audio renderer minTrackFrames=${if(minimum==Int.MAX_VALUE)-1 else minimum}; maxLoopUs=${maxGap/1000}; targetFrames=$target; rate=${audioRate.get()}")
+                    Log.i("UDP-RDP","Audio renderer minTrackFrames=${if(minimum==Int.MAX_VALUE)-1 else minimum}; maxLoopUs=${maxGap/1000}; targetFrames=$target; rate=${audioRate.get()}; fecRecovered=${fecRecovered.get()}")
                     minimum=Int.MAX_VALUE;maxGap=0;reportAt=now
                 }
                 if(!progress)LockSupport.parkNanos(if(!started || q>480)2_000_000L else 500_000L)

@@ -445,7 +445,35 @@ static void crcMatchesIeeeAndUnalignedInputs(){
             assert(crc32(data.data()+offset,n)==referenceCrc(data.data()+offset,n));
     }
 }
+static void explicitDiscontinuityResumesWithoutWaitingForOldReferences(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    ingestSingle(rx,11,11);
+    uint8_t value=42;
+    auto key=std::make_unique<Pending>(12,KEY|DISCONTINUITY,1,2000,10,crc32(&value,1));
+    key->add(0,0,&value,1);rx.pending.emplace(12,std::move(key));
+    rx.gap=Clock::now()-2ms;
+    assert(!rx.nextFrame(false));
+    assert(!rx.nextFrame(true,true));
+    auto f=rx.nextFrame(true,false);
+    assert(f&&f->id==12&&f->data[0]==value);
+    assert(rx.losses==1&&rx.fastRecovery==1&&rx.dependencyDiscard==1);
+}
+static void highCadenceBudgetReservesTimeForDecode(){
+    Engine rx;auto now=Clock::now();
+    rx.assemblySamples=20;rx.assemblyEwmaUs=80000;
+    rx.cadenceSamples=11;rx.rxCadenceUs=8333;
+    assert(rx.recoveryWait(false,false,now)==105ms);
+    rx.cadenceSamples=12;
+    assert(rx.recoveryWait(false,false,now)==85ms);
+    assert(rx.recoveryWait(true,false,now)==140ms);
+    rx.rxCadenceUs=16667;
+    assert(rx.recoveryWait(false,false,now)==101ms);
+    rx.rxCadenceUs=33333;
+    assert(rx.recoveryWait(false,false,now)==105ms);
+}
 int main(){
+    explicitDiscontinuityResumesWithoutWaitingForOldReferences();
+    highCadenceBudgetReservesTimeForDecode();
     crcMatchesIeeeAndUnalignedInputs();
     preparedParityMatchesOriginalAndReusesSlot();
     preparedFecUpgradeFallsBackToOriginal();

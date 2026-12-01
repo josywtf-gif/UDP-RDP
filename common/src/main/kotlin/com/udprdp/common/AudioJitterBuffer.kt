@@ -18,13 +18,18 @@ class AudioJitterBuffer(private val maxFrames:Int=AudioQueuePolicy.MAX_FRAMES) {
     private var discarded=0
     private var missing=0
     private var discontinuity=false
-    @get:Synchronized val frames:Int get()=used.count{it}*FRAMES
+    private var count=0
+    private var starvationCredit=0
+    @get:Synchronized val frames:Int get()=count*FRAMES
+    /** A synthesized block during an empty queue may already cover a later
+     * discovered sequence hole. Never advance the sequence on speculation. */
+    @Synchronized fun noteStarvation(){starvationCredit=(starvationCredit+1).coerceAtMost(3)}
     @Synchronized fun takeDiscarded():Int=discarded.also{discarded=0}
     @Synchronized fun takeMissing():Int=missing.also{missing=0}
     @Synchronized fun takeDiscontinuity():Boolean=discontinuity.also{discontinuity=false}
     private fun skipOne() {
         val i=Math.floorMod(expected,capacity)
-        if(used[i] && seq[i]==expected){used[i]=false;discarded+=FRAMES}
+        if(used[i] && seq[i]==expected){used[i]=false;count--;discarded+=FRAMES}
         else missing++
         expected++;discontinuity=true
     }
@@ -33,14 +38,15 @@ class AudioJitterBuffer(private val maxFrames:Int=AudioQueuePolicy.MAX_FRAMES) {
         val delta=id-expected
         if(delta<0 || (senderNs>0 && newestStamp>senderNs && newestStamp-senderNs>maxFrames*1_000_000_000L/48000))return Offer.LATE
         if(delta>=capacity*2) {
-            discarded+=used.count{it}*FRAMES
-            missing+=(delta-used.count{it}).coerceIn(0,10000)
-            used.fill(false);expected=id;discontinuity=true
+            discarded+=count*FRAMES
+            missing+=(delta-count).coerceIn(0,10000)
+            used.fill(false);count=0;starvationCredit=0;expected=id;discontinuity=true
         } else while(id-expected>=capacity)skipOne()
         val i=Math.floorMod(id,capacity)
         if(used[i] && seq[i]==id)return Offer.LATE
         val reordered=id!=expected && !used[Math.floorMod(expected,capacity)]
         bytes.copyInto(data[i],0,offset,offset+BYTES)
+        if(!used[i])count++
         used[i]=true;seq[i]=id;arrival[i]=now
         newestStamp=maxOf(newestStamp,senderNs)
         // Physical slot count accommodates reordering; PCM backlog uses the selected hard cap.
@@ -50,12 +56,12 @@ class AudioJitterBuffer(private val maxFrames:Int=AudioQueuePolicy.MAX_FRAMES) {
     /** Keep total software + hardware PCM within the latency budget.
      * Drop only queued packets, never an AudioTrack-owned buffer. */
     @Synchronized fun trim(maxFrames:Int,now:Long) {
-        while(used.any{it}) {
+        while(count>0) {
             val i=nearest() 
             if(i<0)break
-            if(used.count{it}*FRAMES<=maxFrames && now-arrival[i]<=maxOf(30_000_000L,this.maxFrames*1_000_000_000L/48000))break
+            if(count*FRAMES<=maxFrames && now-arrival[i]<=maxOf(30_000_000L,this.maxFrames*1_000_000_000L/48000))break
             val delta=seq[i]-expected
-            if(delta>0){missing+=delta;expected=seq[i]}
+            if(delta>0){missing+=delta;expected=seq[i];starvationCredit=0}
             skipOne()
         }
     }
@@ -73,14 +79,23 @@ class AudioJitterBuffer(private val maxFrames:Int=AudioQueuePolicy.MAX_FRAMES) {
         if(!initialized)return WAIT
         val i=Math.floorMod(expected,capacity)
         if(used[i] && seq[i]==expected){
-            data[i].copyInto(out,0,0,BYTES);used[i]=false;expected++;return BYTES
+            data[i].copyInto(out,0,0,BYTES);used[i]=false;count--;expected++;starvationCredit=0;return BYTES
         }
         val next=nearest()
         if(next<0)return WAIT
         // Reordering age alone is not a playout deadline: real PCM may still arrive.
         if(headroomFrames>AudioPlayoutBudget.DEADLINE_FRAMES)return WAIT
-        missing+=(seq[next]-expected).coerceIn(1,10000)
-        expected=seq[next];discontinuity=true
+        val gap=(seq[next]-expected).coerceIn(1,10000)
+        val covered=minOf(gap,starvationCredit)
+        if(covered>0){
+            missing+=covered;expected+=covered;starvationCredit=0;discontinuity=true
+            if(covered==gap)return take(out,now,headroomFrames)
+        }
+        val left=gap-covered
+        // Preserve the duration of short holes. For larger outages skip
+        // stale time rather than accumulate a long concealment queue.
+        val skip=if(left<=2)1 else left
+        missing+=skip;expected+=skip;discontinuity=true
         return GAP
     }
 }

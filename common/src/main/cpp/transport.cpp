@@ -266,6 +266,13 @@ struct Engine {
     int assemblySamples=0;
     int64_t assemblyEwmaUs=0;
     Clock::time_point recentLate{};
+    std::chrono::milliseconds deltaRecoveryCap()const {
+        if(cadenceSamples<12||rxCadenceUs<5000||rxCadenceUs>22000)return 105ms;
+        // Mirror the shared delta age budget, reserve 15ms for decode. Use
+        // measured cadence only after enough samples; never shorten key waits.
+        const auto whole=std::clamp<int64_t>(rxCadenceUs*7/1000,100,180);
+        return std::chrono::milliseconds(std::clamp<int64_t>(whole-15,85,105));
+    }
     std::chrono::milliseconds recoveryWait(bool key,bool missing,Clock::time_point now)const {
         const auto baseline=missing?MISSING_FRAME_WAIT:(key?KEY_FRAME_WAIT:DELTA_FRAME_WAIT);
         if(assemblySamples<12)return baseline;
@@ -275,7 +282,7 @@ struct Engine {
         const int64_t extra=late?20:0;
         if(missing)return std::chrono::milliseconds(std::clamp<int64_t>(35+measured*2+extra,35,85));
         if(key)return std::chrono::milliseconds(std::clamp<int64_t>(80+measured*3+extra,80,140));
-        return std::chrono::milliseconds(std::clamp<int64_t>(45+measured*2+extra,45,105));
+        return std::min(deltaRecoveryCap(),std::chrono::milliseconds(std::clamp<int64_t>(45+measured*2+extra,45,105)));
     }
     // Large access units are more exposed to Wi-Fi burst delay. A partial frame
     // with genuine recent progress gets a short extension, never a new deadline.
@@ -284,7 +291,7 @@ struct Engine {
         auto wait=recoveryWait(key,false,now);
         if(assemblySamples<12)return wait;
         if(!key && f.count>=128)wait=std::max(wait,70ms);
-        const auto cap=key?140ms:105ms;
+        const auto cap=key?140ms:deltaRecoveryCap();
         if(now-f.lastProgress<=8ms && f.lastProgress>f.first)
             wait=std::min(cap,wait+12ms);
         return std::min(cap,wait);
@@ -575,10 +582,14 @@ struct Engine {
         // A complete, CRC-verified random-access picture is a safe recovery
         // point. Preserve contiguous references first and drain queued data
         // before skipping an older hole; never skip to an unverified key.
-        if(allowSkip && best!=pending.end() && now-gap>=20ms+grace){
+        if(allowSkip && best!=pending.end()){
             auto key=pending.end();
             for(auto q=pending.begin();q!=pending.end();++q){
                 if(delta(q->first,expected)<=0 || !(q->second->flags&KEY) || !q->second->complete())continue;
+                // A sender-declared chain reset makes the missing references
+                // irrelevant. Still drain queued datagrams before jumping.
+                const bool explicitReset=(q->second->flags&DISCONTINUITY)&&!queuedDatagrams;
+                if(!explicitReset && now-gap<20ms+grace)continue;
                 if(key!=pending.end()&&delta(q->first,key->first)>=0)continue;
                 // Verify contiguous shard storage before allocating an AU. Only the
                 // selected recovery key needs to be copied into a Frame.

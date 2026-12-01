@@ -45,6 +45,8 @@ object NalContinuity {
         val found=types(mime,data) ?: return Result.UNKNOWN
         return if(found.any{if(mime=="video/hevc")it in 16..21 else it==5})Result.VALID else Result.INVALID
     }
+    fun closedIdr(mime:String,data:ByteBuffer):Boolean =
+        types(mime,data)?.any{if(mime=="video/hevc")it==19 || it==20 else it==5}==true
     fun usable(mime:String,data:ByteBuffer,config:ByteArray):Boolean {
         val picture=types(mime,data) ?: return true
         if(!picture.any{if(mime=="video/hevc")it in 16..21 else it==5})return false

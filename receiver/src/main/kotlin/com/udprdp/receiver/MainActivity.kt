@@ -34,6 +34,7 @@ class MainActivity:Activity() {
     private var sessionAudio:SessionAudio?=null
     private var playbackToken=0L
     private var compatibilityAttempt=false
+    private var largeInputRequested=false
     private var decoderHistory=""
     private var receiverError=""
     private var fit:FitFrame?=null
@@ -153,7 +154,7 @@ class MainActivity:Activity() {
         }
         if(current!=null && player!=null && now-diagnosticAt>=2000L) {
             diagnosticAt=now
-            val detail="rxAge=${if(player.lastRxMs>0)now-player.lastRxMs else -1}; inAge=${if(player.lastInputMs>0)now-player.lastInputMs else -1}; decodedAge=${if(player.lastDecodedMs>0)now-player.lastDecodedMs else -1}; releaseAge=${if(rendered>0)now-rendered else -1}; callbackAge=${if(player.lastCallbackMs>0)now-player.lastCallbackMs else -1}; flush=${player.flushCount}; surface=${output?.isValid}; format=${player.outputFormatInfo.take(120)}"
+            val detail="audioFecRecovered=${sessionAudio?.fecRecovered?.get() ?: 0}; rxAge=${if(player.lastRxMs>0)now-player.lastRxMs else -1}; inAge=${if(player.lastInputMs>0)now-player.lastInputMs else -1}; decodedAge=${if(player.lastDecodedMs>0)now-player.lastDecodedMs else -1}; releaseAge=${if(rendered>0)now-rendered else -1}; callbackAge=${if(player.lastCallbackMs>0)now-player.lastCallbackMs else -1}; flush=${player.flushCount}; surface=${output?.isValid}; format=${player.outputFormatInfo.take(120)}"
             reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("detail",detail))
         }
     }
@@ -282,8 +283,8 @@ class MainActivity:Activity() {
             session=id; peer=from; spec=next
             runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
             presentationRetryUsed=false;presentationMismatchSince=0L
-            sessionAudio=SessionAudio(from.address)
-            compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false
+            sessionAudio=SessionAudio(from.address,id.hashCode())
+            compatibilityAttempt=false;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
@@ -293,7 +294,7 @@ class MainActivity:Activity() {
             if(next.generation!=current.generation) {
                 spec=next
                 healthySince=0
-                compatibilityAttempt=runtimeAttempts>=2;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false
+                compatibilityAttempt=runtimeAttempts>=2;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false
                 // Every decoder generation receives a clean BufferQueue, even
                 // when a sender recovery keeps exactly the same geometry.
                 presentationMismatchSince=0L
@@ -304,6 +305,7 @@ class MainActivity:Activity() {
                 playback?.audioWanted=next.audio && !receiverOptions.mute
             }
         }
+        sessionAudio?.fecEnabled=j.optInt("audioFec")==AudioPacketFec.VERSION
         sessionAudio?.setEnabled(next.audio && !receiverOptions.mute)
         probeOnly=j.optBoolean("probeOnly",false)
         sourceBlocked=j.optBoolean("sourceBlocked",false)
@@ -323,7 +325,7 @@ class MainActivity:Activity() {
         reply(if(currentPlayer?.ready==true)"ack" else "heartbeat",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
             .put("decoderInfo",(decoderHistory+" "+currentPlayer?.decoderInfo.orEmpty()).trim().takeLast(480))
             .put("decoderReady",currentPlayer?.ready==true).put("decoderEpoch",playbackToken)
-            .put("recovering",recoveryVisible || currentPlayer?.ready!=true).put("audioReady",sessionAudio?.playing==true)
+            .put("recovering",recoveryVisible || currentPlayer?.ready!=true).put("audioReady",sessionAudio?.playing==true).put("audioFec",if(sessionAudio?.fecEnabled==true)AudioPacketFec.VERSION else 0)
             .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
         if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){
             lastTelemetrySeq=telemetrySeq;lastTelemetryReply=now
@@ -452,13 +454,23 @@ class MainActivity:Activity() {
                 }
             }
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
-            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0) { e ->
+            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,
+            reportLink={ f -> handler.post {
+                if(session==id && spec?.generation==s.generation && playbackToken==token)reply("linkFeedback",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation).put("decoderEpoch",token).put("sequence",f.sequence).put("packets",f.packets).put("repaired",f.repaired).put("missingShards",f.missingShards).put("expired",f.expired).put("socketDrops",f.socketDrops).put("fullBatches",f.fullBatches).put("pendingPeak",f.pendingPeak).put("lateFrames",f.lateFrames).put("decoderOverload",f.decoderOverload))
+            } }) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
                     val info=playback?.decoderInfo.orEmpty()
                     val reason=e.message ?: e.javaClass.simpleName
                     android.util.Log.e("UDP-RDP","Decoder failure: $info; $reason",e)
-                    if(e is Playback.DecoderFailure && !e.rendered && !compatibilityAttempt && output?.isValid==true) {
+                    if(e is Playback.DecoderFailure && e.cause is Playback.InputCapacityFailure && !largeInputRequested && output?.isValid==true) {
+                        largeInputRequested=true;decoderRestarted=true;healthySince=0L
+                        decoderPrefs.edit().remove(decoderKey(s)).apply()
+                        decoderHistory=("$info; input capacity retry: $reason;").take(260)
+                        recovery.retryPlayback(SystemClock.elapsedRealtime())
+                        loading?.visibility=View.VISIBLE
+                        rebuildPlayerSurface()
+                    } else if(e is Playback.DecoderFailure && !e.rendered && !compatibilityAttempt && output?.isValid==true) {
                         decoderHistory=("$info; retry: $reason;").take(260)
                         compatibilityAttempt=true
                         recovery.retryPlayback(SystemClock.elapsedRealtime())

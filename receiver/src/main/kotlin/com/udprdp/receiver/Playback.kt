@@ -3,6 +3,7 @@ package com.udprdp.receiver
 import android.media.*
 import android.os.*
 import android.view.Surface
+import android.view.Choreographer
 import com.udprdp.common.*
 import java.net.*
 import java.nio.ByteBuffer
@@ -22,7 +23,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val reportLink:(VideoLinkFeedback)->Unit={},private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     private val renderLock=ReentrantLock()
     @Volatile var ready=false; private set
@@ -49,6 +50,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private var inlineConfig=compatibility
     private val recoveryRequested=AtomicBoolean(false)
     fun requestRecovery() { recoveryRequested.set(true) }
+    class InputCapacityFailure(required:Int,capacity:Int):IllegalStateException("Decoder input too small: required=$required; capacity=$capacity")
     class DecoderFailure(val stage:String,val rendered:Boolean,cause:Throwable):
         IllegalStateException("$stage: "+describe(cause),cause)
     companion object {
@@ -68,7 +70,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             data.size>=4 && data[0]==0.toByte() && data[1]==0.toByte() &&
                 (data[2]==1.toByte() || (data[2]==0.toByte() && data[3]==1.toByte()))
     }
-    private data class DecoderHints(val name:String,val priority:Boolean,val rate:Boolean,val lowLatency:Boolean,val inputSize:Boolean)
+    private data class DecoderHints(val name:String,val priority:Boolean,val rate:Boolean,val lowLatency:Boolean,val inputSize:Boolean,val largeInput:Boolean=false)
     private fun openDecoder():MediaCodec {
         val supported=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
             !info.isEncoder && info.isHardwareAccelerated && !info.isSoftwareOnly &&
@@ -85,13 +87,17 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val conservative=DecoderHints("compatible",false,false,false,true)
         val minimal=DecoderHints("minimal",false,false,false,false)
         val noLow=full.copy(name="no-low-latency",lowLatency=false)
-        val modes=if(compatibility) listOf(conservative,minimal) else if(runtimeFallback)listOf(noLow,conservative,minimal) else listOf(full,noLow,conservative,minimal)
+        val standard=if(compatibility) listOf(conservative,minimal) else if(runtimeFallback)listOf(noLow,conservative,minimal) else listOf(full,noLow,conservative,minimal)
+        val large=(if(compatibility)conservative else if(runtimeFallback)noLow else full).copy(name="large-input",largeInput=true)
+        // Request more memory only when an actual AU exceeded the driver's
+        // input capacity, or this device previously succeeded with that hint.
+        val modes=if(largeInputRequested || preferredDecoder?.substringAfter("|")?.substringBefore("|")=="large-input")listOf(large)+standard else standard
         val failures=ArrayList<String>()
         var cause:Exception?=null
         for(info in candidates) {
             val preferredParts=preferredDecoder?.split("|").orEmpty()
             val orderedModes=modes.sortedByDescending { info.name==preferredParts.getOrNull(0) && it.name==preferredParts.getOrNull(1) }
-            for(hints in orderedModes.distinctBy { listOf(it.priority,it.rate,it.lowLatency,it.inputSize) }) {
+            for(hints in orderedModes.distinctBy { listOf(it.priority,it.rate,it.lowLatency,it.inputSize,it.largeInput) }) {
                 check(active.get() && surface.isValid) { "Поверхность декодера недоступна" }
                 val format=MediaFormat.createVideoFormat(spec.codec,spec.width,spec.height).apply {
                     if(hints.priority) setInteger(MediaFormat.KEY_PRIORITY,0)
@@ -99,7 +105,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         setInteger(MediaFormat.KEY_FRAME_RATE,spec.fps)
                         setInteger(MediaFormat.KEY_OPERATING_RATE,spec.fps)
                     }
-                    if(hints.inputSize) setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,maxOf(1024*1024,spec.width*spec.height))
+                    if(hints.inputSize) setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,DecoderRecoveryPolicy.inputHint(spec.width,spec.height,hints.largeInput))
                     if(hints.lowLatency) setInteger(MediaFormat.KEY_LOW_LATENCY,1)
                 }
                 var codec:MediaCodec?=null
@@ -151,10 +157,25 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private var vt:Thread?=null
     @Volatile private var currentRefreshRate=refreshRate
     private val main=Handler(Looper.getMainLooper())
+    @Volatile private var filmVsyncNs=0L
+    @Volatile private var wantsFilmPhase=false
+    private var vsyncRegistered=false
+    private fun filmPhaseActive()=active.get() && wantsFilmPhase && lastFrameReleasedMs>0L && SystemClock.elapsedRealtime()-lastFrameReleasedMs<1000L
+    private val filmVsync=object:Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos:Long){
+            vsyncRegistered=false
+            if(filmPhaseActive()){
+                filmVsyncNs=frameTimeNanos
+                vsyncRegistered=true;Choreographer.getInstance().postFrameCallback(this)
+            }else filmVsyncNs=0L
+        }
+    }
     private val refreshTask=object:Runnable {
         override fun run() {
             if(!active.get())return
             currentRefreshRate=runCatching { displayRefresh() }.getOrDefault(currentRefreshRate)
+            if(filmPhaseActive() && !vsyncRegistered){vsyncRegistered=true;Choreographer.getInstance().postFrameCallback(filmVsync)}
+            else if(!filmPhaseActive() && vsyncRegistered){Choreographer.getInstance().removeFrameCallback(filmVsync);vsyncRegistered=false;filmVsyncNs=0L}
             main.postDelayed(this,500)
         }
     }
@@ -177,6 +198,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     fun close(after:()->Unit={}) {
         active.set(false);ready=false;nativeHandle?.cancel();video?.close()
         main.removeCallbacks(refreshTask)
+        main.post {Choreographer.getInstance().removeFrameCallback(filmVsync);vsyncRegistered=false;filmVsyncNs=0L}
         lifecycle.execute {
             // Joining is off the UI thread. The worker releases its own codec
             // only after input/output threads have exited.
@@ -235,6 +257,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val pacingTiming=RenderTiming()
         val directFrames=AtomicInteger()
         val timedFrames=AtomicInteger()
+        val alignedFrames=AtomicInteger()
         @Suppress("NAME_SHADOWING") val sourceCadence=AtomicInteger()
         fun workerError(stage:String,e:Throwable) {
             if(workers.getAndSet(false) && active.get()) {
@@ -322,7 +345,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     // explicitly selected balanced mode adds bounded PTS pacing.
                                     val paced=balanced && !compatibility && !runtimeFallback
                                     val remaining=budget.pacingBudget(captureAge,now-m.firstPacketNs)
-                                    val proposed=pacer.target(now,sourcePts,0L,paced,late,remaining)
+                                    wantsFilmPhase=paced && pacer.estimatedFps in 23f..31f
+                                    val phase=if(wantsFilmPhase)DecoderRecoveryPolicy.filmPhase(pacer.estimatedFps,currentRefreshRate,filmVsyncNs) else 0L
+                                    val proposed=pacer.target(now,sourcePts,phase,paced,late,remaining)
+                                    if(pacer.lastAligned)alignedFrames.incrementAndGet()
                                     val target=surfaceTimeline.target(now,if(paced)proposed else now)
                                     val timed=target>now+1_000_000L
                                     sourceCadence.set(pacer.estimatedFps.toInt())
@@ -371,6 +397,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 var currentEpoch=-1
                 var installedConfig=ByteArray(0)
                 var lastPts=0L
+                var oversizedKeys=0
                 fun submit(data:ByteBuffer,flags:Int,pts:Long,unit:DecodeUnit,prefix:ByteArray?=null):Boolean {
                     val size=data.remaining()+(prefix?.size ?: 0)
                     val start=System.nanoTime()
@@ -387,6 +414,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 val input=d.getInputBuffer(index)
                                 if(input==null || input.capacity()<size) {
                                     d.queueInputBuffer(index,0,0,pts,0); status=-1
+                                    if(key && input!=null && input.capacity()<size){
+                                        oversizedKeys++
+                                        if(oversizedKeys>=2)throw InputCapacityFailure(size,input.capacity())
+                                    }
                                 } else {
                                     input.clear();if(prefix!=null)input.put(prefix);input.put(data.duplicate())
                                     if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0) {
@@ -419,13 +450,18 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         val key=unit.frame.flags and Wire.KEY!=0
                         if(unit.epoch!=currentEpoch || unit.resync) {
                             if(!key) continue
-                            synchronized(codecLock) {
-                                if(unit.epoch!=epoch.get())return@synchronized
-                                if(currentEpoch!=-1) { d.flush();codecSerial++;flushCount++;firstReleaseAt=0L;stableReleases=0;workingDecoder="";reliableCallbacks=false;lastCallbackMs=0L }
-                                metadata.clear();inputTimes.clear()
+                            val mustFlush=DecoderRecoveryPolicy.needsFlush(unit.epoch!=currentEpoch,unit.resync,
+                                unit.epoch==currentEpoch && NalContinuity.closedIdr(spec.codec,unit.payload),unit.config,installedConfig,compatibility || runtimeFallback)
+                            if(mustFlush){
+                                synchronized(codecLock) {
+                                    if(unit.epoch!=epoch.get())return@synchronized
+                                    if(currentEpoch!=-1) { d.flush();codecSerial++;flushCount++;firstReleaseAt=0L;stableReleases=0;workingDecoder="";reliableCallbacks=false;lastCallbackMs=0L }
+                                    metadata.clear();inputTimes.clear()
+                                }
+                                installedConfig=ByteArray(0)
                             }
                             if(unit.epoch!=epoch.get())continue
-                            currentEpoch=unit.epoch; needKey=true;installedConfig=ByteArray(0)
+                            currentEpoch=unit.epoch; needKey=true
                         }
                         if(needKey && !key) continue
                         if(!key && (if(legacy)System.nanoTime()-unit.arrivalNs>maxQueueAgeNs else System.nanoTime()>budget.decodeDeadline(unit.arrivalNs,unit.firstPacketNs))) { recover(unit.epoch); continue }
@@ -445,7 +481,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(unit.epoch!=epoch.get()) continue
                         if(!submit(payload,if(key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,pts,unit,prefix)) { recover(unit.epoch); continue }
                         submitted.incrementAndGet();lastInputMs=SystemClock.elapsedRealtime()
-                        if(key) needKey=false
+                        if(key){needKey=false;oversizedKeys=0}
                         } finally {unit.close()}
                     }
                 } catch(e:Exception) { workerError("input",e) }
@@ -463,6 +499,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             var networkLoss=false
             var pressure=false
             var repairedWindow=0L
+            var feedbackSequence=0L
             val nativeLossReasons=LongArray(4)
             var socketDrops:Long?=null
             var socketBuffer:Long?=null
@@ -596,7 +633,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         "Битрейт ${actualBitrate/1000000.0} Мбит/с · sender drop $senderDrop · ожидание IDR $waitDrop"
                     val packetCount=packets.getAndSet(0);val invalidCount=invalid.getAndSet(0)
                     // A count accumulated across quiet periods is not congestion. Keep hard loss immediate.
-                    if(spec.isNativeUdp && FecPressurePolicy.alert(repairedWindow,packetCount))requestKey(false,false,false,true)
+                    if(spec.isNativeUdp){
+                        val feedback=VideoLinkFeedback(++feedbackSequence,packetCount,repairedWindow,nativeTiming[9].coerceAtLeast(0),nativeLossReasons[0],socketDrops ?: 0L,fullBatches,nativeTiming[7].coerceAtLeast(0),nativeTiming[6].coerceAtLeast(0),over)
+                        reportLink(feedback)
+                        if(feedback.repairPressure())requestKey(false,false,false,true)
+                    }
                     repairedWindow=0L
                     // Report repeated loss to bitrate adaptation separately from IDR.
                     // A missing frame can require recovery without saturating the LAN.
@@ -626,7 +667,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
                         dec*1000.0/elapsed,if(legacy) null else packetCount.toDouble(),if(legacy) null else invalidCount.toDouble()
                     )+senderStats+reasons+timing+frameTiming+pacingTiming.snapshot()+renderStats.take(12)+listOf(
-                        0.0,currentRefreshRate.toDouble().takeIf { it.isFinite() && it>0 },
+                        alignedFrames.getAndSet(0).toDouble(),currentRefreshRate.toDouble().takeIf { it.isFinite() && it>0 },
                         if(spec.isNativeUdp)fastRecovery.toDouble() else null,
                         if(spec.isNativeUdp)dependencyDiscard.toDouble() else null,
                         audioMissing.getAndSet(0).toDouble(),audioPartial.getAndSet(0).toDouble(),
