@@ -109,7 +109,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
                     decoderLowLatency=hints.lowLatency && runCatching { info.getCapabilitiesForType(spec.codec).isFeatureSupported("low-latency") }.getOrDefault(false)
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; localSurfaceClock=${spec.isNativeUdp && !compatibility && !runtimeFallback}; interactiveMicroPacing=${!balanced && low && spec.isNativeUdp && spec.fps>=50}; advertisedLowLatency=$decoderLowLatency"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; interactiveBudgetMs=8; localSurfaceClock=${spec.isNativeUdp && !compatibility && !runtimeFallback}; interactiveMicroPacing=${!balanced && low && spec.isNativeUdp && spec.fps>=50}; advertisedLowLatency=$decoderLowLatency"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -235,7 +235,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         var codecSerial=0 // guarded by codecLock; flush invalidates dequeued indices
         // Some vendor decoders batch callbacks long after release. Bounded
         // capacity is independent of the decoder/output queue and never blocks it.
-        val renderTiming=RenderDiagnostics(512)
+        val renderTiming=RenderDiagnostics(128)
         val pacingTiming=RenderTiming()
         val alignedFrames=AtomicInteger()
         val slotDrops=AtomicInteger() // legacy diagnostic: no speculative slot drops
@@ -262,7 +262,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val d=openDecoder();decoder=d
             // Keep codec events off the UI thread, and match them to the
             // submitted decoder PTS (not callback arrival order).
-            val events=HandlerThread("video-render-events",Process.THREAD_PRIORITY_DISPLAY).apply { start() }
+            val events=HandlerThread("video-render-events",Process.THREAD_PRIORITY_DEFAULT).apply { start() }
             callbackThread=events
             runCatching {
                 d.setOnFrameRenderedListener({ _, ptsUs, nanoTime ->
@@ -348,18 +348,24 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     if(slowSource!=cadenceCandidate){cadenceCandidate=slowSource;cadenceSince=now}
                                     if(now-cadenceSince>=750_000_000L)filmMode=cadenceCandidate
                                     val usePtsPacing=balanced || (low && spec.isNativeUdp && filmMode)
-                                    val proposed=pacer.target(now,sourcePts,phase,usePtsPacing,late,remaining)
                                     val microPacing=!usePtsPacing && low && spec.isNativeUdp && spec.fps>=50
-                                    if(!microPacing)interactive.reset()
-                                    val requestedTarget=if(microPacing)interactive.target(now,sourcePts,remaining,late)
-                                        else if(pacer.lastDirect || proposed<=now+1_000_000L)now
-                                        else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
+                                    // FramePacer observes cadence in direct mode only. Interactive
+                                    // playback has one PTS target, without a software VSync slot.
+                                    val proposed=pacer.target(now,sourcePts,phase,usePtsPacing,late,remaining)
+                                    val requestedTarget=when {
+                                        microPacing -> interactive.target(now,sourcePts,remaining,late)
+                                        else -> {
+                                            interactive.reset()
+                                            if(pacer.lastDirect || proposed<=now+1_000_000L)now
+                                            else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
+                                        }
+                                    }
                                     // The boolean overload forwards remote PTS to Surface.
                                      // Native UDP uses the receiver monotonic clock for all pictures.
                                      val localTimeline=spec.isNativeUdp && !compatibility && !runtimeFallback
                                      val target=if(localTimeline)surfaceTimeline.target(now,requestedTarget) else requestedTarget
                                      val timed=target>now+1_000_000L
-                                    val conflict=!pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
+                                    val conflict=!microPacing && !pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
                                     sourceCadence.set(pacer.estimatedFps.toInt())
 
                                     if(balanced) {
@@ -399,7 +405,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     if(timed)timedFrames.incrementAndGet() else directFrames.incrementAndGet()
                                     if(conflict)slotBypasses.incrementAndGet()
                                     pacingTiming.add(if(timed)target else now,if(timed)target-now else 0L,pacer.lastBypassed || conflict)
-                                    if(timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
+                                    if(!microPacing && timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
                                     firstFrameReleased=true
                                     val releaseMs=SystemClock.elapsedRealtime()
                                     if(firstReleaseAt==0L || releaseMs-lastFrameReleasedMs>1000){firstReleaseAt=releaseMs;stableReleases=0}

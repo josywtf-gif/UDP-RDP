@@ -55,6 +55,15 @@ class SourceAgeMonitorTest {
         m.observe(1000,null);assertEquals(0L,m.healthySince(1000))
     }
 
+    @Test fun sustainedIntermediateBacklogRecoversBeforeSevereAge() {
+        val m=SourceAgeMonitor();val p=SourceRecoveryPolicy()
+        for(t in 2000L..4500L step 100L) {
+            m.observe(t,200_000L)
+            assertEquals(t==4500L,p.shouldRestart(t,m.persistentSince(t),200_000L,null,1,m.severeSince(t)))
+        }
+        assertFalse(p.shouldRestart(4500,m.persistentSince(4500),200_000L,4000,1,m.severeSince(4500)))
+    }
+
     @Test fun moderateAgeNeverEntersRecovery() {
         val monitor=SourceAgeMonitor()
         for(t in 100L..6000L step 100L)monitor.observe(t,150_000L)

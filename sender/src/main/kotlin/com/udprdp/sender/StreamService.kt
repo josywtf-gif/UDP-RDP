@@ -412,9 +412,9 @@ class StreamService:Service() {
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
         sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
         // Operating rate is a resource/performance hint, not the capture frame rate.
-        // Preserve normal settings; on sustained backlog try advertised headroom
-        // once within the existing recovery epoch. Configuration can fall back.
-        val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false) ||
+        // Prefer advertised performance headroom from the first generation.
+        // Capture cadence and bitrate stay unchanged; configure can fall back.
+        val wantsHeadroom=i.getBooleanExtra("encoder_headroom",true) ||
             (reason=="persistent_source_age" && fps>=50 && i.getStringExtra("transport") in listOf("native","native_smooth"))
         val requestedOperatingRate=if(wantsHeadroom &&
             runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
@@ -456,7 +456,7 @@ class StreamService:Service() {
             } catch(e:Exception) { runCatching { c.release() };callbacks?.close();throw e }
         }
         fun configure():MediaCodec {
-            if(i.getBooleanExtra("asyncEncoder",false)&&!asyncRejected){
+            if(i.getBooleanExtra("asyncEncoder",true)&&!asyncRejected){
                 try{return configureAttempt(true)}catch(e:Exception){
                     asyncRejected=true
                     sessionReport?.noteEncoder("Async configure rejected; synchronous fallback: ${e.message}",generation+1)
@@ -662,7 +662,8 @@ class StreamService:Service() {
                             if(sourceRecoveryAttempts>=1)return@post
                             lastSourceRecoveryMs=at;sourceRecoveryAttempts++
                             sourceBlockedSince.compareAndSet(0,at)
-                            sessionReport?.noteEncoder("SourceRecovery ageMs=${lastSourceAgeUs.get()/1000}; sustainedMs=${at-highAgeSince}; sameVideoMode=true; headroomIfSupported=true; attempt=$sourceRecoveryAttempts",currentSpec.generation)
+                            if(callbacks!=null)asyncRejected=true
+                             sessionReport?.noteEncoder("SourceRecovery ageMs=${lastSourceAgeUs.get()/1000}; sustainedMs=${at-highAgeSince}; sameVideoMode=true; headroomIfSupported=true; asyncFallback=${callbacks!=null}; attempt=$sourceRecoveryAttempts",currentSpec.generation)
                             runCatching { reconfigure(sourceW,sourceH,"persistent_source_age") }.onFailure { fail(it) }
                         }
                     }

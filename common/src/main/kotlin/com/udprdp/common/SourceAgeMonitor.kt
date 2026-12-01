@@ -4,8 +4,8 @@ package com.udprdp.common
  * Used by the drain worker; the lifecycle worker rechecks before restarting. */
 class SourceAgeMonitor {
     companion object {
-        const val HIGH_AGE_US=250_000L
-        const val SEVERE_AGE_US=400_000L
+        const val HIGH_AGE_US=180_000L
+        const val SEVERE_AGE_US=350_000L
         const val HEALTHY_AGE_US=100_000L
         const val MAX_SAMPLE_GAP_MS=500L
     }

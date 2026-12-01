@@ -38,6 +38,7 @@ static void batchedLargeFrame(){
     assert(frame&&frame->data==bytes&&rx.losses==0);
     assert(tx.txDatagrams>100&&tx.txCalls<tx.txDatagrams);
     assert(tx.burstPackets==0&&tx.burstBytes==0);
+    assert(tx.txPacingRateMbps<=160&&tx.txBatchSize==4);
 }
 static void repairTwo(){
     const uint32_t total=rs::SHARD*5+23;
@@ -286,6 +287,7 @@ static void adaptivePacingRoundTrip(){
     assert(tx.txBatchSize==4&&tx.txSmoothFrames==2&&tx.txFastFrames==0);
     assert(tx.sendFrame(3,0,1033334,789,bytes.data(),bytes.size(),12000000,2,false));
     assert(tx.txBatchSize==8&&tx.txFastFrames==1&&tx.txSmoothFrames==2);
+    assert(tx.txPacingRateMbps<=120);
     // Clean links retain the fast IDR path.
     assert(tx.sendFrame(4,KEY|CONFIG,1050001,789,bytes.data(),bytes.size(),12000000,3,false));
     assert(tx.txBatchSize==8&&tx.txFastFrames==2&&tx.txSmoothFrames==2);

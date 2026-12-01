@@ -64,12 +64,17 @@ class RenderDiagnostics(private val maxPending:Int=128) {
     /** First three columns preserve the previous telemetry schema. 1% low
      * uses the mean of the slowest ceil(1%) of callback intervals in this window. */
     @Synchronized fun snapshot():List<Double?> {
-        renderGaps.sort();readyGaps.sort();late.sort();dispatch.sort()
+        readyGaps.sort()
         fun percentile(values:LongSampleWindow,p:Int):Double?=values.percentile(p)?.div(1_000_000.0)
         val coverage=if(scheduled>0)minOf(100.0,matched*100.0/scheduled) else null
         // Sparse or batched vendor callbacks cannot describe every picture's cadence.
-        val reliable=matched>=20 && scheduled>=20 && matched.toLong()*100>=scheduled.toLong()*98 &&
-            reordered==0 && evicted==0 && unmatched==0 && (dispatch.percentile(95) ?: Long.MAX_VALUE)<=100_000_000L
+        val candidate=matched>=20 && scheduled>=20 && matched.toLong()*100>=scheduled.toLong()*98 &&
+            reordered==0 && evicted==0 && unmatched==0
+        // Sparse vendor callbacks are useful as coverage counts, not cadence.
+        // Avoid sorting callback windows that cannot produce valid statistics.
+        if(candidate)dispatch.sort()
+        val reliable=candidate && (dispatch.percentile(95) ?: Long.MAX_VALUE)<=100_000_000L
+        if(reliable){renderGaps.sort();late.sort()}
         fun renderPercentile(p:Int)=if(reliable)percentile(renderGaps,p) else null
         val low=if(reliable && matched>=scheduled)renderGaps.slowestOnePercentMean()?.takeIf{it>0}?.let{1_000_000_000.0/it} else null
         releaseGaps.sort()

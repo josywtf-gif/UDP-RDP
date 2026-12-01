@@ -137,7 +137,7 @@ struct Engine {
     std::atomic<bool> cancelled{false};
     sockaddr_storage peer{};socklen_t peerLen=0;
     uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
-    uint64_t previousTxPts=0;int64_t cadenceUs=16667;
+    uint64_t previousTxPts=0;int64_t cadenceUs=16667;bool slowCadence=false;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
     int64_t partialExpired=0,missingSkipped=0,windowSkipped=0,crcFailed=0;
@@ -335,10 +335,8 @@ struct Engine {
         const int groups=(count+k-1)/k;
         const int64_t parityPayload=int64_t(groups-1)*rs::SHARD+parityBytes(n,(groups-1)*k);
         const int64_t wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
-        // Bound pacing to a fraction of a 60 Hz frame. Large access units need
-        // more headroom than the old 10/32 ms target and 90 Mbit/s ceiling.
-        // Bursts remain bounded; no unbounded socket queue or retransmission.
-        const int targetMs=(flags&KEY)?14:6;
+        // Retain a deadline budget for large access units without extreme bursts.
+        const int targetMs=(flags&KEY)?18:8;
         if(previousTxPts&&pts>previousTxPts){
             const auto dt=pts-previousTxPts;
             if(dt>=7000&&dt<=60000)cadenceUs=(cadenceUs*3+int64_t(dt))/4;
@@ -351,15 +349,16 @@ struct Engine {
         // Stable 24/25/30 fps sources have spare airtime between access units.
         // Use the source cadence rather than alternating fast/gentle bursts
         // on every link estimate. The EWMA returns to the fast path for games.
-        const bool slowCadence=cadenceUs>=27000;
+        if(cadenceUs>=27000)slowCadence=true;
+        else if(cadenceUs<=23000)slowCadence=false;
         const bool gentle=smooth||adaptiveSmooth||pressure||slowCadence;
-        const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?240000000:180000000);
+        const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?160000000:120000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
         const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
         const int64_t normalRate=(smooth||slowCadence)?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
         // Avoid extending a large access unit beyond the deadline merely to smooth it.
         const int64_t pressureFloor=wireBits*1000/(key?45:24);
-        const int64_t pressureCap=key?160000000:120000000;
+        const int64_t pressureCap=key?140000000:100000000;
         const int64_t rate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing rate/deadline/FEC, but interleave audio-friendly
