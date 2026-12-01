@@ -21,7 +21,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     private val renderLock=Any()
     @Volatile var ready=false; private set
@@ -29,6 +29,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile private var firstFrameReleased=false
     @Volatile var lastFrameReleasedMs=0L;private set
     @Volatile var receivedSequence=0L;private set
+    @Volatile var lastRxMs=0L;private set
+    @Volatile var lastInputMs=0L;private set
+    @Volatile var lastDecodedMs=0L;private set
+    @Volatile var flushCount=0;private set
+    @Volatile var lastCallbackMs=0L;private set
+    @Volatile private var nativeHandle:NativeVideo?=null
+    @Volatile var outputFormatInfo="";private set
+    @Volatile private var firstReleaseAt=0L
     @Volatile var workingDecoder="";private set
     private var configuredDecoder=""
     private var decoderLowLatency=false
@@ -39,6 +47,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         IllegalStateException("$stage: "+describe(cause),cause)
     companion object {
         // One owner serializes decoder generations, including Activity recreation.
+        @Volatile private var lifecyclePoisoned=false
         private val lifecycle=java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task,"playback-lifecycle") }
         fun afterLifecycle(action:()->Unit){lifecycle.execute { action() }}
         private fun describe(e:Throwable):String =
@@ -69,7 +78,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val full=DecoderHints("low-latency",true,true,Build.VERSION.SDK_INT>=30&&low,true)
         val conservative=DecoderHints("compatible",false,false,false,true)
         val minimal=DecoderHints("minimal",false,false,false,false)
-        val modes=if(compatibility) listOf(conservative,minimal) else listOf(full,full.copy(name="no-low-latency",lowLatency=false),conservative,minimal)
+        val noLow=full.copy(name="no-low-latency",lowLatency=false)
+        val modes=if(compatibility) listOf(conservative,minimal) else if(runtimeFallback)listOf(noLow,conservative,minimal) else listOf(full,noLow,conservative,minimal)
         val failures=ArrayList<String>()
         var cause:Exception?=null
         for(info in candidates) {
@@ -154,21 +164,24 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         if(balanced || (low && spec.isNativeUdp)) main.post { if(active.get()) Choreographer.getInstance().postFrameCallback(frameCallback) }
         lifecycle.execute {
             if(!active.get())return@execute
-            if(Build.VERSION.SDK_INT>=30)runCatching { surface.setFrameRate(if(balanced)0f else spec.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) }
+            if(lifecyclePoisoned){error(IllegalStateException("Предыдущий аппаратный декодер не завершился"));return@execute}
             vt=thread(name="video-decode") { videoLoop() }
         }
     }
     // SurfaceHolder requires that no further rendering happen after surfaceDestroyed.
     // Wait only for an in-flight render submission, never for worker shutdown on UI.
-    fun detachSurface() { active.set(false);synchronized(renderLock) {} }
+    fun detachSurface() { active.set(false);nativeHandle?.cancel() }
     fun close(after:()->Unit={}) {
-        active.set(false);ready=false;video?.close()
+        active.set(false);ready=false;nativeHandle?.cancel();video?.close()
         main.post { Choreographer.getInstance().removeFrameCallback(frameCallback) }
         lifecycle.execute {
             // Joining is off the UI thread. The worker releases its own codec
             // only after input/output threads have exited.
-            vt?.join();vt=null
-            after()
+            vt?.join(1800);val old=vt;vt=null
+            if(old?.isAlive==true) {
+                lifecyclePoisoned=true
+                thread(name="deferred-decoder-cleanup",isDaemon=true) { old.join();lifecyclePoisoned=false;after() }
+            } else after()
         }
     }
     private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false):AutoCloseable {
@@ -179,7 +192,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         var decoder:MediaCodec?=null
         var native:NativeVideo?=null
         var inputThread:Thread?=null
-        var outputThread:Thread?=null
+        
         var callbackThread:HandlerThread?=null
         val workers=AtomicBoolean(true)
         val epoch=DecodeRecoveryGate()
@@ -237,6 +250,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val s=if(legacy) Wire.socket(Wire.VIDEO).apply { soTimeout=2; receiveBufferSize=2*1024*1024 } else null
             video=s
             if(!legacy) native=NativeVideo.open(host,spec,true)
+            nativeHandle=native
             if(!active.get()) return
             val d=openDecoder();decoder=d
             // Keep codec events off the UI thread, and match them to the
@@ -245,13 +259,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             callbackThread=events
             runCatching {
                 d.setOnFrameRenderedListener({ _, ptsUs, nanoTime ->
-                    renderTiming.rendered(ptsUs,nanoTime,System.nanoTime())
+                    lastCallbackMs=SystemClock.elapsedRealtime();renderTiming.rendered(ptsUs,nanoTime,System.nanoTime())
                 },Handler(events.looper))
             }
             val inputTimes=HashMap<Long,Long>()
-            outputThread=thread(name="video-render") {
-                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
-                val out=MediaCodec.BufferInfo()
+            // The codec worker drains output as well as submitting input.
+            val out=MediaCodec.BufferInfo()
                 val pacer=FramePacer(spec.fps,refreshRate)
                 val slots=RenderSlotGate()
                 val interactive=InteractivePacer(spec.fps)
@@ -262,18 +275,20 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 var candidateSince=0L
                 var lastHintAt=0L
                 var previousRefresh=refreshRate
-                try {
-                    while(active.get() && workers.get()) {
+                var cadenceCandidate=spec.fps<=35;var cadenceSince=0L;var filmMode=spec.fps<=35
+                fun drainPicture():Boolean {
+                        if(!active.get() || !workers.get())return false
                         var worked=false
                         data class Picture(val index:Int,val pts:Long,val meta:Meta,val inputNs:Long?,val serial:Int)
                         val picture=synchronized(codecLock) {
                             var latest=d.dequeueOutputBuffer(out,0)
+                            if(latest==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){outputFormatInfo=runCatching{d.outputFormat.toString().take(240)}.getOrDefault("");worked=true}
                             if(latest>=0) {
                                 worked=true
                                 var pts=out.presentationTimeUs
                                 var meta=metadata.remove(pts)
                                 var inputNs=inputTimes.remove(pts)
-                                decoded.incrementAndGet()
+                                decoded.incrementAndGet();lastDecodedMs=SystemClock.elapsedRealtime()
                                 // Drop only already-decoded pictures, never encoded references.
                                 var skip=0
                                 while(skip++<3 && (meta==null || meta!!.epoch!=epoch.get() || System.nanoTime()-meta!!.arrivalNs>catchUpAgeNs)) {
@@ -321,8 +336,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val phase=timing.phaseNs
                                     val remaining=timing.budgetNs
                                     // A negotiated 60 fps is a ceiling, not the actual source cadence.
-                                    val slowSource=pacer.estimatedFps in 20f..35f
-                                    val usePtsPacing=balanced || (low && spec.isNativeUdp && slowSource)
+                                    val slowSource=spec.fps<=35 || pacer.estimatedFps in 20f..35f
+                                    if(slowSource!=cadenceCandidate){cadenceCandidate=slowSource;cadenceSince=now}
+                                    if(now-cadenceSince>=750_000_000L)filmMode=cadenceCandidate
+                                    val usePtsPacing=balanced || (low && spec.isNativeUdp && filmMode)
                                     val proposed=pacer.target(now,sourcePts,phase,usePtsPacing,late,remaining)
                                     val microPacing=!usePtsPacing && low && spec.isNativeUdp && spec.fps>=50
                                     if(!microPacing)interactive.reset()
@@ -333,7 +350,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val conflict=!pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
                                     sourceCadence.set(pacer.estimatedFps.toInt())
 
-                                    if(balanced || (low && spec.isNativeUdp)) {
+                                    if(balanced) {
                                         val hint=pacer.estimatedFps
                                         if(hint!=candidateHint) { candidateHint=hint;candidateSince=now }
                                         // Don't withdraw a stable hint on a transient cadence
@@ -364,8 +381,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                             }
                                         }
                                     }
-                                    inputThread?.let { LockSupport.unpark(it) }
-                                    if(!didRelease)continue
+                                    
+                                    if(!didRelease)return true
                                     renderTiming.released(System.nanoTime())
                                     if(timed)timedFrames.incrementAndGet() else directFrames.incrementAndGet()
                                     if(conflict)slotBypasses.incrementAndGet()
@@ -373,7 +390,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     if(timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
                                     firstFrameReleased=true
                                     lastFrameReleasedMs=SystemClock.elapsedRealtime()
-                                    workingDecoder=configuredDecoder
+                                    if(firstReleaseAt==0L)firstReleaseAt=lastFrameReleasedMs
+                                    if(lastFrameReleasedMs-firstReleaseAt>=5000)workingDecoder=configuredDecoder
                                     released.incrementAndGet()
                                     receiveToReleaseUs.addAndGet(((target-m.arrivalNs)/1000).coerceAtLeast(0))
                                     inputNs?.let { decodeTimeUs.addAndGet(((now-it)/1000).coerceAtLeast(0)) }
@@ -384,11 +402,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         if(age in 0..2_000_000L) { e2eUs.addAndGet(age);e2eSamples.incrementAndGet() }
                                     }
                         }
-                        if(!worked) LockSupport.parkNanos(1_000_000L)
-                    }
-                } catch(e:Exception) { workerError("output",e) }
-            }
-            inputThread=thread(name="video-input") {
+                        return worked
+                }
+            inputThread=thread(name="video-codec-owner") {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
                 var needKey=true
                 var currentEpoch=-1
@@ -417,12 +433,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         inputTimes[pts]=System.nanoTime()
                                     }
                                     d.queueInputBuffer(index,0,size,pts,flags); status=1
-                                    outputThread?.let { LockSupport.unpark(it) }
+                                    
                                 }
                             }
                         }
                         if(status!=0) return status>0
-                        LockSupport.parkNanos(500_000L)
+                        if(!drainPicture())LockSupport.parkNanos(500_000L)
                     }
                     return false
                 }
@@ -435,7 +451,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 }
                 try {
                     while(active.get() && workers.get()) {
-                        val unit=queue.poll(5,TimeUnit.MILLISECONDS) ?: continue
+                        for(i in 0 until 4){if(!drainPicture())break}
+                        val unit=queue.poll(2,TimeUnit.MILLISECONDS) ?: continue
                         try {
                         if(unit.epoch!=epoch.get()) continue
                         val key=unit.frame.flags and Wire.KEY!=0
@@ -443,7 +460,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             if(!key) continue
                             synchronized(codecLock) {
                                 if(unit.epoch!=epoch.get())return@synchronized
-                                if(currentEpoch!=-1) { d.flush();codecSerial++ }
+                                if(currentEpoch!=-1) { d.flush();codecSerial++;flushCount++;firstReleaseAt=0L;workingDecoder="" }
                                 metadata.clear();inputTimes.clear()
                             }
                             if(unit.epoch!=epoch.get())continue
@@ -466,7 +483,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         }
                         if(unit.epoch!=epoch.get()) continue
                         if(!submit(payload,if(key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,pts,unit,prefix)) { recover(unit.epoch); continue }
-                        submitted.incrementAndGet()
+                        submitted.incrementAndGet();lastInputMs=SystemClock.elapsedRealtime()
                         if(key) needKey=false
                         } finally {unit.close()}
                     }
@@ -529,7 +546,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 synchronized(epoch) {
                 consumeInputReset()
                 received.incrementAndGet()
-                receivedSequence++
+                receivedSequence++;lastRxMs=SystemClock.elapsedRealtime()
                 val now=System.nanoTime()
                 if(frame.ptsUs>previousSourceUs && previousSourceUs>0) {
                     maxArrivalGapUs=maxOf(maxArrivalGapUs,now/1000-previousArrivalUs)
@@ -540,6 +557,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 previousArrivalUs=now/1000;previousSourceUs=frame.ptsUs
                 val key=frame.flags and Wire.KEY!=0
                 if(key)rxKeys++
+                if(frame.flags and Wire.DISCONTINUITY!=0){if(!key){recover();return};recover()}
                 val payload=if(key && frame.flags and Wire.CONFIG!=0) {
                     val split=frame.keyParts()
                     if(split==null) { recover(); return }
@@ -547,6 +565,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     split.picture
                 } else frame.data
                 if(waitingKey && !key) { waitingDrops.incrementAndGet();return }
+                if(key && (waitingKey || pendingResync) && !NalContinuity.usable(spec.codec,payload,config)){recover();return}
                 val unit=DecodeUnit(frame,payload,config,now,epoch.get(),key&&pendingResync)
                 if(!queue.offer(unit)) {
                     overload.incrementAndGet(); pressure=true; recover()
@@ -701,11 +720,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         } catch(e:Exception) { if(active.get() && workers.get()) { android.util.Log.e("UDP-RDP","Video setup/receive: $decoderInfo",e);error(e) } }
         catch(e:LinkageError) { if(active.get() && workers.get()) error(e) }
         finally {
-            ready=false;workers.set(false);video?.close();native?.close();clearQueue()
-            inputThread?.join();outputThread?.join()
+            ready=false;workers.set(false);video?.close();nativeHandle=null;native?.close();clearQueue()
+            inputThread?.join(1500)
             clearQueue()
+            // A stuck driver retains ownership until the codec call actually returns.
+            // close() bounds the lifecycle executor's wait independently.
+            if(inputThread?.isAlive==true)inputThread?.join()
             runCatching { decoder?.stop() };runCatching { decoder?.release() }
-            runCatching { callbackThread?.quitSafely();callbackThread?.join() }
+            runCatching { callbackThread?.quitSafely();callbackThread?.join(500) }
         }
     }
 

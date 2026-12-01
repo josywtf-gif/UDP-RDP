@@ -86,10 +86,17 @@ class MainActivity:Activity() {
     private var videoStallVisible=false
     private var lastRecoveryRequest=0L
     private var decoderRestarted=false
+    private var runtimeAttempts=0
+    private var sourceBlocked=false
+    private var diagnosticAt=0L
+    private var probePending=false
+    private var probeCount=0
+    private var lastProbeAt=0L
+    private var healthySince=0L
     private var probeOnly=false
     private var cachedDecoder=""
     private val decoderPrefs by lazy { getSharedPreferences("decoder_compatibility",MODE_PRIVATE) }
-    private fun decoderKey(s:StreamSpec) = "${Build.FINGERPRINT}|${s.codec}|${s.width}x${s.height}|${s.fps}|${receiverOptions.low}|${receiverOptions.surface}"
+    private fun decoderKey(s:StreamSpec) = "stable2|${Build.FINGERPRINT}|${s.codec}|${s.width}x${s.height}|${s.fps}|${receiverOptions.low}|${receiverOptions.surface}"
     private fun updateRecovery() {
         if(session==null)return
         val now=SystemClock.elapsedRealtime()
@@ -105,11 +112,16 @@ class MainActivity:Activity() {
             player?.requestRecovery()
         }
         videoStallVisible=state.videoStalled
-        if(state.videoStalled && recovery.videoStallAge(now)>=4000L && !decoderRestarted && output?.isValid==true) {
-            decoderRestarted=true
+        if(state.recovering || rendered==0L)healthySince=0L else if(healthySince==0L)healthySince=now
+        if(healthySince>0 && now-healthySince>=10_000L)runtimeAttempts=0
+        val stallAge=recovery.videoStallAge(now)
+        val evidence=player?.let { it.lastRxMs>0 && now-it.lastRxMs<1000 }==true
+        if(state.recovering && !sourceBlocked && evidence && stallAge>=4000L+runtimeAttempts*3000L && runtimeAttempts<2 && output?.isValid==true) {
+            runtimeAttempts++;decoderRestarted=true;compatibilityAttempt=runtimeAttempts>=2
             recovery.retryPlayback(now)
-            android.util.Log.w("UDP-RDP","Persistent video stall: restart decoder once")
-            restartPlayback()
+            decoderPrefs.edit().remove(decoderKey(requireNotNull(spec))).apply()
+            reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",spec?.generation).put("detail","decoder fallback attempt=$runtimeAttempts; stallMs=$stallAge"))
+            if(compatibilityAttempt)rebuildPlayerSurface() else restartPlayback()
             return
         }
         if(state.recovering && (!recoveryVisible || now-lastRecoveryRequest>=1000)) {
@@ -123,8 +135,28 @@ class MainActivity:Activity() {
         loadingText?.text=if(probeOnly&&!state.recovering) "Диагностика сети…" else "Попытка подключения"
         val current=spec
         val working=player?.workingDecoder.orEmpty()
-        if(rendered>0 && current!=null && working.isNotBlank() && working!=cachedDecoder) {
+        if(!state.recovering && rendered>0 && current!=null && working.isNotBlank() && working!=cachedDecoder) {
             cachedDecoder=working;decoderPrefs.edit().putString(decoderKey(current),working).apply()
+        }
+        if(current!=null && player!=null && receiverOptions.overlay && now-diagnosticAt>=2000L) {
+            diagnosticAt=now
+            val detail="rxAge=${if(player.lastRxMs>0)now-player.lastRxMs else -1}; inAge=${if(player.lastInputMs>0)now-player.lastInputMs else -1}; decodedAge=${if(player.lastDecodedMs>0)now-player.lastDecodedMs else -1}; releaseAge=${if(rendered>0)now-rendered else -1}; callbackAge=${if(player.lastCallbackMs>0)now-player.lastCallbackMs else -1}; flush=${player.flushCount}; surface=${output?.isValid}; format=${player.outputFormatInfo.take(120)}"
+            reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("detail",detail))
+            val target=output
+            // Small diagnostic snapshot; a black image alone never triggers recovery.
+            if(Build.VERSION.SDK_INT>=26 && !probePending && target!=null && target.isValid && (probeCount<3 || state.videoStalled || now-lastProbeAt>=10_000L)) {
+                probePending=true;probeCount++;lastProbeAt=now
+                val token=playbackToken;val bitmap=android.graphics.Bitmap.createBitmap(16,16,android.graphics.Bitmap.Config.ARGB_8888)
+                try { PixelCopy.request(target,bitmap,{ result ->
+                    probePending=false
+                    if(token==playbackToken && session!=null){
+                        val pixels=IntArray(256);if(result==PixelCopy.SUCCESS)bitmap.getPixels(pixels,0,16,0,0,16,16)
+                        val dark=if(result==PixelCopy.SUCCESS)pixels.count{Color.red(it)<=12 && Color.green(it)<=12 && Color.blue(it)<=12} else -1
+                        reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("detail","PixelCopy result=$result; darkPixels=$dark/256; diagnostic only"))
+                    }
+                    bitmap.recycle()
+                },handler) } catch(e:Exception){probePending=false;bitmap.recycle()}
+            }
         }
     }
     private var dialog:AlertDialog?=null
@@ -243,6 +275,7 @@ class MainActivity:Activity() {
         if(session==null) {
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
+            runtimeAttempts=0;healthySince=0;sourceBlocked=false;probeCount=0;diagnosticAt=0
             sessionAudio=SessionAudio(from.address)
             compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
@@ -253,6 +286,7 @@ class MainActivity:Activity() {
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
                 spec=next
+                probeCount=0;healthySince=0
                 compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
                 // A decoder connected to the previous buffer queue may retain
                 // vendor-specific geometry after a portrait/landscape change.
@@ -268,6 +302,7 @@ class MainActivity:Activity() {
         }
         sessionAudio?.setEnabled(next.audio && !receiverOptions.mute)
         probeOnly=j.optBoolean("probeOnly",false)
+        sourceBlocked=j.optBoolean("sourceBlocked",false)
         val player=playback
         recovery.heartbeat(now,if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly,j.optLong("ackSilenceMs",0),j.optBoolean("sourceBlocked",false))
         updateRecovery()
@@ -408,7 +443,7 @@ class MainActivity:Activity() {
                 }
             }
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
-            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine) { e ->
+            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
                     val info=playback?.decoderInfo.orEmpty()
@@ -419,12 +454,13 @@ class MainActivity:Activity() {
                         compatibilityAttempt=true
                         recovery.retryPlayback(SystemClock.elapsedRealtime())
                         restartPlayback()
-                    } else if(e is Playback.DecoderFailure && e.rendered && !decoderRestarted && output?.isValid==true) {
-                        decoderRestarted=true
+                    } else if(e is Playback.DecoderFailure && e.rendered && runtimeAttempts<2 && output?.isValid==true) {
+                        runtimeAttempts++;decoderRestarted=true;compatibilityAttempt=runtimeAttempts>=2
+                        decoderPrefs.edit().remove(decoderKey(s)).apply()
                         decoderHistory=("$info; runtime retry: $reason;").take(260)
                         recovery.retryPlayback(SystemClock.elapsedRealtime())
                         loading?.visibility=View.VISIBLE
-                        restartPlayback()
+                        if(compatibilityAttempt)rebuildPlayerSurface() else restartPlayback()
                     } else {
                         receiverError=reason
                         Toast.makeText(this,"Декодер: "+reason.take(220),Toast.LENGTH_LONG).show()
