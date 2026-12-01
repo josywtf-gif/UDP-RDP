@@ -9,6 +9,8 @@ import android.os.*
 import android.view.*
 import android.widget.*
 import com.udprdp.common.*
+import com.udprdp.calibration.CalibrationProtocol
+import com.udprdp.calibration.CalibrationResponder
 import java.net.*
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.ArrayBlockingQueue
@@ -23,6 +25,7 @@ class MainActivity:Activity() {
     private var receiverOptions=ReceiverOptions()
     private var control:DatagramSocket?=null
     private val active=AtomicBoolean(false)
+    private val calibration by lazy { CalibrationResponder(applicationContext) }
     @Volatile private var session:String?=null
     private var rejected:String?=null
     private var rejectedPeer:InetSocketAddress?=null
@@ -147,7 +150,7 @@ class MainActivity:Activity() {
     }
     override fun onStop() {
         stopSession(true)
-        handler.removeCallbacks(watchdog); active.set(false); control?.close(); discovery.stop()
+        handler.removeCallbacks(watchdog); active.set(false); control?.close(); calibration.close(); discovery.stop()
         replyWorker.queue.clear()
         super.onStop()
     }
@@ -187,6 +190,10 @@ class MainActivity:Activity() {
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
                     val arrivedUs=System.nanoTime()/1000
+                    if(CalibrationProtocol.isMessage(j.optString("type"))) {
+                        if(active.get() && session==null) calibration.handle(s,from,j)
+                        continue
+                    }
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
                         if(id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
@@ -240,6 +247,7 @@ class MainActivity:Activity() {
         val next=StreamSpec.from(j) ?: return
         val now=SystemClock.elapsedRealtime()
         if(session==null) {
+            if(calibration.isBusy())return
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
             compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L

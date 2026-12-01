@@ -38,7 +38,7 @@ jobs:
       - name: Verify permanent signing key
         run: keytool -list -keystore signing/release-debug.jks -storepass android -alias androiddebugkey
       - name: Test protocol and build both APKs
-        run: gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRelease --no-daemon -PversionCode="$GITHUB_RUN_NUMBER" -PversionName="1.0.$GITHUB_RUN_NUMBER"
+        run: gradle :common:testReleaseUnitTest :calibration:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRelease --no-daemon -PversionCode="$GITHUB_RUN_NUMBER" -PversionName="1.0.$GITHUB_RUN_NUMBER"
       - name: Prepare and verify APKs
         run: |
           mkdir -p dist

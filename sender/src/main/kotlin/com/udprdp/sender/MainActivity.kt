@@ -350,7 +350,9 @@ class MainActivity: Activity() {
         }
         video.full(bitrate)
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
-        adaptive = toggle(video, "Автобитрейт при потерях и перегрузке", "adaptive_native_v3", true)
+        adaptive = toggle(video, "Автоподбор качества перед стартом", "preflight_auto_v1",
+            prefs.getInt("resolution",0)==0 && prefs.getInt("fps",1)==1 && prefs.getInt("bitrate_v3",14)==14 && prefs.getInt("transport_v4",0)==0)
+        adaptive.setOnCheckedChangeListener { _, _ -> refreshSummary() }
 
         val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
         key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с (игровой)", "20 с", "30 с", "60 с"), "key_interval_v4", 4)
@@ -462,7 +464,7 @@ class MainActivity: Activity() {
             .getOrElse(transport.selectedItemPosition) { "—" }
         summary.text = "$res · $rate FPS · $coding\n${bitrate.progress + 2} Мбит/с · $network"
         val chosen = selectedProfile()
-        if (chosen == 0) summary.text = "Авто · по возможностям устройств\nДо 1440 · до 60 FPS · адаптивный битрейт"
+        if (chosen == 0) summary.text = "Авто · проверка сети перед стартом\nДо "+res+" · до "+rate+" FPS · фиксированное качество"
         presetButtons.forEachIndexed { index, choice -> setButtonStyle(choice, chosen == index) }
     }
     private fun refreshConnection() {
@@ -485,12 +487,13 @@ class MainActivity: Activity() {
             stopping -> "Остановка…"
             running&&StreamService.reconnecting -> "Попытка подключения"
             running&&StreamService.connected -> "Трансляция активна"
+            running&&StreamService.startupStatus.isNotBlank() -> StreamService.startupStatus
             running||pending -> "Подключение…"
             found.isEmpty() -> "Поиск телевизоров…"
             else -> "Выберите телевизор"
         }
         if(connectionTitle.text.toString()!=title) connectionTitle.text=title
-        searchProgress.visibility=if(found.isEmpty()&&!running&&!pending) View.VISIBLE else View.GONE
+        searchProgress.visibility=if((found.isEmpty()&&!running&&!pending)||(running&&!StreamService.connected&&StreamService.startupStatus.isNotBlank())) View.VISIBLE else View.GONE
         val detail=when {
             running||pending -> "Управление трансляцией"
             found.isEmpty() -> "Откройте UDP-RDP на телевизоре в той же сети."
@@ -517,6 +520,7 @@ class MainActivity: Activity() {
                 current&&stopping -> "Остановка…"
                 current&&running&&StreamService.reconnecting -> "Попытка подключения"
                 current&&running&&StreamService.connected -> "Трансляция активна"
+                current&&running&&StreamService.startupStatus.isNotBlank() -> StreamService.startupStatus
                 current&&(running||pending) -> "Подключение…"
                 duplicate -> host
                 else -> "Доступен"
@@ -541,14 +545,14 @@ class MainActivity: Activity() {
         if (page != 0) showPage(0) else super.onBackPressed()
     }
     private fun selectedProfile():Int = when {
-        resolution.selectedItemPosition == 0 && fps.selectedItemPosition == 1 && bitrate.progress + 2 == 14 && transport.selectedItemPosition == 0 -> 0
+        ::adaptive.isInitialized && adaptive.isChecked -> 0
         resolution.selectedItemPosition == 1 && fps.selectedItemPosition == 1 && bitrate.progress + 2 == 12 -> 1
         resolution.selectedItemPosition == 0 && fps.selectedItemPosition == 0 && bitrate.progress + 2 == 18 -> 2
         else -> -1
     }
     private fun preset(res:Int,rate:Int,mbps:Int) {
         resolution.setSelection(res); fps.setSelection(rate); bitrate.progress=mbps-2
-        mode.setSelection(0); transport.setSelection(0); adaptive.isChecked=true; key.setSelection(4); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
+        mode.setSelection(0); transport.setSelection(0); adaptive.isChecked=(res==0 && rate==1 && mbps==14); key.setSelection(4); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
         tvLow.isChecked=true; tvSurface.isChecked=true; tvBalanced.isChecked=mbps!=12
         encoderHeadroom.isChecked=false; asyncEncoder.isChecked=false; videoQos.isChecked=false; qpGuard.isChecked=true
         val preferred=supported.indexOf(if(mbps==18) "video/hevc" else "video/avc")
@@ -562,7 +566,7 @@ class MainActivity: Activity() {
         prefs.edit().remove("ip").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
-            .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("async_encoder",asyncEncoder.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("adaptive_native_v3",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
+            .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("async_encoder",asyncEncoder.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("preflight_auto_v1",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
             .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
@@ -604,7 +608,7 @@ class MainActivity: Activity() {
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("autoProfile",selectedProfile()==0)
             .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
-            .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",adaptive.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
+            .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",false).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",selectedProfile()==0 || tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
