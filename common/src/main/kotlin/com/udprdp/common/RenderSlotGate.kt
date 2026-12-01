@@ -5,7 +5,17 @@ package com.udprdp.common
 class RenderSlotGate {
     private var lastSlot=Long.MIN_VALUE
     private var period=0L
-    fun reset(){lastSlot=Long.MIN_VALUE;period=0}
+    var lastConflictBypassed=false
+        private set
+    fun reset(){lastSlot=Long.MIN_VALUE;period=0;lastConflictBypassed=false}
+
+    /** A speculative display reservation is never a reason to discard a decoded
+     * picture. If the next free slot is outside the budget, submit immediately. */
+    fun resolveOrDirect(now:Long,target:Long,vsync:Long,hz:Float,remainingNs:Long):Long {
+        val resolved=resolve(now,target,vsync,hz,remainingNs)
+        lastConflictBypassed=resolved==null
+        return resolved ?: now
+    }
     /** Prefer the next free slot if it fits the remaining frame budget.
      * Immediate submissions are not reliable display reservations. */
     fun resolve(now:Long,target:Long,vsync:Long,hz:Float,remainingNs:Long):Long? {

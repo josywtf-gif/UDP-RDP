@@ -30,6 +30,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile var receivedSequence=0L;private set
     @Volatile var workingDecoder="";private set
     private var configuredDecoder=""
+    private var decoderLowLatency=false
     private var inlineConfig=compatibility
     private val recoveryRequested=AtomicBoolean(false)
     fun requestRecovery() { recoveryRequested.set(true) }
@@ -90,7 +91,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     stage="start";instance.start()
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced"
+                    decoderLowLatency=hints.lowLatency && runCatching { info.getCapabilitiesForType(spec.codec).isFeatureSupported("low-latency") }.getOrDefault(false)
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; adaptiveDirect=$balanced; advertisedLowLatency=$decoderLowLatency"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -128,7 +130,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val frameCallback=object:Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos:Long) {
             if(active.get()) {
-                if(frameTimeNanos-lastRefreshCheck>=1_000_000_000L) {
+                if(frameTimeNanos-lastRefreshCheck>=250_000_000L) {
                     lastRefreshCheck=frameTimeNanos
                     currentRefreshRate=runCatching { displayRefresh() }.getOrDefault(currentRefreshRate)
                 }
@@ -190,10 +192,16 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val e2eSamples=AtomicInteger()
         val codecLock=Any()
         val metadata=HashMap<Long,Meta>()
-        val renderTiming=RenderDiagnostics()
+        // Some vendor decoders batch callbacks long after release. Bounded
+        // capacity is independent of the decoder/output queue and never blocks it.
+        val renderTiming=RenderDiagnostics(512)
         val pacingTiming=RenderTiming()
         val alignedFrames=AtomicInteger()
-        val slotDrops=AtomicInteger()
+        val slotDrops=AtomicInteger() // legacy diagnostic: no speculative slot drops
+        val directFrames=AtomicInteger()
+        val timedFrames=AtomicInteger()
+        val slotBypasses=AtomicInteger()
+        @Suppress("NAME_SHADOWING") val sourceCadence=AtomicInteger()
         fun workerError(stage:String,e:Throwable) {
             if(workers.getAndSet(false) && active.get()) {
                 ready=false
@@ -230,6 +238,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 var candidateHint=0f
                 var candidateSince=0L
                 var lastHintAt=0L
+                var previousRefresh=refreshRate
                 try {
                     while(active.get() && workers.get()) {
                         var worked=false
@@ -246,6 +255,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 while(skip++<3 && (meta==null || meta!!.epoch!=epoch.get() || System.nanoTime()-meta!!.arrivalNs>catchUpAgeNs)) {
                                     val next=d.dequeueOutputBuffer(out,0)
                                     if(next<0) break
+                                    if(meta?.epoch==epoch.get() && pacedEpoch==epoch.get())renderTiming.ready(System.nanoTime())
                                     d.releaseOutputBuffer(latest,false); dropped.incrementAndGet()
                                     latest=next; pts=out.presentationTimeUs
                                     meta=metadata.remove(pts);inputNs=inputTimes.remove(pts)
@@ -265,18 +275,27 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     // Only bypass extra pacing when we have a credible old
                                     // capture timestamp or a locally delayed decoder output.
                                     val late=captureAge in 75_000L..2_000_000L || now-m.arrivalNs>=35_000_000L
-                                    pacer.updateRefreshRate(currentRefreshRate)
-                                    val phase=vsync.get()
-                                    val remaining=budget.pacingBudget(captureAge,now-m.arrivalNs)
-                                    val proposed=pacer.target(now,sourcePts,phase,balanced,late,remaining)
-                                    val target=if(balanced)slots.resolve(now,proposed,phase,currentRefreshRate,remaining) else proposed
-                                    if(target==null){
-                                        d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();slotDrops.incrementAndGet()
-                                        return@synchronized
+                                    renderTiming.ready(now)
+                                    val hz=currentRefreshRate
+                                    if(!previousRefresh.isFinite() || !hz.isFinite() || abs(hz-previousRefresh)>0.5f) {
+                                        slots.reset();previousRefresh=hz
                                     }
-                                    pacingTiming.add(target,(target-now).coerceAtLeast(0),pacer.lastBypassed)
-                                    if(pacer.lastAligned)alignedFrames.incrementAndGet()
-                                    renderTiming.schedule(pts,now,target)
+                                    pacer.updateRefreshRate(hz)
+                                    // Vendor codecs without advertised low latency use PTS-only
+                                    // film pacing, avoiding speculative display phase reservations.
+                                    val phase=if(decoderLowLatency)vsync.get() else 0L
+                                    val remaining=budget.pacingBudget(captureAge,now-m.arrivalNs)
+                                    val proposed=pacer.target(now,sourcePts,phase,balanced,late,remaining,adaptiveDirect=true)
+                                    val target=if(pacer.lastDirect || proposed<=now+1_000_000L)now
+                                        else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
+                                    val timed=target>now+1_000_000L
+                                    if(timed)timedFrames.incrementAndGet() else directFrames.incrementAndGet()
+                                    val conflict=!pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
+                                    if(conflict)slotBypasses.incrementAndGet()
+                                    sourceCadence.set(pacer.estimatedFps.toInt())
+                                    pacingTiming.add(target,(target-now).coerceAtLeast(0),pacer.lastBypassed || conflict)
+                                    if(timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
+                                    renderTiming.schedule(pts,now,target,recordReady=false)
                                     if(balanced) {
                                         val hint=pacer.estimatedFps
                                         if(hint!=candidateHint) { candidateHint=hint;candidateSince=now }
@@ -291,8 +310,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                                 android.util.Log.i("UDP-RDP","Source cadence=$hint; display=$currentRefreshRate; adaptive pacing")
                                             } }
                                         }
-                                        d.releaseOutputBuffer(latest,target)
-                                    } else d.releaseOutputBuffer(latest,true)
+                                    }
+                                    if(timed)d.releaseOutputBuffer(latest,target)
+                                    else d.releaseOutputBuffer(latest,true)
                                     firstFrameReleased=true
                                     lastFrameReleasedMs=SystemClock.elapsedRealtime()
                                     workingDecoder=configuredDecoder
@@ -576,7 +596,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(audioWanted)audioRate.get().toDouble() else null,
                         if(legacy)null else (poolStats.allocated-previousPoolStats.allocated).toDouble(),
                         if(legacy)null else (poolStats.reused-previousPoolStats.reused).toDouble(),
-                        if(legacy)null else poolStats.cachedBytes/1024.0))
+                        if(legacy)null else poolStats.cachedBytes/1024.0,
+                        directFrames.getAndSet(0).toDouble(),timedFrames.getAndSet(0).toDouble(),
+                        slotBypasses.getAndSet(0).toDouble(),sourceCadence.get().takeIf{it>0}?.toDouble()))
                     previousPoolStats=poolStats
                     fastRecovery=0;dependencyDiscard=0
                     lastLog=now

@@ -665,7 +665,8 @@ class StreamService:Service() {
                     config=(0..2).mapNotNull { n-> f.getByteBuffer("csd-$n")?.duplicate()?.let { b->ByteArray(b.remaining()).also{b.get(it)} } }.fold(ByteArray(0)){a,b->a+b}
                 } else if(index>=0) {
                     val flags=info.flags
-                    val outputNs=System.nanoTime()
+                    val drainedNs=System.nanoTime()
+                    val outputNs=callbacks?.lastAvailableNs?.takeIf{it>0L && it<=drainedNs} ?: drainedNs
                     val key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
                     var lease:VideoBufferPool.Lease?=null
                     var transferred=false
@@ -691,7 +692,7 @@ class StreamService:Service() {
                     lastPictureMs=SystemClock.elapsedRealtime();trafficFrames++;trafficBytes+=info.size
                     encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,info.size)
                     val queuedNs=System.nanoTime()
-                    val deltaUs=outputNs/1000-info.presentationTimeUs
+                    val deltaUs=drainedNs/1000-info.presentationTimeUs
                     val validAge=info.presentationTimeUs>0 && deltaUs in 0..10_000_000L
                     if(validAge){ageSamples++;if(deltaUs>maxOf(40_000L,2_000_000L/currentSpec.fps))slowSamples++}
                     val encUs=if(validAge && deltaUs<=1_000_000L) deltaUs.toInt() else -1
@@ -730,7 +731,7 @@ class StreamService:Service() {
                     if(needsKey && !key) { sourceDrops.incrementAndGet();continue }
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
                     if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false;requestSync.set(false) }
-                    val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get(),outputNs,(outputNs-dequeueStartNs)/1000)
+                    val unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,sendEpoch.get(),outputNs,(drainedNs-dequeueStartNs)/1000)
                     val maxAge=budget.sendQueueNs
                     val oldest=sendQueue.peek()
                     if((oldest!=null && queuedNs-oldest.queuedNs>maxAge) || !sendQueue.offer(unit)) {

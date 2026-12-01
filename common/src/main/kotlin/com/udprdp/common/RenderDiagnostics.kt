@@ -5,7 +5,8 @@ package com.udprdp.common
  * decoder PTS. Bounded and thread-safe; no claim about physical panel scanout.
  * Windows preserve the last timestamp across snapshots, but never across flush.
  */
-class RenderDiagnostics {
+class RenderDiagnostics(private val maxPending:Int=128) {
+    init { require(maxPending in 1..1024) }
     private val pending=LinkedHashMap<Long,Long>()
     private var previousReady=0L
     private var previousRender=0L
@@ -24,12 +25,16 @@ class RenderDiagnostics {
         matched=0;unmatched=0;reordered=0;evicted=0
     }
 
-    @Synchronized fun schedule(ptsUs:Long,readyNs:Long,targetNs:Long) {
+    @Synchronized fun ready(readyNs:Long) {
         if(previousReady>0 && readyNs>previousReady && readyGaps.size<1024)
             readyGaps.add(readyNs-previousReady)
         previousReady=readyNs
+    }
+
+    @Synchronized fun schedule(ptsUs:Long,readyNs:Long,targetNs:Long,recordReady:Boolean=true) {
+        if(recordReady)ready(readyNs)
         pending[ptsUs]=targetNs
-        if(pending.size>128) { pending.remove(pending.keys.first());evicted++ }
+        if(pending.size>maxPending) { pending.remove(pending.keys.first());evicted++ }
     }
 
     @Synchronized fun rendered(ptsUs:Long,renderNs:Long,deliveryNs:Long) {
@@ -50,7 +55,8 @@ class RenderDiagnostics {
     @Synchronized fun snapshot():List<Double?> {
         renderGaps.sort();readyGaps.sort();late.sort();dispatch.sort()
         fun percentile(values:LongSampleWindow,p:Int):Double?=values.percentile(p)?.div(1_000_000.0)
-        val low=renderGaps.slowestOnePercentMean()?.takeIf{it>0}?.let{1_000_000_000.0/it}
+        val low=if(reordered>0 || evicted>0 || unmatched>0)null else
+            renderGaps.slowestOnePercentMean()?.takeIf{it>0}?.let{1_000_000_000.0/it}
         val result=listOf(percentile(renderGaps,50),percentile(renderGaps,95),percentile(renderGaps,99),
             percentile(readyGaps,95),percentile(readyGaps,99),percentile(late,95),
             percentile(dispatch,95),low,matched.toDouble(),unmatched.toDouble(),
