@@ -6,4 +6,4 @@ dependencyResolutionManagement {
     repositories { google(); mavenCentral() }
 }
 rootProject.name = "UDP-RDP"
-include(":common", ":calibration", ":sender", ":receiver")
+include(":common", ":sender", ":receiver")

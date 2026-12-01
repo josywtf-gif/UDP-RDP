@@ -10,7 +10,6 @@ import android.media.projection.*
 import android.os.*
 import android.view.Surface
 import com.udprdp.common.*
-import com.udprdp.calibration.*
 import java.net.*
 import java.nio.ByteBuffer
 import java.util.UUID
@@ -101,12 +100,11 @@ class StreamService:Service() {
     @Volatile private var attachedGeneration=0
     @Volatile private var attachedAtMs=0L
     private var startupRetried=false
-    @Volatile private var peerRxMbps:Int?=null
-    @Volatile private var handshakeRttMs:Long?=null
     @Volatile private var smoothPackets=false
     private data class EncoderChoice(val info:MediaCodecInfo,val mode:VideoMode)
     private var selectedEncoder:EncoderChoice?=null
-    private data class Negotiated(val choice:EncoderChoice,val detail:String,val accepted:List<EncoderChoice>)
+    private data class Negotiated(val choice:EncoderChoice,val detail:String)
+    private data class LockedStreamProfile(val mode:VideoMode,val bitrate:Int)
     @Volatile private var lockedProfile:LockedStreamProfile?=null
     private var configurationInFlight=false
     private val videoSequence=java.util.concurrent.atomic.AtomicLong()
@@ -114,15 +112,15 @@ class StreamService:Service() {
         val i=requireNotNull(options)
         val locked=lockedProfile
         val requested=locked?.mode?.mime ?: i.getStringExtra("codec") ?: "video/avc"
-        val cap=locked?.mode?.let { maxOf(it.width,it.height) } ?: i.getIntExtra("cap",1080)
+        val cap=i.getIntExtra("cap",1080)
         val fps=locked?.mode?.fps ?: i.getIntExtra("fps",60)
-        val codecs=listOf(requested,if(requested=="video/avc") "video/hevc" else "video/avc")
-        val resolutions=listOf(cap,1080,720,480).filter { it<=cap }.distinct()
-        val rates=listOf(fps,90,60,30).filter { it<=fps }.distinct().sortedDescending()
+        val bitrate=locked?.bitrate ?: i.getIntExtra("bitrate",12_000_000).coerceIn(2_000_000,50_000_000)
         val encoders=CodecNegotiation.hardware(true)
         val result=ArrayList<EncoderChoice>()
-        for(limit in resolutions) for(rate in rates) for(mime in codecs) {
-            val scale=min(1.0,limit.toDouble()/max(w,h))
+        val mime=requested
+        val rate=fps
+        val scale=min(1.0,cap.toDouble()/max(w,h))
+        run {
             for(info in encoders.sortedByDescending {
                 CodecNegotiation.performanceScore(it,VideoMode(mime,(w*scale).toInt(),(h*scale).toInt(),rate))
             }) {
@@ -131,7 +129,8 @@ class StreamService:Service() {
                     val vc=info.getCapabilitiesForType(mime).videoCapabilities
                     fun align(value:Double,a:Int)=max(a,(value.toInt()/a)*a)
                     val mode=VideoMode(mime,align(w*scale,vc.widthAlignment),align(h*scale,vc.heightAlignment),rate)
-                    EncoderChoice(info,mode).takeIf { CodecNegotiation.supports(info,mode) }
+                    EncoderChoice(info,mode).takeIf { CodecNegotiation.supports(info,mode) &&
+                        bitrate in vc.bitrateRange.lower..vc.bitrateRange.upper }
                 }.getOrNull() ?: continue
                 if(result.none { it.mode==choice.mode })result.add(choice)
                 // Include other aligned dimensions, but avoid duplicate codec aliases.
@@ -142,7 +141,7 @@ class StreamService:Service() {
     }
     private fun negotiate(w:Int,h:Int):Negotiated {
         val available=offers(w,h)
-        check(available.isNotEmpty()) { "Нет совместимого аппаратного кодера" }
+        check(available.isNotEmpty()) { "Аппаратный кодер не поддерживает выбранные параметры. Выберите другой пресет или кодек." }
         val target=requireNotNull(host)
         val nonce=UUID.randomUUID().toString()
         val modes=org.json.JSONArray()
@@ -165,39 +164,13 @@ class StreamService:Service() {
                     reply.optString("nonce")!=nonce || reply.optInt("wire")!=Wire.VERSION ||
                     reply.optInt("capSchema")!=CodecNegotiation.SCHEMA)continue
                 val accepted=reply.optJSONArray("accepted") ?: continue
-                peerRxMbps=reply.optInt("rxLinkMbps",-1).takeIf { it>0 }
-                handshakeRttMs=(SystemClock.elapsedRealtime()-lastSend).takeIf { it in 0..250 }
                 val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
                 val acceptedIndices=available.indices.filter { it in indices }
-                val locked=lockedProfile
-                val choice=if(locked!=null) {
-                    acceptedIndices.firstOrNull { index ->
-                        val m=available[index].mode
-                        m.mime==locked.mode.mime && m.fps==locked.mode.fps &&
-                            kotlin.math.abs(maxOf(m.width,m.height)-minOf(maxOf(w,h),maxOf(locked.mode.width,locked.mode.height)))<=32
-                    } ?: error("Зафиксированный профиль не поддерживается при новом размере экрана")
-                } else if(options?.getBooleanExtra("autoProfile",false)==true && acceptedIndices.isNotEmpty()) {
-                    val refresh=reply.optDouble("refreshHz",60.0).coerceIn(24.0,240.0)
-                    val panel=reply.optInt("displayLong",1080).coerceIn(480,4096)
-                    val targetFps=if(refresh>=50)60 else 30
-                    val targetLong=if(panel>=1440 && refresh>=50 && max(w,h)>=1440)1440 else minOf(1080,panel)
-                    acceptedIndices.maxByOrNull { index ->
-                        val m=available[index].mode
-                        val size=max(m.width,m.height)
-                        val sizePenalty=kotlin.math.abs(size-targetLong)/8 + if(size>targetLong+32)100 else 0
-                        -kotlin.math.abs(m.fps-targetFps)*12-sizePenalty+if(m.mime=="video/avc")1 else 0
-                    } ?: error("Нет общего аппаратного режима")
-                } else {
-                    val i=requireNotNull(options)
-                    val requestedMime=i.getStringExtra("codec") ?: "video/avc"
-                    val requestedFps=i.getIntExtra("fps",60)
-                    val requestedLong=minOf(maxOf(w,h),i.getIntExtra("cap",1080))
-                    acceptedIndices.firstOrNull { index ->
-                        val m=available[index].mode
-                        m.mime==requestedMime && m.fps==requestedFps && kotlin.math.abs(maxOf(m.width,m.height)-requestedLong)<=32
-                    } ?: error("Устройства не поддерживают ручной профиль. Выберите Авто или измените настройки.")
-                }
-                return Negotiated(available[choice],"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice",acceptedIndices.map{available[it]})
+                // All offered modes have the requested codec, FPS and long-edge cap.
+                // Only codec-required alignment may differ; no quality fallback.
+                val choice=acceptedIndices.firstOrNull()
+                    ?: error("Приёмник не поддерживает выбранные параметры. Выберите другой пресет или кодек.")
+                return Negotiated(available[choice],"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice")
             }
         }
         error("Нет подтверждения совместимых видеорежимов от приёмника")
@@ -210,34 +183,12 @@ class StreamService:Service() {
         configurationInFlight=true
         val serial=++configurationSerial
         val requestedAt=SystemClock.elapsedRealtime()
-        thread(name="preflight-config") {
+        thread(name="codec-negotiation") {
             val result=runCatching {
                 val negotiated=negotiate(w,h)
-                val previous=lockedProfile
-                if(previous!=null) Triple(negotiated.choice,previous,negotiated.detail)
-                else {
-                    val i=requireNotNull(options)
-                    val auto=i.getBooleanExtra("autoProfile",false)
-                    val ceiling=i.getIntExtra("bitrate",14_000_000).coerceIn(2_000_000,50_000_000)
-                    val transport=i.getStringExtra("transport") ?: "native"
-                    // Legacy XOR is retained for existing explicit callers; native
-                    // and TCP have an exact transport-matched preflight.
-                    val testTransport=if(transport=="legacy") "native" else transport
-                    val measured=CalibrationController(requireNotNull(host),session,testTransport,
-                        i.getBooleanExtra("videoQos",false),receiverOptions.wifiHigh,
-                        {active.get()}, {if(active.get())startupStatus=it},
-                        {message -> sessionReport?.noteEncoder(message,generation+1)}).run(ceiling)
-                    val profile=ProfileSelector.select(negotiated.accepted.map{it.mode},negotiated.choice.mode,
-                        ceiling,measured.videoBudget,auto)
-                    val choice=negotiated.accepted.first{it.mode==profile.mode}
-                    val range=choice.info.getCapabilitiesForType(choice.mode.mime).videoCapabilities.bitrateRange
-                    val bitrate=minOf(profile.bitrate,range.upper)
-                    require(bitrate>=range.lower && (!auto || bitrate>=ProfileSelector.minimum(choice.mode)) &&
-                        (auto || bitrate==profile.bitrate)) { "Кодер не поддерживает выбранный битрейт" }
-                    val fixed=profile.copy(bitrate=bitrate)
-                    Triple(choice,fixed,negotiated.detail+"; preflightPayload="+measured.stablePayloadRate+
-                        "; videoBudget="+measured.videoBudget+"; locked="+fixed+"; transport="+testTransport)
-                }
+                val bitrate=lockedProfile?.bitrate ?: requireNotNull(options).getIntExtra("bitrate",12_000_000).coerceIn(2_000_000,50_000_000)
+                val profile=LockedStreamProfile(negotiated.choice.mode,bitrate)
+                Triple(negotiated.choice,profile,negotiated.detail)
             }
             handler.post {
                 configurationInFlight=false
@@ -250,7 +201,7 @@ class StreamService:Service() {
                     selectedEncoder=choice
                     startupStatus="Подготовка видео…"
                     sessionReport?.noteEncoder("Negotiation "+detail+"; mode="+choice.mode+
-                        "; lockedBitrate="+profile.bitrate+"; preflightMs="+(SystemClock.elapsedRealtime()-requestedAt),generation+1)
+                        "; lockedBitrate="+profile.bitrate+"; negotiationMs="+(SystemClock.elapsedRealtime()-requestedAt),generation+1)
                     runCatching {
                         reconfigure(w,h,"negotiated_fixed")
                         if(!controlStarted) { controlStarted=true;startControl();restartAudio() }

@@ -35,7 +35,6 @@ class MainActivity: Activity() {
     private lateinit var low: Switch
     private lateinit var noB: Switch
     private lateinit var realtime: Switch
-    private lateinit var adaptive: Switch
     private lateinit var qpGuard: Switch
     private lateinit var encoderHeadroom: Switch
     private lateinit var asyncEncoder: Switch
@@ -254,6 +253,7 @@ class MainActivity: Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         updater = Updater(this, "UDP-RDP-sender.apk")
+        migrateQualitySettings()
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         // Center the entire page on wider phone/tablet windows without stretching cards.
         screen = object : LinearLayout(this) {
@@ -304,13 +304,9 @@ class MainActivity: Activity() {
         profile.full(summary)
         profile.space(10)
         val profiles = line()
-        listOf("Авто", "Стабильный", "Качество").forEachIndexed { index, name ->
-            val choice = button(name) {
-                when (index) {
-                    0 -> preset(0, 1, 14)
-                    1 -> preset(1, 1, 12)
-                    else -> preset(0, 0, 18)
-                }
+        StreamQualityPreset.entries.forEachIndexed { index, preset ->
+            val choice = button(preset.label) {
+                applyPreset(preset)
                 refreshSummary()
             }.apply { textSize = 12f; minWidth = 0; minimumWidth = 0; setPadding(dp(3), dp(8), dp(3), dp(8)) }
             presetButtons.add(choice)
@@ -331,13 +327,13 @@ class MainActivity: Activity() {
         options.space(10)
         val video = section(options, "Видео", "Кодек, разрешение, FPS и битрейт", true)
         codec = spinner(video, "Аппаратный кодек", supported.map { if (it == "video/avc") "H.264 / AVC" else "H.265 / HEVC" }, "codec")
-        resolution = spinner(video, "Разрешение (длинная сторона)", listOf("Оригинал ≤ 1440", "1080", "720"), "resolution", 0)
+        resolution = spinner(video, "Разрешение (длинная сторона)", listOf("1440", "1080", "720"), "resolution", 1)
         fps = spinner(video, "Частота кадров", listOf("30", "60", "90", "120"), "fps", 1)
         val rate = label("", 16f, Color.WHITE, true)
         video.full(rate)
         bitrate = SeekBar(this).apply {
             max = 48
-            progress = prefs.getInt("bitrate_v3", 14).coerceIn(2, 50) - 2
+            progress = prefs.getInt("bitrate_v3", 12).coerceIn(2, 50) - 2
             rate.text = "Битрейт: " + (progress + 2) + " Мбит/с"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
@@ -350,9 +346,6 @@ class MainActivity: Activity() {
         }
         video.full(bitrate)
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
-        adaptive = toggle(video, "Автоподбор качества перед стартом", "preflight_auto_v1",
-            prefs.getInt("resolution",0)==0 && prefs.getInt("fps",1)==1 && prefs.getInt("bitrate_v3",14)==14 && prefs.getInt("transport_v4",0)==0)
-        adaptive.setOnCheckedChangeListener { _, _ -> refreshSummary() }
 
         val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
         key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с (игровой)", "20 с", "30 с", "60 с"), "key_interval_v4", 4)
@@ -464,7 +457,7 @@ class MainActivity: Activity() {
             .getOrElse(transport.selectedItemPosition) { "—" }
         summary.text = "$res · $rate FPS · $coding\n${bitrate.progress + 2} Мбит/с · $network"
         val chosen = selectedProfile()
-        if (chosen == 0) summary.text = "Авто · проверка сети перед стартом\n"+res+" · до "+rate+" FPS · фиксированное качество"
+        // A custom combination is displayed normally, with no preset highlighted.
         presetButtons.forEachIndexed { index, choice -> setButtonStyle(choice, chosen == index) }
     }
     private fun refreshConnection() {
@@ -545,20 +538,32 @@ class MainActivity: Activity() {
     override fun onBackPressed() {
         if (page != 0) showPage(0) else super.onBackPressed()
     }
-    private fun selectedProfile():Int = when {
-        ::adaptive.isInitialized && adaptive.isChecked -> 0
-        resolution.selectedItemPosition == 1 && fps.selectedItemPosition == 1 && bitrate.progress + 2 == 12 -> 1
-        resolution.selectedItemPosition == 0 && fps.selectedItemPosition == 0 && bitrate.progress + 2 == 18 -> 2
-        else -> -1
+    private fun selectedProfile():Int = StreamQualityPreset.entries.indexOfFirst {
+        it.resolutionIndex==resolution.selectedItemPosition && it.fpsIndex==fps.selectedItemPosition && it.mbps==bitrate.progress+2
     }
-    private fun preset(res:Int,rate:Int,mbps:Int) {
-        resolution.setSelection(res); fps.setSelection(rate); bitrate.progress=mbps-2
-        mode.setSelection(0); transport.setSelection(0); adaptive.isChecked=(res==0 && rate==1 && mbps==14); key.setSelection(4); low.isChecked=true; noB.isChecked=true; realtime.isChecked=true
-        tvLow.isChecked=true; tvSurface.isChecked=true; tvBalanced.isChecked=mbps!=12
-        encoderHeadroom.isChecked=false; asyncEncoder.isChecked=false; videoQos.isChecked=false; qpGuard.isChecked=true
-        val preferred=supported.indexOf(if(mbps==18) "video/hevc" else "video/avc")
-        if(preferred>=0)codec.setSelection(preferred)
+    private fun applyPreset(preset:StreamQualityPreset) {
+        // Presets only set quality. Keep codec, transport, sound and latency
+        // preferences chosen independently by the user.
+        resolution.setSelection(preset.resolutionIndex)
+        fps.setSelection(preset.fpsIndex)
+        bitrate.progress=preset.mbps-2
         save()
+    }
+    private fun migrateQualitySettings() {
+        if(prefs.getBoolean("fixed_presets_v1",false))return
+        val res=prefs.getInt("resolution",0)
+        val rate=prefs.getInt("fps",1)
+        val mbps=prefs.getInt("bitrate_v3",14)
+        val oldDefault=res==0 && rate==1 && mbps==14
+        val oldQuality=res==0 && rate==0 && mbps==18
+        val edit=prefs.edit().remove("preflight_auto_v1").remove("adaptive_native_v3")
+        val next=when {
+            !prefs.contains("resolution") || oldDefault -> StreamQualityPreset.BALANCE
+            oldQuality -> StreamQualityPreset.QUALITY
+            else -> null
+        }
+        if(next!=null)edit.putInt("resolution",next.resolutionIndex).putInt("fps",next.fpsIndex).putInt("bitrate_v3",next.mbps)
+        edit.putBoolean("fixed_presets_v1",true).apply()
     }
     private fun captureIntent():Intent =
         if(Build.VERSION.SDK_INT>=34) projection.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
@@ -567,7 +572,7 @@ class MainActivity: Activity() {
         prefs.edit().remove("ip").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
-            .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("async_encoder",asyncEncoder.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("preflight_auto_v1",adaptive.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
+            .putBoolean("encoder_headroom",encoderHeadroom.isChecked).putBoolean("async_encoder",asyncEncoder.isChecked).putBoolean("probe_baseline",probeBaseline.isChecked).putBoolean("qp_guard",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
             .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
@@ -606,13 +611,13 @@ class MainActivity: Activity() {
         val address=pendingAddress ?: return
         if(supported.isEmpty()) { pendingAddress=null;refreshConnection();return }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
-            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("autoProfile",selectedProfile()==0)
+            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address)
             .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("cap",listOf(1440,1080,720)[resolution.selectedItemPosition])
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("probeBaseline",probeBaseline.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("adaptive",false).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
-            .putExtra("tvBalanced",selectedProfile()==0 || tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
+            .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
             .putExtra("saveReport",saveReport.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
