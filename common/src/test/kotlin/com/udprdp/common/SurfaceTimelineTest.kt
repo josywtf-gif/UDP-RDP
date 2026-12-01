@@ -9,7 +9,7 @@ class SurfaceTimelineTest {
         val now=1_000_000_000L
         assertEquals(now,p.target(now,now))
         assertEquals(now+10_000_000L,p.target(now+6_000_000L,now+10_000_000L))
-        assertEquals(now+10_000_000L,p.target(now+7_000_000L,now+7_000_000L))
+        assertEquals(now+10_000_001L,p.target(now+7_000_000L,now+7_000_000L))
         assertEquals(now+20_000_000L,p.target(now+20_000_000L,now+20_000_000L))
     }
     @Test fun resetDiscardsOldGenerationReservation() {

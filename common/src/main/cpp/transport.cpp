@@ -24,7 +24,7 @@ namespace {
 using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 constexpr size_t HEADER=40, MAX_FRAME=4*1024*1024;
-constexpr size_t MAX_PENDING_FRAMES=16;
+constexpr size_t MAX_PENDING_FRAMES=16, MAX_PENDING_BYTES=32*1024*1024;
 constexpr size_t RX_BATCH=16, TX_BATCH=8;
 constexpr auto QUEUED_DATAGRAM_GRACE=8ms;
 // Recovery-only deadlines: clean frames still leave immediately.
@@ -198,6 +198,7 @@ struct Engine {
     std::vector<uint8_t> rxScratch;
     static constexpr size_t CACHE_BYTES=8*1024*1024;
     size_t cachedPendingBytes=0;
+    bool memoryPressure=false;
     std::unique_ptr<Pending> acquirePending(uint32_t id,uint32_t flags,uint32_t total,uint64_t pts,int32_t enc,uint32_t crc){
         if(freePending.empty())return std::make_unique<Pending>(id,flags,total,pts,enc,crc);
         auto p=std::move(freePending.back());freePending.pop_back();cachedPendingBytes-=p->reservedBytes();
@@ -456,7 +457,19 @@ struct Engine {
         // Never clear complete successors just because a gap spans eight IDs.
         // receiveUdp calls nextFrame after each packet, keeping this map bounded.
         auto it=pending.find(id);
-        if(it==pending.end())it=pending.emplace(id,acquirePending(id,flags,total,pts,enc,checksum)).first;
+        if(it==pending.end()){
+            size_t occupied=0;
+            for(const auto& item:pending) {
+                occupied+=item.second->reservedBytes();
+                if(item.second->verifiedFrame)occupied+=item.second->verifiedFrame->data.capacity();
+            }
+            const size_t needed=size_t(count)*sizeof(rs::Shard)+size_t((count+k-1)/k)*sizeof(Group);
+            // Bound in-flight assemblies even within a large receive batch.
+            if(pending.size()>=MAX_PENDING_FRAMES || needed>MAX_PENDING_BYTES || occupied>MAX_PENDING_BYTES-needed){memoryPressure=true;return;}
+            auto p=acquirePending(id,flags,total,pts,enc,checksum);
+            if(p->reservedBytes()>MAX_PENDING_BYTES-occupied){memoryPressure=true;return;}
+            it=pending.emplace(id,std::move(p)).first;
+        }
         pendingMax=std::max<int64_t>(pendingMax,pending.size());
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
@@ -487,7 +500,7 @@ struct Engine {
             }
             lastDeliveredPts=f->pts;lastDeliveredId=f->id;
             if(firstDelivered<0)firstDelivered=f->id;
-            lastDelivered=f->id;return f;
+            lastDelivered=f->id;memoryPressure=false;return f;
         }
         auto best=pending.end();
         for(auto p=pending.begin();p!=pending.end();++p){
@@ -552,7 +565,7 @@ struct Engine {
         // The map is bounded by the number of assemblies, not the numerical ID
         // distance. Under pressure skip only to the oldest available successor;
         // retain all other assemblies, including complete reference pictures.
-        const bool pressure=pending.size()>=MAX_PENDING_FRAMES&&best!=pending.end();
+        const bool pressure=(pending.size()>=MAX_PENDING_FRAMES||memoryPressure)&&best!=pending.end();
         if(pressure||(allowSkip&&(expired||gapExpired))){
             const bool partial=it!=pending.end();
             const uint32_t next=best!=pending.end()?best->first:expected+1;
@@ -564,7 +577,7 @@ struct Engine {
                 if(partial)partialExpired++;
                 missingSkipped+=skipped-(partial?1:0);
             }
-            expected=next;gap={};losses+=skipped;
+            expected=next;gap={};losses+=skipped;memoryPressure=false;
             // Do not turn a non-expiring drain pass into an expiring pass.
             return nextFrame(allowSkip,queuedDatagrams);
         }

@@ -21,7 +21,8 @@ class MainActivity:Activity() {
     private lateinit var discovery:Discovery
     private lateinit var updater:Updater
     private var receiverOptions=ReceiverOptions()
-    private var control:DatagramSocket?=null
+    @Volatile private var control:DatagramSocket?=null
+    private val controlEpoch=java.util.concurrent.atomic.AtomicInteger()
     private val active=AtomicBoolean(false)
     @Volatile private var session:String?=null
     private var rejected:String?=null
@@ -94,7 +95,7 @@ class MainActivity:Activity() {
     private var probeOnly=false
     private var cachedDecoder=""
     private val decoderPrefs by lazy { getSharedPreferences("decoder_compatibility",MODE_PRIVATE) }
-    private fun decoderKey(s:StreamSpec) = "stable3|${Build.FINGERPRINT}|${s.codec}|${s.width}x${s.height}|${s.fps}|${receiverOptions.low}|${receiverOptions.surface}"
+    private fun decoderKey(s:StreamSpec) = "stable4|${Build.FINGERPRINT}|${s.codec}|${s.width}x${s.height}|${s.fps}|${receiverOptions.low}|${receiverOptions.surface}"
     private fun updateRecovery() {
         if(session==null)return
         val now=SystemClock.elapsedRealtime()
@@ -106,7 +107,7 @@ class MainActivity:Activity() {
         // one bounded, independent compatibility trial per session.
         val callback=player?.lastCallbackMs ?: 0L
         val rx=player?.lastRxMs ?: 0L
-        val mismatch=VideoPresentationPolicy.callbackSilent(now,callback,rendered,rx) &&
+        val mismatch=player?.reliableCallbacks==true && VideoPresentationPolicy.callbackSilent(now,callback,rendered,rx) &&
             !sourceBlocked && !probeOnly && !state.recovering && !presentationRetryUsed && runtimeAttempts<2
         if(!mismatch)presentationMismatchSince=0L
         else if(presentationMismatchSince==0L)presentationMismatchSince=now
@@ -150,7 +151,7 @@ class MainActivity:Activity() {
         if(!state.recovering && rendered>0 && current!=null && working.isNotBlank() && working!=cachedDecoder) {
             cachedDecoder=working;decoderPrefs.edit().putString(decoderKey(current),working).apply()
         }
-        if(current!=null && player!=null && receiverOptions.overlay && now-diagnosticAt>=2000L) {
+        if(current!=null && player!=null && now-diagnosticAt>=2000L) {
             diagnosticAt=now
             val detail="rxAge=${if(player.lastRxMs>0)now-player.lastRxMs else -1}; inAge=${if(player.lastInputMs>0)now-player.lastInputMs else -1}; decodedAge=${if(player.lastDecodedMs>0)now-player.lastDecodedMs else -1}; releaseAge=${if(rendered>0)now-rendered else -1}; callbackAge=${if(player.lastCallbackMs>0)now-player.lastCallbackMs else -1}; flush=${player.flushCount}; surface=${output?.isValid}; format=${player.outputFormatInfo.take(120)}"
             reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("detail",detail))
@@ -177,7 +178,7 @@ class MainActivity:Activity() {
     }
     override fun onStop() {
         stopSession(true)
-        handler.removeCallbacks(watchdog); active.set(false); control?.close(); discovery.stop()
+        handler.removeCallbacks(watchdog); active.set(false); controlEpoch.incrementAndGet(); control?.close();control=null; discovery.stop()
         replyWorker.queue.clear()
         super.onStop()
     }
@@ -205,13 +206,17 @@ class MainActivity:Activity() {
         setContentView(root);update.requestFocus()
     }
     private fun startControl() {
+        val token=controlEpoch.incrementAndGet()
         thread(name="receiver-control") {
+            var local:DatagramSocket?=null
             try {
                 val s=Wire.socket(Wire.CONTROL)
+                local=s
+                if(!active.get() || controlEpoch.get()!=token)return@thread
                 control=s
                 val b=ByteArray(4096)
                 val decoders=runCatching { CodecNegotiation.hardware(false) }.getOrDefault(emptyList())
-                while(active.get() && !s.isClosed) {
+                while(active.get() && controlEpoch.get()==token && !s.isClosed) {
                     val p=DatagramPacket(b,b.size)
                     try { s.receive(p) } catch(_:SocketTimeoutException) { continue } catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50);continue }
                     val j=Wire.parse(b,p.length) ?: continue
@@ -240,8 +245,8 @@ class MainActivity:Activity() {
                     handler.post { if(active.get() && control===s) onControl(j,from,arrivedUs) }
                 }
             } catch(e:Exception) {
-                if(active.get()) android.util.Log.e("UDP-RDP","Control socket",e)
-            }
+                if(active.get() && controlEpoch.get()==token) android.util.Log.e("UDP-RDP","Control socket",e)
+            } finally { local?.close() }
         }
     }
     // One bounded reply worker instead of creating a thread for every
@@ -300,7 +305,7 @@ class MainActivity:Activity() {
         probeOnly=j.optBoolean("probeOnly",false)
         sourceBlocked=j.optBoolean("sourceBlocked",false)
         val player=playback
-        recovery.heartbeat(now,if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly,j.optLong("ackSilenceMs",0),j.optBoolean("sourceBlocked",false))
+        recovery.heartbeat(now,if(j.has("sourceSeq"))j.optLong("sourceSeq") else if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly,j.optLong("ackSilenceMs",0),j.optBoolean("sourceBlocked",false))
         updateRecovery()
         if(session!=id)return
         playback?.let { p ->
@@ -310,7 +315,7 @@ class MainActivity:Activity() {
             if(p.ready) {
                 reply("ack",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
                     .put("decoderInfo",(decoderHistory+" "+p.decoderInfo).trim().takeLast(480))
-                    .put("recovering",recoveryVisible)
+                    .put("recovering",recoveryVisible).put("audioReady",sessionAudio?.playing==true)
                     .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
                 val now=SystemClock.elapsedRealtime()
                 if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){

@@ -38,6 +38,7 @@ class SessionAudio(private val host:InetAddress) {
     val audioStarveFrames=AtomicInteger()
     val audioBudgetFrames=AtomicInteger()
     val audioStartCount=AtomicInteger()
+    @Volatile var playing=false;private set
     @Volatile private var wanted=false
     @Volatile private var closed=false
     @Volatile private var socket:DatagramSocket?=null
@@ -50,12 +51,12 @@ class SessionAudio(private val host:InetAddress) {
         if(!enabled){retryAt=0L;socket?.close()}
         lifecycle.execute {
             if(!wanted || closed || socket?.isClosed==true) {
-                socket?.close();worker?.join();worker=null
+                socket?.close();worker?.join(750);if(worker?.isAlive==true)return@execute;worker=null
             }
             if(wanted && !closed && worker?.isAlive!=true)worker=thread(name="audio-render"){run()}
         }
     }
-    fun close(){closed=true;wanted=false;socket?.close();lifecycle.execute{worker?.join();worker=null}}
+    fun close(){closed=true;wanted=false;socket?.close();lifecycle.execute{worker?.join(750);if(worker?.isAlive!=true)worker=null}}
     private fun updatePeak(counter:AtomicInteger,q:Int) {
         while(true){val old=counter.get();if(q<=old||counter.compareAndSet(old,q))return}
     }
@@ -174,7 +175,7 @@ class SessionAudio(private val host:InetAddress) {
                     }
                 }
                 if(!started && q>0 && (q>=target || now-primeAt>=40_000_000L)) {
-                    t.play();started=true;primeAt=0L;audioStartCount.incrementAndGet()
+                    t.play();started=true;playing=true;primeAt=0L;audioStartCount.incrementAndGet()
                 }
                 val total=q+remaining/4+queue.frames
                 updatePeak(audioTrackPeak,q);updatePeak(audioQueuePeak,total)
@@ -205,7 +206,7 @@ class SessionAudio(private val host:InetAddress) {
             }
         } catch(e:Exception) { if(wanted && !closed){retryAt=SystemClock.elapsedRealtime()+1000L;Log.w("UDP-RDP","Audio playback",e)} }
         finally {
-            local?.close();receiver?.join()
+            playing=false;local?.close();receiver?.join(750)
             if(socket===local)socket=null
             audioRate.set(48000);audioTrackBuffer.set(0);audioTargetFrames.set(0);audioSoftRate.set(48000);audioBudgetFrames.set(0)
             runCatching{track?.stop()};runCatching{track?.release()}

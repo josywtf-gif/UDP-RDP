@@ -3,7 +3,6 @@ package com.udprdp.receiver
 import android.media.*
 import android.os.*
 import android.view.Surface
-import android.view.Choreographer
 import com.udprdp.common.*
 import java.net.*
 import java.nio.ByteBuffer
@@ -36,6 +35,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile var lastDecodedMs=0L;private set
     @Volatile var flushCount=0;private set
     @Volatile var lastCallbackMs=0L;private set
+    @Volatile var reliableCallbacks=false;private set
     @Volatile private var nativeHandle:NativeVideo?=null
     @Volatile var outputFormatInfo="";private set
     @Volatile private var firstReleaseAt=0L
@@ -109,7 +109,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
                     decoderLowLatency=hints.lowLatency && runCatching { info.getCapabilitiesForType(spec.codec).isFeatureSupported("low-latency") }.getOrDefault(false)
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; interactiveBudgetMs=8; localSurfaceClock=${spec.isNativeUdp && !compatibility && !runtimeFallback}; interactiveMicroPacing=${!balanced && low && spec.isNativeUdp && spec.fps>=50 && !compatibility && !runtimeFallback}; localDecoderPts=${spec.isNativeUdp}; advertisedLowLatency=$decoderLowLatency"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; singlePacer=true; localSurfaceClock=true; localDecoderPts=${spec.transport!="legacy"}; advertisedLowLatency=$decoderLowLatency"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -146,25 +146,18 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val audioTrackPerformance get()=sessionAudio.audioTrackPerformance
     private val audioRateSupported get()=sessionAudio.audioRateSupported
     private var vt:Thread?=null
-    private val vsync=AtomicLong()
     @Volatile private var currentRefreshRate=refreshRate
-    private var lastRefreshCheck=0L
     private val main=Handler(Looper.getMainLooper())
-    private val frameCallback=object:Choreographer.FrameCallback {
-        override fun doFrame(frameTimeNanos:Long) {
-            if(active.get()) {
-                if(frameTimeNanos-lastRefreshCheck>=250_000_000L) {
-                    lastRefreshCheck=frameTimeNanos
-                    currentRefreshRate=runCatching { displayRefresh() }.getOrDefault(currentRefreshRate)
-                }
-                vsync.set(frameTimeNanos)
-                Choreographer.getInstance().postFrameCallback(this)
-            }
+    private val refreshTask=object:Runnable {
+        override fun run() {
+            if(!active.get())return
+            currentRefreshRate=runCatching { displayRefresh() }.getOrDefault(currentRefreshRate)
+            main.postDelayed(this,500)
         }
     }
     fun start() {
         active.set(true)
-        if(balanced || (low && spec.isNativeUdp)) main.post { if(active.get()) Choreographer.getInstance().postFrameCallback(frameCallback) }
+        main.post(refreshTask)
         lifecycle.execute {
             if(!active.get())return@execute
             if(lifecyclePoisoned){error(IllegalStateException("Предыдущий аппаратный декодер не завершился"));return@execute}
@@ -180,7 +173,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     }
     fun close(after:()->Unit={}) {
         active.set(false);ready=false;nativeHandle?.cancel();video?.close()
-        main.post { Choreographer.getInstance().removeFrameCallback(frameCallback) }
+        main.removeCallbacks(refreshTask)
         lifecycle.execute {
             // Joining is off the UI thread. The worker releases its own codec
             // only after input/output threads have exited.
@@ -273,17 +266,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
                 val pacer=FramePacer(spec.fps,refreshRate)
-                val slots=RenderSlotGate()
-                val interactive=InteractivePacer(spec.fps)
+
                  val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1
                 var pacedSerial=-1
-                var lastHint=0f
-                var candidateHint=0f
-                var candidateSince=0L
-                var lastHintAt=0L
-                var previousRefresh=refreshRate
-                var cadenceCandidate=spec.fps<=35;var cadenceSince=0L;var filmMode=spec.fps<=35
                 fun drainPicture():Boolean {
                         if(!active.get() || !workers.get())return false
                         var worked=false
@@ -320,8 +306,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val latest=picture.index;val pts=picture.pts;val m=picture.meta;val inputNs=picture.inputNs
                                     val now=System.nanoTime()
                                     if(pacedEpoch!=m.epoch || pacedSerial!=picture.serial) {
-                                        pacer.reset();slots.reset();interactive.reset();surfaceTimeline.reset();pacingTiming.reset();renderTiming.reset()
-                                        candidateHint=0f;candidateSince=now;pacedEpoch=m.epoch;pacedSerial=picture.serial
+                                        pacer.reset();surfaceTimeline.reset();pacingTiming.reset();renderTiming.reset()
+                                        pacedEpoch=m.epoch;pacedSerial=picture.serial
                                     }
                                     val sourcePts=if(m.sourcePtsUs>0) m.sourcePtsUs else pts
                                     val offsetForPacing=clockOffsetUs
@@ -331,61 +317,15 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     // capture timestamp or a locally delayed decoder output.
                                     val late=captureAge in 75_000L..2_000_000L || now-m.arrivalNs>=35_000_000L
                                     renderTiming.ready(now)
-                                    val hz=currentRefreshRate
-                                    if(!previousRefresh.isFinite() || !hz.isFinite() || abs(hz-previousRefresh)>0.5f) {
-                                        slots.reset();previousRefresh=hz
-                                    }
-                                    pacer.updateRefreshRate(hz)
-                                    // Fast sources use bounded PTS timing rather than
-                                    // always-direct release or a second software VSync slot.
-                                    // Film sources may still use the real display phase.
-                                    val timing=PlaybackTimingPolicy.choose(spec.fps,pacer.estimatedFps,
-                                        decoderLowLatency,vsync.get(),budget.pacingBudget(captureAge,now-m.arrivalNs))
-                                    val phase=timing.phaseNs
-                                    val remaining=timing.budgetNs
-                                    // A negotiated 60 fps is a ceiling, not the actual source cadence.
-                                    val slowSource=spec.fps<=35 || pacer.estimatedFps in 20f..35f
-                                    if(slowSource!=cadenceCandidate){cadenceCandidate=slowSource;cadenceSince=now}
-                                    if(now-cadenceSince>=750_000_000L)filmMode=cadenceCandidate
-                                    // Compatibility mode deliberately uses the simple direct
-                                    // path, with local input PTS, instead of timed micro-pacing.
-                                    val directFallback=spec.isNativeUdp && (compatibility || runtimeFallback)
-                                    val usePtsPacing=!directFallback && (balanced || (low && spec.isNativeUdp && filmMode))
-                                    val microPacing=!directFallback && !usePtsPacing && low && spec.isNativeUdp && spec.fps>=50
-                                    // FramePacer observes cadence in direct mode only. Interactive
-                                    // playback has one PTS target, without a software VSync slot.
-                                    val proposed=pacer.target(now,sourcePts,phase,usePtsPacing,late,remaining)
-                                    val requestedTarget=when {
-                                        microPacing -> interactive.target(now,sourcePts,remaining,late)
-                                        else -> {
-                                            interactive.reset()
-                                            if(pacer.lastDirect || proposed<=now+1_000_000L)now
-                                            else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
-                                        }
-                                    }
-                                    // The boolean overload forwards remote PTS to Surface.
-                                     // Native UDP uses the receiver monotonic clock for all pictures.
-                                     val localTimeline=spec.isNativeUdp && !compatibility && !runtimeFallback
-                                     val target=if(localTimeline)surfaceTimeline.target(now,requestedTarget) else requestedTarget
-                                     val timed=target>now+1_000_000L
-                                    val conflict=!microPacing && !pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
+                                    pacer.updateRefreshRate(currentRefreshRate)
+                                    // Gaming uses immediate local-clock submission. Only an
+                                    // explicitly selected balanced mode adds bounded PTS pacing.
+                                    val paced=balanced && !compatibility && !runtimeFallback
+                                    val remaining=budget.pacingBudget(captureAge,now-m.arrivalNs)
+                                    val proposed=pacer.target(now,sourcePts,0L,paced,late,remaining)
+                                    val target=surfaceTimeline.target(now,if(paced)proposed else now)
+                                    val timed=target>now+1_000_000L
                                     sourceCadence.set(pacer.estimatedFps.toInt())
-
-                                    if(balanced) {
-                                        val hint=pacer.estimatedFps
-                                        if(hint!=candidateHint) { candidateHint=hint;candidateSince=now }
-                                        // Don't withdraw a stable hint on a transient cadence
-                                        // outlier, and don't repeatedly switch refresh modes.
-                                        if(Build.VERSION.SDK_INT>=30 && hint>0f && hint!=lastHint &&
-                                            now-candidateSince>=1_000_000_000L && now-lastHintAt>=2_000_000_000L) {
-                                            lastHint=hint;lastHintAt=now
-                                            main.post { if(active.get() && surface.isValid)runCatching {
-                                                if(Build.VERSION.SDK_INT>=31)surface.setFrameRate(hint,Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
-                                                else surface.setFrameRate(hint,Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
-                                                android.util.Log.i("UDP-RDP","Source cadence=$hint; display=$currentRefreshRate; adaptive pacing")
-                                            } }
-                                        }
-                                    }
                                     val didRelease=synchronized(codecLock) {
                                         if(picture.serial!=codecSerial)false // flush already reclaimed the index
                                         else if(m.epoch!=epoch.get() || !active.get() || !workers.get()) {
@@ -396,7 +336,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                                     d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();false
                                                 } else {
                                                     renderTiming.schedule(pts,now,target,recordReady=false)
-                                                    if(timed || localTimeline)d.releaseOutputBuffer(latest,target) else d.releaseOutputBuffer(latest,true)
+                                                    d.releaseOutputBuffer(latest,target)
                                                     true
                                                 }
                                             }
@@ -406,9 +346,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     if(!didRelease)return true
                                     renderTiming.released(System.nanoTime())
                                     if(timed)timedFrames.incrementAndGet() else directFrames.incrementAndGet()
-                                    if(conflict)slotBypasses.incrementAndGet()
-                                    pacingTiming.add(if(timed)target else now,if(timed)target-now else 0L,pacer.lastBypassed || conflict)
-                                    if(!microPacing && timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
+                                    pacingTiming.add(target,(target-now).coerceAtLeast(0),pacer.lastBypassed)
                                     firstFrameReleased=true
                                     val releaseMs=SystemClock.elapsedRealtime()
                                     if(firstReleaseAt==0L || releaseMs-lastFrameReleasedMs>1000){firstReleaseAt=releaseMs;stableReleases=0}
@@ -483,7 +421,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             if(!key) continue
                             synchronized(codecLock) {
                                 if(unit.epoch!=epoch.get())return@synchronized
-                                if(currentEpoch!=-1) { d.flush();codecSerial++;flushCount++;firstReleaseAt=0L;stableReleases=0;workingDecoder="" }
+                                if(currentEpoch!=-1) { d.flush();codecSerial++;flushCount++;firstReleaseAt=0L;stableReleases=0;workingDecoder="";reliableCallbacks=false;lastCallbackMs=0L }
                                 metadata.clear();inputTimes.clear()
                             }
                             if(unit.epoch!=epoch.get())continue
@@ -493,7 +431,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(!key && System.nanoTime()-unit.arrivalNs>maxQueueAgeNs) { recover(unit.epoch); continue }
                         // Metadata is bounded even when a vendor decoder silently swallows frames.
                         if(synchronized(codecLock) { metadata.size>=16 }) { recover(unit.epoch); continue }
-                        val pts=VideoPresentationPolicy.decoderPts(lastPts,unit.frame.ptsUs,unit.arrivalNs,spec.isNativeUdp)
+                        val pts=VideoPresentationPolicy.decoderPts(lastPts,unit.frame.ptsUs,unit.arrivalNs,!legacy)
                         lastPts=pts
                         val payload=unit.payload
                         var prefix:ByteArray?=null
@@ -679,6 +617,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     fun value(sum:Long,n:Int):Double?=if(n>0) sum.toDouble()/n/1000.0 else null
                     val poolStats=rxPool.stats()
                     val renderStats=renderTiming.snapshot()
+                    if((renderStats.getOrNull(12) ?: 0.0)>=98.0 && (renderStats.getOrNull(8) ?: 0.0)>=20.0)reliableCallbacks=true
                     report(text,elapsed,listOf(
                         rx*1000.0/elapsed,sub*1000.0/elapsed,r*1000.0/elapsed,
                         value(enc,en),value(d,r),value(ms,r),value(end,endN),

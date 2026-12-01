@@ -361,7 +361,25 @@ static void cancellationStopsTransport(){
     assert(!e.sendFrame(1,KEY,1,0,&b,1,8000000));
     assert(!e.receiveUdp());assert(!e.receiveTcp());
 }
+static void pendingMemoryBound(){
+    Engine rx;rx.token=123;
+    std::array<uint8_t,HEADER+rs::SHARD> packet{};
+    packet[0]=0x80;packet[1]=96;p32(packet.data()+8,rx.token);
+    p32(packet.data()+16,uint32_t(MAX_FRAME));p64(packet.data()+20,1000);
+    packet[34]=KEY;
+    for(uint32_t id=1;id<=32;id++){
+        p32(packet.data()+12,id);p16(packet.data()+2,uint16_t(id));
+        rx.ingest(packet.data(),packet.size());
+    }
+    size_t bytes=0;
+    for(const auto& item:rx.pending)bytes+=item.second->reservedBytes();
+    assert(bytes<=MAX_PENDING_BYTES&&rx.pending.size()<=MAX_PENDING_FRAMES);
+    assert(rx.memoryPressure);
+    const auto before=rx.expected;rx.nextFrame();
+    assert(rx.expected!=before&&rx.losses>0);
+}
 int main(){
+    pendingMemoryBound();
     cancellationStopsTransport();roundTrip(false,false,true);roundTrip(true,false,true);
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();

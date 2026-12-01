@@ -7,7 +7,7 @@ class SurfaceTimeline {
     private var previous=Long.MIN_VALUE
     fun reset(){previous=Long.MIN_VALUE}
     fun target(now:Long,requested:Long):Long {
-        val next=maxOf(now,requested,previous)
+        val next=maxOf(now,requested,if(previous==Long.MIN_VALUE)now else previous+1L)
         previous=next
         return next
     }

@@ -25,15 +25,17 @@ class RecoveryWatch {
     fun nextGeneration(now:Long) {
         val previous=stalledSince ?: explicitBlockedSince ?: demandSince ?: if(lastRender==0L)initialPictureSince else now
         val blocked=explicitBlockedSince
-        val remote=remoteLostSince
+        val remote=remoteLostSince;val control=lastControl
         reset(now)
-        initialPictureSince=previous
+        lastControl=control;initialPictureSince=previous
         explicitBlockedSince=blocked;remoteLostSince=remote
     }
     /** Restarting the decoder cannot buy a new timeout for an existing stall. */
     fun retryPlayback(now:Long) {
         val started=stalledSince ?: explicitBlockedSince ?: if(lastRender==0L)initialPictureSince else now
+        val control=lastControl;val remote=remoteLostSince;val blocked=explicitBlockedSince
         reset(now)
+        lastControl=control;remoteLostSince=remote;explicitBlockedSince=blocked
         initialPictureSince=started
     }
     fun videoStallAge(now:Long):Long = (stalledSince ?: if(lastRender==0L)initialPictureSince else null)?.let { (now-it).coerceAtLeast(0) } ?: 0L
