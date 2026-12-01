@@ -20,16 +20,18 @@ class CalibrationResponder(context: Context) : AutoCloseable {
         private val transit = LongArray(CalibrationProtocol.FRAMES)
         private var count = 0
         private var keys = 0
+        private var receivedBytes = 0L
         @Synchronized fun add(index: Int, frame: Frame, nowUs: Long) {
             if (seen[index]) return
             seen[index] = true
             transit[count++] = nowUs - frame.ptsUs
+            receivedBytes += frame.bytes.size
             if (frame.flags and Wire.KEY != 0) keys++
         }
         @Synchronized fun report(): JSONObject {
             val ordered = transit.copyOf(count).sortedArray()
             val jitter = if (count > 0) ordered[(count * 95 + 99) / 100 - 1] - ordered[0] else -1
-            return JSONObject().put("received", count).put("keys", keys).put("jitterUs", jitter)
+            return JSONObject().put("received", count).put("keys", keys).put("jitterUs", jitter).put("receivedBytes", receivedBytes)
         }
     }
     private class Job(val owner: Owner, val token: Int, val transport: String) {

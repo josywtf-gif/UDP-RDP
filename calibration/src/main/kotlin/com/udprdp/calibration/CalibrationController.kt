@@ -72,6 +72,7 @@ class CalibrationController(
     fun run(ceiling: Int): CalibrationResult {
         require(transport in listOf("native", "native_smooth", "tcp"))
         Wire.socket().use { socket ->
+            var completed = false
             try {
                 progress("Проверка связи с приёмником…")
                 val open = JSONObject().put("token", token).put("transport", transport).put("wifiHigh", wifiHigh)
@@ -90,19 +91,24 @@ class CalibrationController(
                 NativeVideo.open(host, spec, false, videoQos).use { native ->
                     // Open/prime TCP and initialise the receiver sequence without
                     // counting the warm-up access unit in the measurement.
-                    repeat(2) {
-                        if (native.send(0, Wire.KEY, System.nanoTime()/1000, 0, ByteArray(4096), 4_000_000, 3)) return@repeat
+                    var primed = false
+                    for (attempt in 0..2) {
+                        checkActive()
+                        if (native.send(0, Wire.KEY, System.nanoTime()/1000, 0, ByteArray(4096), 4_000_000, 3)) { primed = true; break }
                         Thread.sleep(40)
                     }
+                    check(primed) { "Не удалось открыть тестовый видеоканал" }
                     Thread.sleep(100)
                     for ((stage, mbps) in rates.withIndex()) {
                         checkActive()
                         val rate = mbps * 1_000_000
                         progress("Проверка сети: " + mbps + " Мбит/с (" + (stage+1) + "/" + rates.size + ")")
                         val samples = ArrayList<Long>()
+                        var pingAttempts = 0
                         val probing = AtomicBoolean(true)
                         val pinger = thread(name = "preflight-rtt") {
                             while (probing.get() && active()) {
+                                pingAttempts++
                                 runCatching { ping(socket) }.getOrNull()?.let(samples::add)
                                 if (probing.get()) Thread.sleep(60)
                             }
@@ -126,7 +132,7 @@ class CalibrationController(
                                 val isKey = index == 0 || index == CalibrationProtocol.FRAMES / 2
                                 val ok = native.send(stage * CalibrationProtocol.FRAMES + index + 1,
                                     if (isKey) Wire.KEY else 0, due/1000, 0,
-                                    if (isKey) key else regular, rate, 3, transport != "tcp")
+                                    if (isKey) key else regular, rate, 3, transport == "native" && index >= CalibrationProtocol.FRAMES / 2)
                                 sendTimes.add((System.nanoTime()-before)/1000)
                                 if (!ok) failed++
                             }
@@ -140,7 +146,7 @@ class CalibrationController(
                             JSONObject().put("stage", stage)) ?: error("Нет отчёта о проверке сети")
                         val result = StageResult(rate, response.optInt("received"), response.optInt("keys"),
                             response.optLong("jitterUs", -1), percentile(samples), percentile(sendTimes),
-                            failed, late, samples.size)
+                            failed, late, samples.size, response.optLong("receivedBytes", 0), pingAttempts)
                         results.add(result)
                         log("Preflight stage=" + result + "; stable=" + result.stable(base) +
                             "; repairsTotal=" + response.optLong("repairsTotal") + "; holesTotal=" + response.optLong("holesTotal"))
@@ -150,11 +156,12 @@ class CalibrationController(
                 val result = CalibrationResult(base, results.toList())
                 log("Preflight baselineP95Us=" + base + "; stablePayload=" + result.stablePayloadRate + "; budget=" + result.videoBudget)
                 check(result.videoBudget > 0) { "Не найден стабильный профиль сети" }
+                completed = true
                 return result
             } finally {
                 // Receiver ACK is sent only AFTER its native socket is closed.
                 val closed = runCatching { exchange(socket, CalibrationProtocol.CLOSE, 1000, cleanup = true) }.getOrNull()
-                if (active() && closed == null) error("Приёмник не завершил проверку сети")
+                if (completed && active() && closed == null) error("Приёмник не завершил проверку сети")
             }
         }
     }

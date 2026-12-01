@@ -464,7 +464,7 @@ class MainActivity: Activity() {
             .getOrElse(transport.selectedItemPosition) { "—" }
         summary.text = "$res · $rate FPS · $coding\n${bitrate.progress + 2} Мбит/с · $network"
         val chosen = selectedProfile()
-        if (chosen == 0) summary.text = "Авто · проверка сети перед стартом\nДо "+res+" · до "+rate+" FPS · фиксированное качество"
+        if (chosen == 0) summary.text = "Авто · проверка сети перед стартом\n"+res+" · до "+rate+" FPS · фиксированное качество"
         presetButtons.forEachIndexed { index, choice -> setButtonStyle(choice, chosen == index) }
     }
     private fun refreshConnection() {
@@ -495,6 +495,7 @@ class MainActivity: Activity() {
         if(connectionTitle.text.toString()!=title) connectionTitle.text=title
         searchProgress.visibility=if((found.isEmpty()&&!running&&!pending)||(running&&!StreamService.connected&&StreamService.startupStatus.isNotBlank())) View.VISIBLE else View.GONE
         val detail=when {
+            running&&StreamService.lockedSummary.isNotBlank() -> StreamService.lockedSummary
             running||pending -> "Управление трансляцией"
             found.isEmpty() -> "Откройте UDP-RDP на телевизоре в той же сети."
             else -> "Доступно устройств: "+found.size

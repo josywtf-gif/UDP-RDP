@@ -30,6 +30,7 @@ class StreamService:Service() {
         @Volatile var connected=false; private set
         @Volatile var reconnecting=false; private set
         @Volatile var startupStatus=""; private set
+        @Volatile var lockedSummary=""; private set
     }
     private val active=AtomicBoolean(false)
     private val handler=Handler(Looper.getMainLooper())
@@ -173,7 +174,7 @@ class StreamService:Service() {
                     acceptedIndices.firstOrNull { index ->
                         val m=available[index].mode
                         m.mime==locked.mode.mime && m.fps==locked.mode.fps &&
-                            kotlin.math.abs(maxOf(m.width,m.height)-maxOf(locked.mode.width,locked.mode.height))<=32
+                            kotlin.math.abs(maxOf(m.width,m.height)-minOf(maxOf(w,h),maxOf(locked.mode.width,locked.mode.height)))<=32
                     } ?: error("Зафиксированный профиль не поддерживается при новом размере экрана")
                 } else if(options?.getBooleanExtra("autoProfile",false)==true && acceptedIndices.isNotEmpty()) {
                     val refresh=reply.optDouble("refreshHz",60.0).coerceIn(24.0,240.0)
@@ -186,7 +187,16 @@ class StreamService:Service() {
                         val sizePenalty=kotlin.math.abs(size-targetLong)/8 + if(size>targetLong+32)100 else 0
                         -kotlin.math.abs(m.fps-targetFps)*12-sizePenalty+if(m.mime=="video/avc")1 else 0
                     } ?: error("Нет общего аппаратного режима")
-                } else acceptedIndices.firstOrNull() ?: error("Устройства не имеют общего аппаратного режима видео")
+                } else {
+                    val i=requireNotNull(options)
+                    val requestedMime=i.getStringExtra("codec") ?: "video/avc"
+                    val requestedFps=i.getIntExtra("fps",60)
+                    val requestedLong=minOf(maxOf(w,h),i.getIntExtra("cap",1080))
+                    acceptedIndices.firstOrNull { index ->
+                        val m=available[index].mode
+                        m.mime==requestedMime && m.fps==requestedFps && kotlin.math.abs(maxOf(m.width,m.height)-requestedLong)<=32
+                    } ?: error("Устройства не поддерживают ручной профиль. Выберите Авто или измените настройки.")
+                }
                 return Negotiated(available[choice],"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice",acceptedIndices.map{available[it]})
             }
         }
@@ -215,7 +225,7 @@ class StreamService:Service() {
                     val testTransport=if(transport=="legacy") "native" else transport
                     val measured=CalibrationController(requireNotNull(host),session,testTransport,
                         i.getBooleanExtra("videoQos",false),receiverOptions.wifiHigh,
-                        {active.get()}, {startupStatus=it},
+                        {active.get()}, {if(active.get())startupStatus=it},
                         {message -> sessionReport?.noteEncoder(message,generation+1)}).run(ceiling)
                     val profile=ProfileSelector.select(negotiated.accepted.map{it.mode},negotiated.choice.mode,
                         ceiling,measured.videoBudget,auto)
@@ -347,6 +357,8 @@ class StreamService:Service() {
         val initialBitrate=targetBitrate
         smoothPackets=false
         actualBitrate=initialBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
+        lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
+            String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
         sessionReport?.noteEncoder("Fixed video bitrate="+initialBitrate,generation+1)
         // Operating rate is a resource/performance hint, not the capture frame rate.
         // Opt-in only: some codecs advertise high-rate support but reject the hint.
@@ -836,7 +848,7 @@ class StreamService:Service() {
                                     if(attachedGeneration!=ackGeneration && SystemClock.elapsedRealtime()>=probeOnlyUntil)handler.post { attachCapture(ackGeneration) }
                                     val t0=j.optLong("t0",-1); val t1=j.optLong("t1",-1); val t2=j.optLong("t2",-1); val t3=receivedUs
                                     val rtt=(t3-t0)-(t2-t1)
-                                    // Native has an independent 40ms probe path. ACKs are
+                                    // Native has an independent 80ms probe path. ACKs are
                                     // a fallback, not a second vote for the same Wi-Fi burst.
                                     if(t0>0 && t1>0 && t2>=t1 && rtt>=0 &&
                                         (!current.isNativeUdp || now-lastAcceptedProbeMs>=1000)) {
@@ -906,7 +918,7 @@ class StreamService:Service() {
         }
     }
     override fun onDestroy() {
-        active.set(false); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; encoderToken++; audioToken++
+        active.set(false); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""; encoderToken++; audioToken++
         runCatching { wifiLock?.release() };wifiLock=null
         runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
         video?.close(); audioSocket?.close()
