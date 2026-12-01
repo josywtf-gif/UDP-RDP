@@ -890,7 +890,39 @@ class StreamService:Service() {
         val p=projection ?: return
         audioThread=thread(name="audio-capture") {
             var record:AudioRecord?=null
+            val manager=getSystemService(AudioManager::class.java)
+            var savedVolume:Int?=null
+            var muteAttempted=false
+            var disconnectedAt=0L
+            fun restoreLocalVolume() {
+                val previous=savedVolume
+                savedVolume=null;muteAttempted=false
+                if(previous!=null && manager!=null)runCatching {
+                    // Do not overwrite a volume adjustment explicitly made by the user.
+                    if(manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0)
+                        manager.setStreamVolume(AudioManager.STREAM_MUSIC,previous,0)
+                }.onFailure { android.util.Log.w("UDP-RDP","Local media volume restore",it) }
+            }
+            fun muteLocalVolume() {
+                if(muteAttempted || manager==null)return
+                muteAttempted=true
+                runCatching {
+                    if(!manager.isVolumeFixed) {
+                        val volume=manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        if(volume>0) {
+                            savedVolume=volume
+                            manager.setStreamVolume(AudioManager.STREAM_MUSIC,0,0)
+                            if(manager.getStreamVolume(AudioManager.STREAM_MUSIC)!=0)savedVolume=null
+                        }
+                    }
+                }.onFailure {
+                    restoreLocalVolume();muteAttempted=true
+                    android.util.Log.w("UDP-RDP","Local media mute not supported",it)
+                }
+                sessionReport?.noteEncoder("Audio local media volume muted="+(manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0),spec?.generation ?: generation)
+            }
             try {
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
                 val capture=AudioPlaybackCaptureConfiguration.Builder(p).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_MEDIA).build()
                 val format=AudioFormat.Builder().setSampleRate(48000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
                 val min=AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT)
@@ -898,22 +930,45 @@ class StreamService:Service() {
                 audioRecord=record
                 if(!active.get() || token!=audioToken)return@thread
                 record.startRecording()
+                check(record.recordingState==AudioRecord.RECORDSTATE_RECORDING)
+                sessionReport?.noteEncoder("Audio capture: rate=${record.sampleRate}; channels=${record.channelCount}; bufferFrames=${record.bufferSizeInFrames}; PCM16",spec?.generation ?: generation)
                 val pcm=ByteArray(960)
                 val bytes=ByteArray(16+pcm.size)
                 val header=ByteBuffer.wrap(bytes)
                 val packet=DatagramPacket(bytes,0,requireNotNull(host),Wire.AUDIO)
+                var filled=0
+                var failures=0
                 while(active.get() && token==audioToken) {
-                    val n=record.read(pcm,0,pcm.size,AudioRecord.READ_BLOCKING)
+                    val n=record.read(pcm,filled,pcm.size-filled,AudioRecord.READ_BLOCKING)
                     if(n<0)break
                     if(n==0)continue
-                    if(active.get() && token==audioToken && audioEnabled && acknowledged && n%4==0) {
-                        header.clear();header.putInt(Wire.MAGIC).putInt(audioId.incrementAndGet()).putLong(SystemClock.elapsedRealtimeNanos()).put(pcm,0,n)
-                        packet.length=16+n
-                        runCatching { audioSocket?.send(packet) }
+                    if(n%4!=0){filled=0;continue}
+                    filled+=n
+                    if(filled<pcm.size)continue
+                    filled=0
+                    if(!active.get() || token!=audioToken || !audioEnabled)break
+                    val now=SystemClock.elapsedRealtime()
+                    if(acknowledged && connected)disconnectedAt=0L
+                    else {
+                        if(disconnectedAt==0L)disconnectedAt=now
+                        // A short decoder renegotiation should not toggle media volume.
+                        if(now-disconnectedAt>=500 && muteAttempted)restoreLocalVolume()
+                    }
+                    if(acknowledged) {
+                        header.clear();header.putInt(Wire.MAGIC).putInt(audioId.incrementAndGet()).putLong(SystemClock.elapsedRealtimeNanos()).put(pcm)
+                        packet.length=bytes.size
+                        val sent=runCatching { requireNotNull(audioSocket).send(packet) }.isSuccess
+                        if(sent && connected)muteLocalVolume()
+                        if(!sent)failures++
                     }
                 }
+                if(failures>0)sessionReport?.noteEncoder("Audio UDP send errors=$failures",spec?.generation ?: generation)
             } catch(e:Exception) { android.util.Log.w("UDP-RDP","Audio capture unavailable",e) }
-            finally { audioRecord=null;runCatching { record?.stop() }; runCatching { record?.release() } }
+            finally {
+                restoreLocalVolume()
+                audioRecord=null
+                runCatching { record?.stop() };runCatching { record?.release() }
+            }
         }
     }
     override fun onConfigurationChanged(c:android.content.res.Configuration) {
