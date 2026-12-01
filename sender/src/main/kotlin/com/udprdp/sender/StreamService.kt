@@ -47,7 +47,6 @@ class StreamService:Service() {
     private var asyncRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var sourceRecoveryAttempts=0
-    private var sourceHealthySince=0L
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var codecCallStartedMs=0L
     private val sourceWatch=object:Runnable {
@@ -68,6 +67,7 @@ class StreamService:Service() {
     private val waitingKeyDrops=AtomicInteger()
     private val queueDrops=AtomicInteger()
     private val lastSourceAgeUs=AtomicLong()
+    private val callbackDrainWindow=SourceAgeWindow()
     private var cpuLock:PowerManager.WakeLock?=null
     private var audioThread:Thread?=null
     @Volatile private var audioRecord:AudioRecord?=null
@@ -397,7 +397,7 @@ class StreamService:Service() {
         activeNativeTx?.cancel()
         encodeThread?.join(1500)
         check(encodeThread?.isAlive!=true) { "Предыдущий кодер не завершился безопасно" }
-        encodeThread=null;codecCallStartedMs=0L;lastEncoderOutputMs=0L;lastSourceAgeUs.set(0);sourceHealthySince=0L
+        encodeThread=null;codecCallStartedMs=0L;lastEncoderOutputMs=0L;lastSourceAgeUs.set(0);callbackDrainWindow.snapshot()
         sentPayloadBytes.set(0)
         if(!active.get())return
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
@@ -412,8 +412,11 @@ class StreamService:Service() {
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
         sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
         // Operating rate is a resource/performance hint, not the capture frame rate.
-        // Opt-in only: some codecs advertise high-rate support but reject the hint.
-        val requestedOperatingRate=if(i.getBooleanExtra("encoder_headroom",false) &&
+        // Preserve normal settings; on sustained backlog try advertised headroom
+        // once within the existing recovery epoch. Configuration can fall back.
+        val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false) ||
+            (reason=="persistent_source_age" && fps>=50 && i.getStringExtra("transport") in listOf("native","native_smooth"))
+        val requestedOperatingRate=if(wantsHeadroom &&
             runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
         var configuredOperatingRate=requestedOperatingRate
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
@@ -642,22 +645,24 @@ class StreamService:Service() {
                 // Keep sending complete access units; restart only on sustained,
                 // freshly observed source backlog, never on a single late frame.
                 val highAgeSince=ageMonitor.persistentSince(now)
-                if(highAgeSince!=0L || sourceBlockedSince.get()!=0L)sourceHealthySince=0L
-                else if(sourceHealthySince==0L)sourceHealthySince=now
-                else if(now-sourceHealthySince>=10_000L)sourceRecoveryAttempts=0
+                if(guardEnabled && sourceRecoveryAttempts>0 && sourceBlockedSince.get()==0L) {
+                    val healthy=ageMonitor.healthySince(now)
+                    if(healthy>0L && now-healthy>=10_000L)sourceRecoveryAttempts=0
+                }
+                val severeSince=if(highAgeSince>0L)ageMonitor.severeSince(now) else 0L
                 if(guardEnabled && sourceRecoveryAttempts<1 && acknowledged && attachedGeneration==currentSpec.generation &&
-                    recoveryPolicy.shouldRestart(now,highAgeSince,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs) &&
+                    recoveryPolicy.shouldRestart(now,highAgeSince,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs,severeSince) &&
                     lastRecoveryRequestMs?.let{now-it<1000}!=true) {
                     lastRecoveryRequestMs=now
                     handler.post {
                         val at=SystemClock.elapsedRealtime()
                         if(active.get() && token==encoderToken && wantedW==sourceW && wantedH==sourceH &&
                             ageMonitor.persistentSince(at)==highAgeSince &&
-                            recoveryPolicy.shouldRestart(at,highAgeSince,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs)) {
+                            recoveryPolicy.shouldRestart(at,highAgeSince,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs,ageMonitor.severeSince(at))) {
                             if(sourceRecoveryAttempts>=1)return@post
                             lastSourceRecoveryMs=at;sourceRecoveryAttempts++
                             sourceBlockedSince.compareAndSet(0,at)
-                            sessionReport?.noteEncoder("SourceRecovery ageMs=${lastSourceAgeUs.get()/1000}; sustainedMs=${at-highAgeSince}; sameEncoderMode=true; attempt=$sourceRecoveryAttempts",currentSpec.generation)
+                            sessionReport?.noteEncoder("SourceRecovery ageMs=${lastSourceAgeUs.get()/1000}; sustainedMs=${at-highAgeSince}; sameVideoMode=true; headroomIfSupported=true; attempt=$sourceRecoveryAttempts",currentSpec.generation)
                             runCatching { reconfigure(sourceW,sourceH,"persistent_source_age") }.onFailure { fail(it) }
                         }
                     }
@@ -724,7 +729,12 @@ class StreamService:Service() {
                         sourceProgress.incrementAndGet();lastEncoderOutputMs=SystemClock.elapsedRealtime()
                         lastSourceAgeUs.set(if(validAge)deltaUs else 0L)
                         if(guardEnabled)ageMonitor.observe(lastEncoderOutputMs,if(validAge)deltaUs else null)
-                        if(reportEnabled)ageWindow.add(if(validAge)deltaUs else null,false)
+                        if(reportEnabled) {
+                            ageWindow.add(if(validAge)deltaUs else null,false)
+                            val available=callbacks?.lastAvailableNs ?: 0L
+                            if(available>0L && drainedNs>=available)
+                                callbackDrainWindow.add((drainedNs-available)/1000L,false)
+                        }
                         if(needsKey && !key) { waitingKeyDrops.incrementAndGet();sourceDrops.incrementAndGet();continue }
                         val size=info.size.toLong()+(if(key)4L+config.size else 0L)
                         if(size>VideoBufferPool.MAX_FRAME){
@@ -850,8 +860,9 @@ class StreamService:Service() {
                         val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
                         val txMbps=if(Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
+                        val callbackDrain=callbackDrainWindow.snapshot()
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps staleDrops=0 waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{now-it} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} nativeTx=[$nativeTxStats]")
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps staleDrops=0 waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{now-it} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} nativeTx=[$nativeTxStats]")
                         if(now-lastResourceAt>=5000){
                             sessionReport?.noteResources(current.generation)
                             lastResourceAt=now

@@ -76,3 +76,11 @@ Unused automatic bitrate/resolution policy classes and their obsolete tests were
 - Source age is now observational: late complete encoded pictures are not discarded solely because their PTS is old. Restart the same encoder mode at most once until ten seconds of healthy operation, only after 2.5 seconds of continuously observed age at or above 250 ms. A quiet source is not stale evidence. Actual reference loss, bounded TX/RX queues and discontinuity IDRs remain protected.
 - Remove the sender's duplicate frame-budget smoothing trigger; native socket pressure and independent link feedback remain. Receiver playback alone requests recovery IDRs; the UI watchdog retains the 15-second deadline. Remove PixelCopy polling, which returned black on the tested TV and was diagnostic only.
 - Schema 16 keeps per-second sender/receiver counters, age percentiles, RTT, FEC, audio and resource metrics but removes individual TX/probe traces. Keep the existing transports, hardware codecs, presets, audio continuity, permanent signing and updater. Device validation remains required; temporary source age can be visible until recovery instead of blanking the picture.
+
+
+### Core latency corrections
+
+- Use the receiver monotonic clock for immediate and timed Native UDP Surface submissions; preserve previously submitted timestamp order and keep the existing compatibility fallback. The `direct` diagnostic still means no planned delay, not the boolean overload. Source PTS remains unchanged for cadence and wire compatibility.
+- Recover once per unhealthy epoch after 900 ms of continuous age >=400 ms (or the existing 2.5 s at >=250 ms), with startup grace and cooldown unchanged. Ten seconds of real healthy pictures, not idle time, re-arms recovery. During a persistent-age restart only, request hardware operating-rate headroom if the codec advertises support; fall back to nominal hints if rejected. Preset FPS, size and bitrate stay fixed.
+- Retry outstanding sync requests after 350 ms and receiver key requests after 250 ms on Native UDP; retain emergency and normal unsolicited IDR throttles. Fast native feedback owns network recovery.
+- Add aggregate async callback-to-drain measurements to schema 17. Keep synchronous/async preference, the encoder FPS limiter, FEC, audio, Wire version and signing unchanged. Physical device validation is still required.

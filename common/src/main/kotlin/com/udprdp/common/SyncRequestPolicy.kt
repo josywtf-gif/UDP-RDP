@@ -11,7 +11,7 @@ object SyncRequestPolicy {
         }
         if(confirmedLoss && !outstanding)return now-lastRequest>=100L
         if(!needsKey && lastKeyOutput!=Long.MIN_VALUE && now-lastKeyOutput<350L)return false
-        val minimum=if(outstanding)500L else if(needsKey)160L else 350L
+        val minimum=if(outstanding)350L else if(needsKey)160L else 350L
         return now-lastRequest>=minimum
     }
 }

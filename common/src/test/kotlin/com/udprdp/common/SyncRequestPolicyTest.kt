@@ -17,8 +17,8 @@ class SyncRequestPolicyTest {
     @Test fun localResetCanRecoverEarlierButNotFlood(){
         assertFalse(SyncRequestPolicy.allowed(1159,1000,1100,true,false,true))
         assertTrue(SyncRequestPolicy.allowed(1160,1000,1100,true,false,true))
-        assertFalse(SyncRequestPolicy.allowed(1499,1000,1100,true,true,true))
-        assertTrue(SyncRequestPolicy.allowed(1500,1000,1100,true,true,true))
+        assertFalse(SyncRequestPolicy.allowed(1349,1000,1100,true,true,true))
+        assertTrue(SyncRequestPolicy.allowed(1350,1000,1100,true,true,true))
         assertTrue(SyncRequestPolicy.allowed(1060,1000,1000,false,false,false))
     }
 }

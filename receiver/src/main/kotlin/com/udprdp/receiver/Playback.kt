@@ -109,7 +109,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
                     decoderLowLatency=hints.lowLatency && runCatching { info.getCapabilitiesForType(spec.codec).isFeatureSupported("low-latency") }.getOrDefault(false)
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; interactiveMicroPacing=${!balanced && low && spec.isNativeUdp && spec.fps>=50}; advertisedLowLatency=$decoderLowLatency"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; localSurfaceClock=${spec.isNativeUdp && !compatibility && !runtimeFallback}; interactiveMicroPacing=${!balanced && low && spec.isNativeUdp && spec.fps>=50}; advertisedLowLatency=$decoderLowLatency"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -275,6 +275,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val pacer=FramePacer(spec.fps,refreshRate)
                 val slots=RenderSlotGate()
                 val interactive=InteractivePacer(spec.fps)
+                 val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1
                 var pacedSerial=-1
                 var lastHint=0f
@@ -319,7 +320,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val latest=picture.index;val pts=picture.pts;val m=picture.meta;val inputNs=picture.inputNs
                                     val now=System.nanoTime()
                                     if(pacedEpoch!=m.epoch || pacedSerial!=picture.serial) {
-                                        pacer.reset();slots.reset();interactive.reset();pacingTiming.reset();renderTiming.reset()
+                                        pacer.reset();slots.reset();interactive.reset();surfaceTimeline.reset();pacingTiming.reset();renderTiming.reset()
                                         candidateHint=0f;candidateSince=now;pacedEpoch=m.epoch;pacedSerial=picture.serial
                                     }
                                     val sourcePts=if(m.sourcePtsUs>0) m.sourcePtsUs else pts
@@ -350,10 +351,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val proposed=pacer.target(now,sourcePts,phase,usePtsPacing,late,remaining)
                                     val microPacing=!usePtsPacing && low && spec.isNativeUdp && spec.fps>=50
                                     if(!microPacing)interactive.reset()
-                                    val target=if(microPacing)interactive.target(now,sourcePts,remaining,late)
+                                    val requestedTarget=if(microPacing)interactive.target(now,sourcePts,remaining,late)
                                         else if(pacer.lastDirect || proposed<=now+1_000_000L)now
                                         else slots.resolveOrDirect(now,proposed,phase,hz,remaining)
-                                    val timed=target>now+1_000_000L
+                                    // The boolean overload forwards remote PTS to Surface.
+                                     // Native UDP uses the receiver monotonic clock for all pictures.
+                                     val localTimeline=spec.isNativeUdp && !compatibility && !runtimeFallback
+                                     val target=if(localTimeline)surfaceTimeline.target(now,requestedTarget) else requestedTarget
+                                     val timed=target>now+1_000_000L
                                     val conflict=!pacer.lastDirect && proposed>now+1_000_000L && slots.lastConflictBypassed
                                     sourceCadence.set(pacer.estimatedFps.toInt())
 
@@ -382,7 +387,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                                     d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();false
                                                 } else {
                                                     renderTiming.schedule(pts,now,target,recordReady=false)
-                                                    if(timed)d.releaseOutputBuffer(latest,target) else d.releaseOutputBuffer(latest,true)
+                                                    if(timed || localTimeline)d.releaseOutputBuffer(latest,target) else d.releaseOutputBuffer(latest,true)
                                                     true
                                                 }
                                             }
@@ -594,7 +599,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(recoveryRequested.getAndSet(false))recover()
                 synchronized(epoch) { consumeInputReset() }
                 val now=SystemClock.elapsedRealtime()
-                val ask=waitingKey && (firstRecovery || now-lastRequest>=300)
+                val retryMs=if(spec.isNativeUdp)250L else 300L
+                val ask=waitingKey && (firstRecovery || now-lastRequest>=retryMs)
                 if(ask || networkLoss || pressure) {
                     // Recovery and parity feedback are immediate. An isolated lost
                     // frame is not sufficient evidence of sustained congestion.
@@ -605,7 +611,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(now-lastLog>=1000) {
                     native?.let { n ->
                         val stat=n.takeStats()
-                        if(stat[0]>0){losses.addAndGet(stat[0].toInt());networkGap()}
+                        // Fast native feedback owns recovery; telemetry must not trigger resync.
+                         if(stat[0]>0)losses.addAndGet(stat[0].toInt())
                         repairs.addAndGet(stat[1].toInt());repairedWindow+=stat[1]
                         packets.addAndGet(stat[2].toInt());invalid.addAndGet(stat[3].toInt())
                     for(i in nativeLossReasons.indices) nativeLossReasons[i]+=stat.getOrElse(i+4){0L}

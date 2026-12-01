@@ -31,6 +31,30 @@ class SourceAgeMonitorTest {
         assertEquals(0L,monitor.persistentSince(3300))
     }
 
+    @Test fun severeBacklogCanRecoverEarlierButNotOnOneSpike() {
+        val m=SourceAgeMonitor()
+        val p=SourceRecoveryPolicy()
+        for(t in 2000L..2900L step 100L) {
+            m.observe(t,600_000L)
+            assertEquals(t==2900L,p.shouldRestart(t,m.persistentSince(t),600_000L,null,1,m.severeSince(t)))
+        }
+        assertFalse(p.shouldRestart(2900,m.persistentSince(2900),600_000L,2000,1,m.severeSince(2900)))
+        m.observe(3000,300_000L)
+        assertEquals(0L,m.severeSince(3000))
+        assertFalse(p.shouldRestart(3000,m.persistentSince(3000),300_000L,null,1))
+        assertEquals(0L,m.persistentSince(3501))
+    }
+
+    @Test fun onlyContinuousHealthyPicturesRearmRecovery() {
+        val m=SourceAgeMonitor()
+        m.observe(100,30_000L);m.observe(200,40_000L)
+        assertEquals(100L,m.healthySince(200))
+        assertEquals(0L,m.healthySince(701))
+        m.observe(800,30_000L);assertEquals(800L,m.healthySince(800))
+        m.observe(900,150_000L);assertEquals(0L,m.healthySince(900))
+        m.observe(1000,null);assertEquals(0L,m.healthySince(1000))
+    }
+
     @Test fun moderateAgeNeverEntersRecovery() {
         val monitor=SourceAgeMonitor()
         for(t in 100L..6000L step 100L)monitor.observe(t,150_000L)

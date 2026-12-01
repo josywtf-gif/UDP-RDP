@@ -3,22 +3,32 @@ package com.udprdp.common
 /** Observe continuous source backlog without dropping encoded references.
  * Used by the drain worker; the lifecycle worker rechecks before restarting. */
 class SourceAgeMonitor {
-    companion object { const val HIGH_AGE_US=250_000L; const val MAX_SAMPLE_GAP_MS=500L }
-    @Volatile private var sinceMs=0L
-    @Volatile private var lastSampleMs=0L
+    companion object {
+        const val HIGH_AGE_US=250_000L
+        const val SEVERE_AGE_US=400_000L
+        const val HEALTHY_AGE_US=100_000L
+        const val MAX_SAMPLE_GAP_MS=500L
+    }
+    private var sinceMs=0L
+    private var severeSinceMs=0L
+    private var healthySinceMs=0L
+    private var lastSampleMs=0L
 
-    fun observe(now:Long,ageUs:Long?) {
-        if(ageUs==null || ageUs<HIGH_AGE_US) {
-            sinceMs=0L;lastSampleMs=0L
-            return
-        }
-        if(sinceMs==0L || now-lastSampleMs>MAX_SAMPLE_GAP_MS)sinceMs=now.coerceAtLeast(1L)
+    @Synchronized fun observe(now:Long,ageUs:Long?) {
+        val continuous=lastSampleMs>0L && now-lastSampleMs in 0L..MAX_SAMPLE_GAP_MS
+        if(!continuous){sinceMs=0L;severeSinceMs=0L;healthySinceMs=0L}
+        fun start(previous:Long)=if(previous>0L)previous else now.coerceAtLeast(1L)
+        sinceMs=if(ageUs!=null && ageUs>=HIGH_AGE_US)start(sinceMs) else 0L
+        severeSinceMs=if(ageUs!=null && ageUs>=SEVERE_AGE_US)start(severeSinceMs) else 0L
+        healthySinceMs=if(ageUs!=null && ageUs in 0L until HEALTHY_AGE_US)start(healthySinceMs) else 0L
         lastSampleMs=now
     }
 
-    /** Silence (e.g. static content) is not evidence of persistent old frames. */
-    fun persistentSince(now:Long):Long =
-        sinceMs.takeIf { it>0L && now-lastSampleMs in 0L..MAX_SAMPLE_GAP_MS } ?: 0L
+    private fun fresh(now:Long)=lastSampleMs>0L && now-lastSampleMs in 0L..MAX_SAMPLE_GAP_MS
+    /** Silence is neither backlog nor evidence that a restart succeeded. */
+    @Synchronized fun persistentSince(now:Long):Long = if(fresh(now))sinceMs else 0L
+    @Synchronized fun severeSince(now:Long):Long = if(fresh(now))severeSinceMs else 0L
+    @Synchronized fun healthySince(now:Long):Long = if(fresh(now))healthySinceMs else 0L
 }
 
 /** Independent sender-side window, including discarded frames. */
@@ -40,10 +50,11 @@ class SourceAgeWindow {
 
 /** A single bounded restart is justified only by sustained high source age. */
 class SourceRecoveryPolicy {
-    companion object { const val COOLDOWN_MS=8000L; const val SUSTAINED_MS=2500L }
-    fun shouldRestart(now:Long,highAgeSince:Long,ageUs:Long,lastRecoveryMs:Long?,attachedAt:Long):Boolean {
+    companion object { const val COOLDOWN_MS=8000L; const val SUSTAINED_MS=2500L; const val SEVERE_SUSTAINED_MS=900L }
+    fun shouldRestart(now:Long,highAgeSince:Long,ageUs:Long,lastRecoveryMs:Long?,attachedAt:Long,severeSince:Long=0L):Boolean {
         if(highAgeSince<=0 || attachedAt<=0 || now-attachedAt<1500L || ageUs<SourceAgeMonitor.HIGH_AGE_US)return false
-        return now-highAgeSince>=SUSTAINED_MS &&
+        val severe=severeSince>0L && ageUs>=SourceAgeMonitor.SEVERE_AGE_US && now-severeSince>=SEVERE_SUSTAINED_MS
+        return (severe || now-highAgeSince>=SUSTAINED_MS) &&
             lastRecoveryMs?.let{now-it>=COOLDOWN_MS}!=false
     }
 }
