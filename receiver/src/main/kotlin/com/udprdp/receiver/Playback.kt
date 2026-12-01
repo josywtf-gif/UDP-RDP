@@ -109,7 +109,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
                     decoderLowLatency=hints.lowLatency && runCatching { info.getCapabilitiesForType(spec.codec).isFeatureSupported("low-latency") }.getOrDefault(false)
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; interactiveBudgetMs=8; localSurfaceClock=${spec.isNativeUdp && !compatibility && !runtimeFallback}; interactiveMicroPacing=${!balanced && low && spec.isNativeUdp && spec.fps>=50}; advertisedLowLatency=$decoderLowLatency"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; fastPtsBudgetMs=12; interactiveBudgetMs=8; localSurfaceClock=${spec.isNativeUdp && !compatibility && !runtimeFallback}; interactiveMicroPacing=${!balanced && low && spec.isNativeUdp && spec.fps>=50 && !compatibility && !runtimeFallback}; localDecoderPts=${spec.isNativeUdp}; advertisedLowLatency=$decoderLowLatency"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -347,8 +347,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val slowSource=spec.fps<=35 || pacer.estimatedFps in 20f..35f
                                     if(slowSource!=cadenceCandidate){cadenceCandidate=slowSource;cadenceSince=now}
                                     if(now-cadenceSince>=750_000_000L)filmMode=cadenceCandidate
-                                    val usePtsPacing=balanced || (low && spec.isNativeUdp && filmMode)
-                                    val microPacing=!usePtsPacing && low && spec.isNativeUdp && spec.fps>=50
+                                    // Compatibility mode deliberately uses the simple direct
+                                    // path, with local input PTS, instead of timed micro-pacing.
+                                    val directFallback=spec.isNativeUdp && (compatibility || runtimeFallback)
+                                    val usePtsPacing=!directFallback && (balanced || (low && spec.isNativeUdp && filmMode))
+                                    val microPacing=!directFallback && !usePtsPacing && low && spec.isNativeUdp && spec.fps>=50
                                     // FramePacer observes cadence in direct mode only. Interactive
                                     // playback has one PTS target, without a software VSync slot.
                                     val proposed=pacer.target(now,sourcePts,phase,usePtsPacing,late,remaining)
@@ -410,7 +413,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val releaseMs=SystemClock.elapsedRealtime()
                                     if(firstReleaseAt==0L || releaseMs-lastFrameReleasedMs>1000){firstReleaseAt=releaseMs;stableReleases=0}
                                     lastFrameReleasedMs=releaseMs;stableReleases++
-                                    if(stableReleases>=60 && releaseMs-firstReleaseAt>=5000)workingDecoder=configuredDecoder
+                                    if(stableReleases>=60 && releaseMs-firstReleaseAt>=5000 &&
+                                        lastCallbackMs>0 && releaseMs-lastCallbackMs<=2000L)workingDecoder=configuredDecoder
                                     released.incrementAndGet()
                                     receiveToReleaseUs.addAndGet(((target-m.arrivalNs)/1000).coerceAtLeast(0))
                                     inputNs?.let { decodeTimeUs.addAndGet(((now-it)/1000).coerceAtLeast(0)) }
@@ -489,7 +493,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(!key && System.nanoTime()-unit.arrivalNs>maxQueueAgeNs) { recover(unit.epoch); continue }
                         // Metadata is bounded even when a vendor decoder silently swallows frames.
                         if(synchronized(codecLock) { metadata.size>=16 }) { recover(unit.epoch); continue }
-                        val pts=maxOf(lastPts+1,if(unit.frame.ptsUs>0) unit.frame.ptsUs else unit.arrivalNs/1000)
+                        val pts=VideoPresentationPolicy.decoderPts(lastPts,unit.frame.ptsUs,unit.arrivalNs,spec.isNativeUdp)
                         lastPts=pts
                         val payload=unit.payload
                         var prefix:ByteArray?=null

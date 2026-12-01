@@ -86,19 +86,40 @@ class MainActivity:Activity() {
     private var videoStallVisible=false
     private var decoderRestarted=false
     private var runtimeAttempts=0
+    private var presentationRetryUsed=false
+    private var presentationMismatchSince=0L
     private var sourceBlocked=false
     private var diagnosticAt=0L
     private var healthySince=0L
     private var probeOnly=false
     private var cachedDecoder=""
     private val decoderPrefs by lazy { getSharedPreferences("decoder_compatibility",MODE_PRIVATE) }
-    private fun decoderKey(s:StreamSpec) = "stable2|${Build.FINGERPRINT}|${s.codec}|${s.width}x${s.height}|${s.fps}|${receiverOptions.low}|${receiverOptions.surface}"
+    private fun decoderKey(s:StreamSpec) = "stable3|${Build.FINGERPRINT}|${s.codec}|${s.width}x${s.height}|${s.fps}|${receiverOptions.low}|${receiverOptions.surface}"
     private fun updateRecovery() {
         if(session==null)return
         val now=SystemClock.elapsedRealtime()
         val player=playback
         val rendered=player?.lastFrameReleasedMs ?: 0L
         val state=recovery.status(now,rendered)
+        // Release completion is not presentation. Sparse vendor callbacks are
+        // normal, but a sustained disappearance during active releases merits
+        // one bounded, independent compatibility trial per session.
+        val callback=player?.lastCallbackMs ?: 0L
+        val rx=player?.lastRxMs ?: 0L
+        val mismatch=VideoPresentationPolicy.callbackSilent(now,callback,rendered,rx) &&
+            !sourceBlocked && !probeOnly && !state.recovering && !presentationRetryUsed && runtimeAttempts<2
+        if(!mismatch)presentationMismatchSince=0L
+        else if(presentationMismatchSince==0L)presentationMismatchSince=now
+        else if(now-presentationMismatchSince>=1500L && output?.isValid==true) {
+            presentationRetryUsed=true;presentationMismatchSince=0L
+            runtimeAttempts++;healthySince=0L;decoderRestarted=true;compatibilityAttempt=runtimeAttempts>=2
+            recovery.retryPlayback(now)
+            decoderPrefs.edit().remove(decoderKey(requireNotNull(spec))).apply()
+            reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",spec?.generation)
+                .put("detail","presentation callback silence; callbackAgeMs=${now-callback}; fresh surface; fallback attempt=$runtimeAttempts"))
+            rebuildPlayerSurface()
+            return
+        }
         if(state.expired) {
             receiverError="Связь не восстановлена за 15 секунд"
             stopSession(true);return
@@ -117,7 +138,7 @@ class MainActivity:Activity() {
             recovery.retryPlayback(now)
             decoderPrefs.edit().remove(decoderKey(requireNotNull(spec))).apply()
             reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",spec?.generation).put("detail","decoder fallback attempt=$runtimeAttempts; stallMs=$stallAge"))
-            if(compatibilityAttempt)rebuildPlayerSurface() else restartPlayback()
+            rebuildPlayerSurface()
             return
         }
         // Playback owns keyframe requests; the UI watchdog only monitors the session.
@@ -252,6 +273,7 @@ class MainActivity:Activity() {
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
             runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
+            presentationRetryUsed=false;presentationMismatchSince=0L
             sessionAudio=SessionAudio(from.address)
             compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
@@ -264,13 +286,11 @@ class MainActivity:Activity() {
                 spec=next
                 healthySince=0
                 compatibilityAttempt=runtimeAttempts>=2;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false
-                // A decoder connected to the previous buffer queue may retain
-                // vendor-specific geometry after a portrait/landscape change.
-                // Destroy that queue before publishing a ready decoder/ACK.
-                if(current.width!=next.width || current.height!=next.height || current.codec!=next.codec) {
-                    android.util.Log.i("UDP-RDP","Surface rebuild: gen ${current.generation}->${next.generation}; ${current.width}x${current.height}->${next.width}x${next.height}")
-                    rebuildPlayerSurface()
-                } else restartPlayback()
+                // Every decoder generation receives a clean BufferQueue, even
+                // when a sender recovery keeps exactly the same geometry.
+                presentationMismatchSince=0L
+                android.util.Log.i("UDP-RDP","Surface rebuild: gen ${current.generation}->${next.generation}; ${current.width}x${current.height}->${next.width}x${next.height}")
+                rebuildPlayerSurface()
             } else {
                 spec=next
                 playback?.audioWanted=next.audio && !receiverOptions.mute
@@ -389,6 +409,7 @@ class MainActivity:Activity() {
         setContentView(container)
     }
     private fun restartPlayback() {
+        presentationMismatchSince=0L
         val token=++playbackToken
         playback?.close(); playback=null
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
@@ -438,7 +459,7 @@ class MainActivity:Activity() {
                         decoderHistory=("$info; runtime retry: $reason;").take(260)
                         recovery.retryPlayback(SystemClock.elapsedRealtime())
                         loading?.visibility=View.VISIBLE
-                        if(compatibilityAttempt)rebuildPlayerSurface() else restartPlayback()
+                        rebuildPlayerSurface()
                     } else {
                         receiverError=reason
                         Toast.makeText(this,"Декодер: "+reason.take(220),Toast.LENGTH_LONG).show()

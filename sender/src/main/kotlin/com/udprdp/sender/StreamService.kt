@@ -46,7 +46,6 @@ class StreamService:Service() {
     private var encoderOutput:EncoderOutput?=null
     private var asyncRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
-    @Volatile private var sourceRecoveryAttempts=0
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var codecCallStartedMs=0L
     private val sourceWatch=object:Runnable {
@@ -66,7 +65,6 @@ class StreamService:Service() {
     private val sourceProgress=AtomicLong()
     private val waitingKeyDrops=AtomicInteger()
     private val queueDrops=AtomicInteger()
-    private val lastSourceAgeUs=AtomicLong()
     private val callbackDrainWindow=SourceAgeWindow()
     private var cpuLock:PowerManager.WakeLock?=null
     private var audioThread:Thread?=null
@@ -117,7 +115,6 @@ class StreamService:Service() {
     @Volatile private var clockRttUs=Long.MAX_VALUE
     @Volatile private var bestClockRttUs=Long.MAX_VALUE
     private val ageWindow=SourceAgeWindow()
-    @Volatile private var lastSourceRecoveryMs:Long?=null
     private var sourceW=0; private var sourceH=0
     private var wantedW=0; private var wantedH=0
     private var configurationSerial=0
@@ -383,7 +380,7 @@ class StreamService:Service() {
         if(!active.get() || w<=0 || h<=0) return
         val reconfigureStart=System.nanoTime()
         sourceW=w; sourceH=h
-        if(reason!="persistent_source_age" && reason!="startup_no_picture" && reason!="async_fallback")sourceBlockedSince.set(0)
+        if(reason!="startup_no_picture" && reason!="async_fallback")sourceBlockedSince.set(0)
         val i=options!!
         val choice=requireNotNull(selectedEncoder) { "Не согласована конфигурация кодера" }
         val info=choice.info
@@ -397,7 +394,7 @@ class StreamService:Service() {
         activeNativeTx?.cancel()
         encodeThread?.join(1500)
         check(encodeThread?.isAlive!=true) { "Предыдущий кодер не завершился безопасно" }
-        encodeThread=null;codecCallStartedMs=0L;lastEncoderOutputMs=0L;lastSourceAgeUs.set(0);callbackDrainWindow.snapshot()
+        encodeThread=null;codecCallStartedMs=0L;lastEncoderOutputMs=0L;callbackDrainWindow.snapshot()
         sentPayloadBytes.set(0)
         if(!active.get())return
         runCatching { encoder?.stop() }; runCatching { encoder?.release() }; surface?.release()
@@ -411,11 +408,9 @@ class StreamService:Service() {
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
         sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
-        // Operating rate is a resource/performance hint, not the capture frame rate.
-        // Prefer advertised performance headroom from the first generation.
-        // Capture cadence and bitrate stay unchanged; configure can fall back.
-        val wantsHeadroom=i.getBooleanExtra("encoder_headroom",true) ||
-            (reason=="persistent_source_age" && fps>=50 && i.getStringExtra("transport") in listOf("native","native_smooth"))
+        // A 2x operating-rate hint is an explicit experiment, not the default.
+        // A supported size/rate does not guarantee that the hint reduces source age.
+        val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false)
         val requestedOperatingRate=if(wantsHeadroom &&
             runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
         var configuredOperatingRate=requestedOperatingRate
@@ -535,12 +530,9 @@ class StreamService:Service() {
         val currentSpec=spec ?: return
         val legacy=currentSpec.transport=="legacy"
         val budget=PipelineBudget(currentSpec.fps)
-        val ageMonitor=SourceAgeMonitor()
         val guardEnabled=currentSpec.isNativeUdp
         val minCodecRate=codec.codecInfo.getCapabilitiesForType(currentSpec.codec).videoCapabilities.bitrateRange.lower
         val presetRate=lockedProfile?.bitrate ?: initialBitrate
-        val recoveryPolicy=SourceRecoveryPolicy()
-        var lastRecoveryRequestMs:Long?=null
         val reportEnabled=sessionReport!=null
         val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
         val pool=VideoBufferPool()
@@ -641,33 +633,10 @@ class StreamService:Service() {
                 if(acknowledged && !wasAck) { needsKey=true;syncOutstanding=false;requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
-                // Source timestamps can be late without a broken reference chain.
-                // Keep sending complete access units; restart only on sustained,
-                // freshly observed source backlog, never on a single late frame.
-                val highAgeSince=ageMonitor.persistentSince(now)
-                if(guardEnabled && sourceRecoveryAttempts>0 && sourceBlockedSince.get()==0L) {
-                    val healthy=ageMonitor.healthySince(now)
-                    if(healthy>0L && now-healthy>=10_000L)sourceRecoveryAttempts=0
-                }
-                val severeSince=if(highAgeSince>0L)ageMonitor.severeSince(now) else 0L
-                if(guardEnabled && sourceRecoveryAttempts<1 && acknowledged && attachedGeneration==currentSpec.generation &&
-                    recoveryPolicy.shouldRestart(now,highAgeSince,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs,severeSince) &&
-                    lastRecoveryRequestMs?.let{now-it<1000}!=true) {
-                    lastRecoveryRequestMs=now
-                    handler.post {
-                        val at=SystemClock.elapsedRealtime()
-                        if(active.get() && token==encoderToken && wantedW==sourceW && wantedH==sourceH &&
-                            ageMonitor.persistentSince(at)==highAgeSince &&
-                            recoveryPolicy.shouldRestart(at,highAgeSince,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs,ageMonitor.severeSince(at))) {
-                            if(sourceRecoveryAttempts>=1)return@post
-                            lastSourceRecoveryMs=at;sourceRecoveryAttempts++
-                            sourceBlockedSince.compareAndSet(0,at)
-                            if(callbacks!=null)asyncRejected=true
-                             sessionReport?.noteEncoder("SourceRecovery ageMs=${lastSourceAgeUs.get()/1000}; sustainedMs=${at-highAgeSince}; sameVideoMode=true; headroomIfSupported=true; asyncFallback=${callbacks!=null}; attempt=$sourceRecoveryAttempts",currentSpec.generation)
-                            runCatching { reconfigure(sourceW,sourceH,"persistent_source_age") }.onFailure { fail(it) }
-                        }
-                    }
-                }
+                // PTS age alone does not establish a codec failure: capture may
+                // still deliver valid references. Keep diagnostics, but do not
+                // rebuild a live encoder or switch its API solely on this value.
+                // Startup failure and actual codec exceptions retain recovery.
                 val wantedRate=(emergencyBitrate.takeIf{it>0} ?: presetRate).coerceIn(minCodecRate,presetRate)
                 if(guardEnabled && now>=retryRateAt && wantedRate!=bitrate) {
                     val legalRate=wantedRate
@@ -728,8 +697,6 @@ class StreamService:Service() {
                         if(!acknowledged || !b.hasRemaining() || token!=encoderToken)continue
                         encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,info.size)
                         sourceProgress.incrementAndGet();lastEncoderOutputMs=SystemClock.elapsedRealtime()
-                        lastSourceAgeUs.set(if(validAge)deltaUs else 0L)
-                        if(guardEnabled)ageMonitor.observe(lastEncoderOutputMs,if(validAge)deltaUs else null)
                         if(reportEnabled) {
                             ageWindow.add(if(validAge)deltaUs else null,false)
                             val available=callbacks?.lastAvailableNs ?: 0L
