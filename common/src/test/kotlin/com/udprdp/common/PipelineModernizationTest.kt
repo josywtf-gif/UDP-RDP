@@ -13,6 +13,19 @@ class PipelineModernizationTest {
         val d=p.acquire(6000);assertNotSame(c.buffer,d.buffer)
         b.close();c.close();d.close();assertEquals(1L,p.stats().reused)
     }
+    @Test fun mixedBufferClassesStayWithinBudget(){
+        val p=VideoBufferPool(maxCachedBytes=8192,maxCached=2,maxLiveBytes=12288)
+        val large=p.acquire(8192);val small=p.acquire(4096)
+        assertNull(p.tryAcquire(4096))
+        large.close()
+        val reused=p.acquire(4096)
+        assertSame(large.buffer,reused.buffer)
+        assertEquals(12288,p.stats().inUseBytes)
+        assertNull(p.tryAcquire(4096))
+        small.close();reused.close()
+        assertEquals(0,p.stats().inUseBytes)
+        assertTrue(p.stats().cachedBytes<=8192)
+    }
     @Test fun budgetCapsPacingAndUnknownClock(){
         val b=PipelineBudget(60)
         assertEquals(0L,b.pacingBudget(100000,10000000))

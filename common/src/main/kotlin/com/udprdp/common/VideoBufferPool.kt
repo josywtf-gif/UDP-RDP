@@ -28,14 +28,15 @@ class VideoBufferPool(private val maxCachedBytes:Int=8*1024*1024,private val max
         var best=Int.MAX_VALUE
         for(i in free.indices){
             val available=free[i].capacity()
-            if(available>=capacity && available<=capacity*2 && available<best){index=i;best=available}
+            if(available>=capacity && available<=capacity*2 && available<=maxLiveBytes-inUseBytes && available<best){index=i;best=available}
         }
         val b=if(index>=0){reused++;free.removeAt(index).also{cachedBytes-=it.capacity()}}
             else {
-                if(inUseBytes+capacity>maxLiveBytes)return null
+                if(capacity>maxLiveBytes-inUseBytes)return null
                 while(free.isNotEmpty() && inUseBytes+cachedBytes+capacity>maxLiveBytes)
                     cachedBytes-=free.removeAt(0).capacity()
-                created++;ByteBuffer.allocateDirect(capacity)
+                val allocated=try{ByteBuffer.allocateDirect(capacity)}catch(_:OutOfMemoryError){return null}
+                created++;allocated
             }
         inUseBytes+=b.capacity()
         b.clear();b.limit(size)

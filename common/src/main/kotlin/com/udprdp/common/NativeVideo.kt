@@ -12,11 +12,6 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean): Long
         @JvmStatic private external fun sendNative(handle: Long, id: Int, flags: Int, ptsUs: Long, encodeUs: Int, data: ByteArray, bitrate: Int, fec: Int, adaptiveSmooth: Boolean): Boolean
         @JvmStatic private external fun sendDirectNative(handle:Long,id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean):Boolean
-        @JvmStatic private external fun allocatePreparedNative():Long
-        @JvmStatic private external fun prepareDirectNative(handle:Long,data:ByteBuffer,size:Int,flags:Int,fec:Int):Boolean
-        @JvmStatic private external fun sendPreparedDirectNative(handle:Long,prepared:Long,id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean):Boolean
-        @JvmStatic private external fun closePreparedNative(handle:Long)
-        fun allocatePreparation():Preparation?=allocatePreparedNative().takeIf{it!=0L}?.let{Preparation(it)}
         @JvmStatic private external fun receiveNative(handle: Long, metadata: LongArray): ByteArray?
         @JvmStatic private external fun stageReceiveNative(handle:Long,metadata:LongArray):Int
         @JvmStatic private external fun copyReceiveNative(handle:Long,buffer:ByteBuffer?,size:Int):Boolean
@@ -32,16 +27,8 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     }
     fun send(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteArray,bitrate:Int,fec:Int=3,adaptiveSmooth:Boolean=false):Boolean =
         sendNative(handle,id,flags,ptsUs,encodeUs,data,bitrate,fec,adaptiveSmooth)
-    /** Slot ownership is transferred from preparation to network; never concurrent. */
-    class Preparation internal constructor(internal val nativeHandle:Long):AutoCloseable {
-        private val closed=java.util.concurrent.atomic.AtomicBoolean()
-        fun prepare(data:ByteBuffer,size:Int,flags:Int,fec:Int):Boolean =
-            !closed.get() && prepareDirectNative(nativeHandle,data,size,flags,fec)
-        override fun close(){if(closed.compareAndSet(false,true))closePreparedNative(nativeHandle)}
-    }
-    fun sendDirect(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean,prepared:Preparation?=null):Boolean =
-        if(prepared==null)sendDirectNative(handle,id,flags,ptsUs,encodeUs,data,size,bitrate,fec,adaptiveSmooth)
-        else sendPreparedDirectNative(handle,prepared.nativeHandle,id,flags,ptsUs,encodeUs,data,size,bitrate,fec,adaptiveSmooth)
+    fun sendDirect(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean):Boolean =
+        sendDirectNative(handle,id,flags,ptsUs,encodeUs,data,size,bitrate,fec,adaptiveSmooth)
     fun receive(): Frame? {
         val payload=receiveNative(handle,metadata) ?: return null
         return Frame(metadata[0].toInt(),metadata[1].toInt(),payload,metadata[2],metadata[3].toInt())

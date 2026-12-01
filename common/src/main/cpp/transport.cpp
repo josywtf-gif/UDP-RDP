@@ -76,39 +76,6 @@ uint32_t crc32(const uint8_t* b,size_t n){
     while(n--){c=table[0][(c^*b++)&255]^(c>>8);}
     return c^0xffffffffu;
 }
-// A preparation slot is independent of the socket/Engine. The owner retains
-// the original direct-buffer lease until the synchronous send finishes.
-// Two reusable slots per sender generation bound the parity allocation.
-struct PreparedFrame {
-    const uint8_t* source=nullptr;
-    size_t size=0;
-    int k=0,parityCount=0;
-    uint32_t checksum=0;
-    bool valid=false;
-    std::vector<std::array<rs::Shard,3>> groups;
-    bool prepare(const uint8_t* data,size_t n,uint32_t flags,int fec){
-        valid=false;
-        if(!data||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
-        source=data;size=n;k=groupSize(flags);
-        parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
-        checksum=crc32(data,n);
-        const int count=int((n+rs::SHARD-1)/rs::SHARD);
-        const size_t groupCount=size_t((count+k-1)/k);
-        const size_t reused=std::min(groups.size(),groupCount);
-        groups.resize(groupCount); // new std::array entries are value-initialized
-        for(size_t i=0;i<reused;i++)groups[i]={};
-        for(int i=0;i<count;i++){
-            const size_t offset=size_t(i)*rs::SHARD;
-            auto& g=groups[i/k];
-            rs::accumulate(g[0],g[1],data+offset,std::min(rs::SHARD,n-offset),i%k,
-                           parityCount==3?&g[2]:nullptr);
-        }
-        valid=true;return true;
-    }
-    bool matches(const uint8_t* data,size_t n,uint32_t flags)const{
-        return valid&&source==data&&size==n&&k==groupSize(flags);
-    }
-};
 int nonblockSocket(int family,int type){
     int fd=socket(family,type,0);
     if(fd<0)return -1;
@@ -372,10 +339,9 @@ struct Engine {
         }
         return n==0;
     }
-    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,const PreparedFrame* prepared=nullptr){
+    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false){
         if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
-        const bool preparedValid=prepared&&prepared->matches(data,n,flags);
-        const uint32_t checksum=preparedValid?prepared->checksum:crc32(data,n);
+        const uint32_t checksum=crc32(data,n);
         if(tcp){
             if(!connectTcp())return false;
             uint8_t b[36];p32(b,TCP_MAGIC);p32(b+4,token);p32(b+8,id);p32(b+12,flags);p64(b+16,pts);p32(b+24,uint32_t(enc));p32(b+28,uint32_t(n));p32(b+32,checksum);
@@ -391,9 +357,6 @@ struct Engine {
         header[34]=uint8_t(flags);p32(header.data()+36,checksum);
         auto deadline=Clock::now()+(flags&KEY?120ms:45ms);
         const int parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
-        // If protection increased while the frame was waiting, compute the
-        // extra parity on the original path rather than send weaker protection.
-        const bool preparedParity=preparedValid&&prepared->parityCount>=parityCount;
         const int groups=(count+k-1)/k;
         const int64_t parityPayload=int64_t(groups-1)*rs::SHARD+parityBytes(n,(groups-1)*k);
         const int64_t wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
@@ -484,7 +447,7 @@ struct Engine {
             p16(packet.data()+32,uint16_t(index));packet[35]=uint8_t(parity);
             // Source data stays valid for the synchronous send. Parity lives
             // on a per-batch scratch slot, since an interleave window may end.
-            if(parity&&!preparedParity){memcpy(parityScratch[used].data(),b,len);b=parityScratch[used].data();}
+            if(parity){memcpy(parityScratch[used].data(),b,len);b=parityScratch[used].data();}
             vectors[used][1]={const_cast<uint8_t*>(b),len};
             messages[used].msg_len=0;
             return ++used<batchLimit||flush();
@@ -492,16 +455,15 @@ struct Engine {
         constexpr int depth=6;
         for(int window=0;window<count;window+=k*depth){
             int lanes=std::min(depth,(count-window+k-1)/k);
-            std::array<rs::Shard,depth> p,q,r;
-            if(!preparedParity){p={};q={};r={};}
+            std::array<rs::Shard,depth> p{},q{},r{};
             for(int i=0;i<k;i++)for(int l=0;l<lanes;l++){
                 int index=window+l*k+i;if(index>=count)continue;
                 size_t offset=size_t(index)*rs::SHARD,len=std::min(rs::SHARD,n-offset);
-                if(!preparedParity)rs::accumulate(p[l],q[l],data+offset,len,i,parityCount==3?&r[l]:nullptr);
+                rs::accumulate(p[l],q[l],data+offset,len,i,parityCount==3?&r[l]:nullptr);
                 if(!emit(index,0,data+offset,len))return false;
             }
             for(int parity=1;parity<=parityCount;parity++)for(int l=0;l<lanes;l++){
-                const auto& shard=preparedParity?prepared->groups[window/k+l][parity-1]:(parity==1?p[l]:parity==2?q[l]:r[l]);
+                const auto& shard=(parity==1?p[l]:parity==2?q[l]:r[l]);
                 if(!emit(window+l*k,parity,shard.data(),parityBytes(n,window+l*k)))return false;
             }
         }
@@ -794,27 +756,6 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendDir
     // The Kotlin lease stays alive throughout this synchronous JNI call.
     try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;}
     catch(...){return JNI_FALSE;}
-}
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_allocatePreparedNative(JNIEnv*,jclass){
-    try{return jlong(reinterpret_cast<intptr_t>(new PreparedFrame()));}catch(...){return 0;}
-}
-extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_prepareDirectNative(JNIEnv* env,jclass,jlong handle,jobject buffer,jint n,jint flags,jint fec){
-    auto* p=reinterpret_cast<PreparedFrame*>(static_cast<intptr_t>(handle));
-    if(!p||!buffer||n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
-    const auto* data=static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
-    if(!data||env->GetDirectBufferCapacity(buffer)<n)return JNI_FALSE;
-    try{return p->prepare(data,size_t(n),uint32_t(flags),fec)?JNI_TRUE:JNI_FALSE;}catch(...){p->valid=false;return JNI_FALSE;}
-}
-extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendPreparedDirectNative(JNIEnv* env,jclass,jlong handle,jlong prepared,jint id,jint flags,jlong pts,jint enc,jobject buffer,jint n,jint bitrate,jint fec,jboolean adaptiveSmooth){
-    auto* e=engine(handle);if(!e||!buffer||n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
-    const auto* data=static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
-    if(!data||env->GetDirectBufferCapacity(buffer)<n)return JNI_FALSE;
-    auto* p=reinterpret_cast<const PreparedFrame*>(static_cast<intptr_t>(prepared));
-    try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth,p)?JNI_TRUE:JNI_FALSE;}
-    catch(...){return JNI_FALSE;}
-}
-extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closePreparedNative(JNIEnv*,jclass,jlong handle){
-    delete reinterpret_cast<PreparedFrame*>(static_cast<intptr_t>(handle));
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle,jlongArray meta){
     auto* e=engine(handle);if(!e)return nullptr;
