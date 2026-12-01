@@ -1,0 +1,147 @@
+package com.udprdp.sender
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.content.Context
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import kotlin.math.roundToInt
+
+/** Native edge stretch on Android 12+, platform edge effect on older versions.
+ * A new touch releases any transient accordion scroll anchor. */
+internal class ElasticScrollView(context:Context):ScrollView(context) {
+    var touchGeneration=0L
+        private set
+    override fun dispatchTouchEvent(event:MotionEvent):Boolean {
+        if(event.actionMasked==MotionEvent.ACTION_DOWN)touchGeneration++
+        return super.dispatchTouchEvent(event)
+    }
+}
+
+/** Keep the content at its natural size while clipping the animated height.
+ * This avoids reflowing text and illustrations on every intermediate frame. */
+internal class AccordionPanel(context:Context):LinearLayout(context) {
+    init { orientation=VERTICAL;clipChildren=true;clipToPadding=true }
+    override fun onMeasure(widthMeasureSpec:Int,heightMeasureSpec:Int) {
+        val fixed=layoutParams?.height ?: ViewGroup.LayoutParams.WRAP_CONTENT
+        if(fixed>=0 && View.MeasureSpec.getMode(heightMeasureSpec)==View.MeasureSpec.EXACTLY) {
+            super.onMeasure(widthMeasureSpec,View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+            setMeasuredDimension(measuredWidthAndState,View.MeasureSpec.getSize(heightMeasureSpec))
+        } else super.onMeasure(widthMeasureSpec,heightMeasureSpec)
+    }
+}
+
+/** Resize both panels on the same timeline; do not sequence hide/show
+ * transitions or ask ScrollView to jump to the newly opened card. */
+internal class AccordionMotion {
+    private var animator:ValueAnimator?=null
+    private var releaseAnchor:(()->Unit)?=null
+    private var settle:(()->Unit)?=null
+
+    fun finish() {
+        animator?.end()
+        settle?.invoke()
+        settle=null;animator=null
+        releaseAnchor?.invoke();releaseAnchor=null
+    }
+
+    private fun height(view:View):Int {
+        if(view.visibility!=View.VISIBLE)return 0
+        return view.height
+    }
+    private fun expandedHeight(view:View):Int {
+        val parent=view.parent as ViewGroup
+        val width=(parent.width-parent.paddingLeft-parent.paddingRight).coerceAtLeast(0)
+        view.measure(View.MeasureSpec.makeMeasureSpec(width,View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED))
+        return view.measuredHeight
+    }
+    private fun setHeight(view:View,h:Int) {
+        val params=view.layoutParams
+        if(params.height!=h){params.height=h;view.layoutParams=params}
+    }
+    private fun scrollFor(view:View):ElasticScrollView? {
+        var parent=view.parent
+        while(parent is View) {
+            if(parent is ElasticScrollView)return parent
+            parent=parent.parent
+        }
+        return null
+    }
+    private fun relativeY(anchor:View,scroll:View):Int {
+        val a=IntArray(2);val b=IntArray(2)
+        anchor.getLocationOnScreen(a);scroll.getLocationOnScreen(b)
+        return a[1]-b[1]
+    }
+
+    fun show(panels:List<LinearLayout>,open:LinearLayout?,anchor:View?) {
+        // Interrupt an in-flight transition without snapping to its old target.
+        animator?.removeAllListeners();animator?.cancel();animator=null
+        settle=null
+        releaseAnchor?.invoke();releaseAnchor=null
+        fun finalState() {
+            panels.forEach {
+                it.visibility=if(it===open)View.VISIBLE else View.GONE
+                setHeight(it,ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+        if(anchor==null || !anchor.isLaidOut || !ValueAnimator.areAnimatorsEnabled() ||
+            panels.any { (it.parent as View).width<=0 }) {
+            finalState();return
+        }
+        val scroll=scrollFor(anchor)
+        val y=scroll?.let{relativeY(anchor,it)} ?: 0
+        val touch=scroll?.touchGeneration ?: -1L
+        val starts=panels.map(::height)
+        val ends=panels.map { if(it===open)expandedHeight(it) else 0 }
+        if(starts==ends){finalState();return}
+        panels.forEachIndexed { i,view ->
+            if(starts[i]>0 || ends[i]>0) {
+                setHeight(view,starts[i])
+                view.visibility=View.VISIBLE
+            } else view.visibility=View.GONE
+        }
+        var finished=false
+        if(scroll!=null) {
+            val observer=scroll.viewTreeObserver
+            val listener=object:ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw():Boolean {
+                    if(anchor.isAttachedToWindow && scroll.touchGeneration==touch) {
+                        val delta=relativeY(anchor,scroll)-y
+                        if(delta!=0)scroll.scrollTo(0,scroll.scrollY+delta)
+                    }
+                    if(finished || scroll.touchGeneration!=touch) {
+                        if(observer.isAlive)observer.removeOnPreDrawListener(this)
+                        releaseAnchor=null
+                    }
+                    return true
+                }
+            }
+            observer.addOnPreDrawListener(listener)
+            releaseAnchor={if(observer.isAlive)observer.removeOnPreDrawListener(listener)}
+        }
+        settle={finalState();finished=true}
+        animator=ValueAnimator.ofFloat(0f,1f).apply {
+            duration=240L
+            interpolator=AccelerateDecelerateInterpolator()
+            addUpdateListener { animation ->
+                val t=animation.animatedValue as Float
+                panels.forEachIndexed { i,view ->
+                    if(view.visibility==View.VISIBLE)setHeight(view,(starts[i]+(ends[i]-starts[i])*t).roundToInt())
+                }
+            }
+            addListener(object:AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation:Animator) {
+                    settle?.invoke();settle=null;animator=null
+                }
+            })
+            start()
+        }
+    }
+}

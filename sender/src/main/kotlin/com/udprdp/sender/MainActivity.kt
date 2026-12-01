@@ -15,10 +15,9 @@ import android.os.SystemClock
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
-import android.transition.AutoTransition
-import android.transition.TransitionManager
+import android.animation.ValueAnimator
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.Gravity
-import android.view.ViewGroup
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
@@ -81,6 +80,11 @@ class MainActivity: Activity() {
     private val presetHeads=mutableListOf<TextView>()
     private val presetBodies=mutableListOf<LinearLayout>()
     private val presetArrows=mutableListOf<TextView>()
+    private val presetMotion=AccordionMotion()
+    private data class Section(val body:LinearLayout,val arrow:ImageButton,val title:String)
+    private val sections=mutableMapOf<LinearLayout,MutableList<Section>>()
+    private val sectionMotions=mutableMapOf<LinearLayout,AccordionMotion>()
+    private lateinit var appOptions:LinearLayout
     private lateinit var appSettings: LinearLayout
     private lateinit var tvLow: Switch
     private lateinit var tvSurface: Switch
@@ -172,9 +176,6 @@ class MainActivity: Activity() {
         button.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(mutedColor,Color.WHITE)))
         button.minHeight=dp(48);button.minimumHeight=dp(48)
     }
-    private fun animate(root:ViewGroup) {
-        if(root.isLaidOut)TransitionManager.beginDelayedTransition(root,AutoTransition().apply { duration=180L })
-    }
     private fun art(parent:LinearLayout,kind:String,height:Int=94) {
         parent.addView(SettingArt(this,kind),LinearLayout.LayoutParams(-1,dp(height)))
     }
@@ -204,19 +205,20 @@ class MainActivity: Activity() {
         header.addView(name,LinearLayout.LayoutParams(0,-2,1f))
         header.addView(arrow,LinearLayout.LayoutParams(dp(32),dp(44)))
         outer.full(header)
-        val body=stack().apply { visibility=View.GONE }
+        val body=AccordionPanel(this).apply { visibility=View.GONE }
         divider(body);art(body,kind);body.space(6)
         body.full(label(description,13f,mutedColor))
         body.space(10)
         outer.full(body)
         presetCards.add(outer);presetHeads.add(name);presetBodies.add(body);presetArrows.add(arrow)
-        header.setOnClickListener { choosePreset(index) }
+        header.setOnClickListener { choosePreset(index,header) }
         presetStack.full(outer);presetStack.space(8)
         return body
     }
-    private fun choosePreset(index:Int) {
+    private fun choosePreset(index:Int,anchor:View) {
         if(selectedPreset==index)return
-        animate(presetStack)
+        sectionMotions[customBody]?.finish()
+        if(index==StreamQualityPreset.entries.size)closeSections(customBody)
         if(selectedPreset==StreamQualityPreset.entries.size)rememberCustom()
         selectedPreset=index
         if(index in StreamQualityPreset.entries.indices)applyPreset(StreamQualityPreset.entries[index])
@@ -226,56 +228,70 @@ class MainActivity: Activity() {
             bitrate.progress=prefs.getInt("custom_mbps",bitrate.progress+2).coerceIn(2,50)-2
         }
         refreshSummary()
-        renderPresets()
+        renderPresets(anchor)
         save()
     }
     private fun rememberCustom() {
         prefs.edit().putInt("custom_resolution",resolution.selectedItemPosition)
             .putInt("custom_fps",fps.selectedItemPosition).putInt("custom_mbps",bitrate.progress+2).apply()
     }
-    private fun renderPresets() {
-        presetBodies.forEachIndexed { index,body ->
+    private fun renderPresets(anchor:View?=null) {
+        presetBodies.forEachIndexed { index,_ ->
             val selected=index==selectedPreset
-            if(body.visibility!=(if(selected)View.VISIBLE else View.GONE))body.visibility=if(selected)View.VISIBLE else View.GONE
             presetCards[index].background=shape(panelColor,20,if(selected)accentColor else borderColor)
             presetHeads[index].setTextColor(if(selected)brightAccent else Color.WHITE)
             presetArrows[index].rotation=if(selected)180f else 0f
             presetHeads[index].parent.let { (it as View).isSelected=selected }
         }
+        presetMotion.show(presetBodies,presetBodies.getOrNull(selectedPreset),anchor)
     }
-    private fun section(parent: LinearLayout, title: String, description: String, expanded: Boolean = false): LinearLayout {
+    private fun section(parent: LinearLayout, title: String, description: String): LinearLayout {
         val outer = stack().apply {
             background = shape(panelColor,20,borderColor)
             setPadding(dp(16),dp(8),dp(16),dp(10))
         }
-        val heading = line()
+        val heading = line().apply { isFocusable=true }
         val words = stack().apply {
             full(label(title,17f,Color.WHITE,true))
             space(3);full(label(description,12f,mutedColor))
         }
         heading.addView(words,LinearLayout.LayoutParams(0,-2,1f))
-        val body = stack().apply { visibility=if(expanded) View.VISIBLE else View.GONE }
-        val arrow = Ui.iconButton(this,com.udprdp.common.R.drawable.ui_chevron,"Раскрыть раздел $title") {
-            body.visibility=if(body.visibility==View.VISIBLE) View.GONE else View.VISIBLE
-        }
-        fun syncArrow() {
-            arrow.rotation=if(body.visibility==View.VISIBLE) 180f else 0f
-            arrow.contentDescription=if(body.visibility==View.VISIBLE) "Свернуть раздел $title" else "Раскрыть раздел $title"
-        }
+        val body = AccordionPanel(this).apply { visibility=View.GONE }
+        val arrow = Ui.iconButton(this,com.udprdp.common.R.drawable.ui_chevron,"Раскрыть раздел $title") {}
         arrow.background=RippleDrawable(ColorStateList.valueOf(0x22FFFFFF),shape(fieldColor,14),null)
         heading.addView(arrow,LinearLayout.LayoutParams(dp(48),dp(48)))
-        heading.setOnClickListener { arrow.performClick();syncArrow() }
-        arrow.setOnClickListener {
-            animate(parent)
-            body.visibility=if(body.visibility==View.VISIBLE) View.GONE else View.VISIBLE
-            syncArrow()
-        }
+        val entry=Section(body,arrow,title)
+        sections.getOrPut(parent){mutableListOf()}.add(entry)
+        heading.setOnClickListener { toggleSection(parent,entry,heading) }
+        arrow.setOnClickListener { toggleSection(parent,entry,heading) }
         outer.full(heading)
         body.space(10)
         outer.full(body)
-        syncArrow()
         parent.full(outer);parent.space(12)
         return body
+    }
+    private fun setSectionArrow(entry:Section,open:Boolean,animate:Boolean) {
+        entry.arrow.animate().cancel()
+        if(animate && ValueAnimator.areAnimatorsEnabled())
+            entry.arrow.animate().rotation(if(open)180f else 0f).setDuration(220L).start()
+        else entry.arrow.rotation=if(open)180f else 0f
+        entry.arrow.isSelected=open
+        entry.arrow.contentDescription=if(open)"Свернуть раздел "+entry.title else "Раскрыть раздел "+entry.title
+    }
+    private fun toggleSection(parent:LinearLayout,entry:Section,anchor:View) {
+        // Finish a preset expansion before changing its nested content height.
+        presetMotion.finish()
+        val group=sections[parent] ?: return
+        val motion=sectionMotions.getOrPut(parent){AccordionMotion()}
+        val next=if(entry.arrow.isSelected)null else entry.body
+        group.forEach { setSectionArrow(it,it.body===next,true) }
+        motion.show(group.map{it.body},next,anchor)
+    }
+    private fun closeSections(parent:LinearLayout) {
+        val group=sections[parent] ?: return
+        group.forEach { setSectionArrow(it,false,false) }
+        sectionMotions[parent]?.finish()
+        group.forEach { it.body.visibility=View.GONE }
     }
     private fun spinner(root: LinearLayout, title: String, values: List<String>, id: String, default: Int = 0): Spinner {
         val meta=settingInfo(id)
@@ -388,9 +404,12 @@ class MainActivity: Activity() {
             gravity=Gravity.TOP
             setPadding(dp(18), dp(8), dp(18), dp(20))
         }
-        val scroll = ScrollView(this).apply {
+        val scroll = ElasticScrollView(this).apply {
             isFillViewport = true
             clipToPadding = false
+            overScrollMode=View.OVER_SCROLL_ALWAYS
+            setEdgeEffectColor(accentColor)
+            isVerticalScrollBarEnabled=false
             addView(body, android.widget.FrameLayout.LayoutParams(-1, -2))
         }
         parent.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -528,9 +547,9 @@ class MainActivity: Activity() {
             prefs.edit().putBoolean("transmit_audio",prefs.getBoolean("audio",true) && !prefs.getBoolean("tv_mute",false))
                 .remove("audio").remove("tv_mute").apply()
         }
-        header(appSettings, "Настройки приложения", "Звук, экран и диагностика", "Назад") { showPage(0) }
-        val appOptions = scrolling(appSettings)
-        val playback=section(appOptions,"Трансляция","Звук и дисплей смартфона",true)
+        header(appSettings, "Настройки приложения", "Версия " + Ui.version(this), "Назад") { showPage(0) }
+        appOptions = scrolling(appSettings)
+        val playback=section(appOptions,"Трансляция","Звук и дисплей смартфона")
         transmitAudio=toggle(playback,"Передача звука","transmit_audio",true)
         transmitAudio.setOnCheckedChangeListener { _, checked ->
             prefs.edit().putBoolean("transmit_audio",checked).apply()
@@ -571,8 +590,9 @@ class MainActivity: Activity() {
                 }
             }
         }
-        val app = section(appOptions, "Приложение", "Версия " + Ui.version(this), true)
-        app.full(button("Проверить обновления") { updater.check() })
+        val footer=stack().apply { setPadding(dp(18),dp(8),dp(18),dp(16)) }
+        footer.full(button("Проверить обновления",true) { updater.check() })
+        appSettings.full(footer)
 
         val matching=selectedProfile()
         selectedPreset=if(prefs.getBoolean("custom_preset_selected",false) || matching<0)StreamQualityPreset.entries.size else matching
@@ -596,10 +616,27 @@ class MainActivity: Activity() {
     }
 
     private fun showPage(next: Int) {
+        if(next==page)return
+        presetMotion.finish()
+        sectionMotions.values.forEach { it.finish() }
         if (page != 0) save()
+        home.animate().cancel();appSettings.animate().cancel()
+        home.alpha=1f;home.translationX=0f
+        appSettings.alpha=1f;appSettings.translationX=0f
+        if(next==2) {
+            closeSections(appOptions)
+            (appOptions.parent as? ScrollView)?.scrollTo(0,0)
+        }
         page = next
         home.visibility = if (next == 0) View.VISIBLE else View.GONE
         appSettings.visibility = if (next == 2) View.VISIBLE else View.GONE
+        val entering=if(next==0)home else appSettings
+        if(ValueAnimator.areAnimatorsEnabled()) {
+            entering.alpha=0f
+            entering.translationX=dp(if(next==2)24 else -24).toFloat()
+            entering.animate().alpha(1f).translationX(0f).setDuration(220L)
+                .setInterpolator(AccelerateDecelerateInterpolator()).start()
+        }
         refreshSummary()
         refreshConnection()
     }
@@ -718,7 +755,11 @@ class MainActivity: Activity() {
     override fun onStart() { super.onStart(); discovery.start(); handler.post(refreshTask) }
     override fun onStop() { handler.removeCallbacks(refreshTask); discovery.stop(); found.clear(); super.onStop() }
     override fun onPause() { save(); super.onPause() }
-    override fun onDestroy() { Shizuku.removeRequestPermissionResultListener(screenPermissionListener);super.onDestroy() }
+    override fun onDestroy() {
+        presetMotion.finish();sectionMotions.values.forEach { it.finish() }
+        home.animate().cancel();appSettings.animate().cancel()
+        Shizuku.removeRequestPermissionResultListener(screenPermissionListener);super.onDestroy()
+    }
     override fun onResume() { super.onResume(); updater.resume(); refreshConnection() }
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
