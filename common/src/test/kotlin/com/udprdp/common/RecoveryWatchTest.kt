@@ -59,6 +59,13 @@ class RecoveryWatchTest {
         w.heartbeat(15200,0,0,false,sourceBlocked=true)
         assertTrue(w.status(15200,0).expired)
     }
+    @Test fun generationChangePreservesPendingDemandDeadline() {
+        val w=RecoveryWatch();w.reset(100);w.heartbeat(100,0,100,false)
+        w.heartbeat(400,1,100,false);w.heartbeat(800,2,100,false)
+        w.nextGeneration(900);w.heartbeat(15399,0,0,false)
+        assertFalse(w.status(15399,0).expired)
+        w.heartbeat(15400,0,0,false);assertTrue(w.status(15400,0).expired)
+    }
     @Test fun asymmetricControlLoss() {
         val w=RecoveryWatch();w.reset(100)
         w.heartbeat(2100,1,200,false,2000)

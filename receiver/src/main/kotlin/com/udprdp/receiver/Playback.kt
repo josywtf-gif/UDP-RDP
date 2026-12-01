@@ -13,6 +13,8 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.LockSupport
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import android.os.Process
 import kotlin.concurrent.thread
 import kotlin.math.abs
@@ -23,7 +25,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
     private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
-    private val renderLock=Any()
+    private val renderLock=ReentrantLock()
     @Volatile var ready=false; private set
     @Volatile var decoderInfo=""; private set
     @Volatile private var firstFrameReleased=false
@@ -37,6 +39,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile private var nativeHandle:NativeVideo?=null
     @Volatile var outputFormatInfo="";private set
     @Volatile private var firstReleaseAt=0L
+    private var stableReleases=0
     @Volatile var workingDecoder="";private set
     private var configuredDecoder=""
     private var decoderLowLatency=false
@@ -170,7 +173,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     }
     // SurfaceHolder requires that no further rendering happen after surfaceDestroyed.
     // Wait only for an in-flight render submission, never for worker shutdown on UI.
-    fun detachSurface() { active.set(false);nativeHandle?.cancel() }
+    fun detachSurface() {
+        active.set(false);nativeHandle?.cancel()
+        if(runCatching { renderLock.tryLock(100,TimeUnit.MILLISECONDS) }.getOrDefault(false))renderLock.unlock()
+        else android.util.Log.w("UDP-RDP","Surface destroyed while driver release is still in flight")
+    }
     fun close(after:()->Unit={}) {
         active.set(false);ready=false;nativeHandle?.cancel();video?.close()
         main.post { Choreographer.getInstance().removeFrameCallback(frameCallback) }
@@ -370,7 +377,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         else if(m.epoch!=epoch.get() || !active.get() || !workers.get()) {
                                             d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();false
                                         } else {
-                                            synchronized(renderLock) {
+                                            renderLock.withLock {
                                                 if(!active.get() || !surface.isValid) {
                                                     d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();false
                                                 } else {
@@ -389,9 +396,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     pacingTiming.add(if(timed)target else now,if(timed)target-now else 0L,pacer.lastBypassed || conflict)
                                     if(timed && pacer.lastAligned && target==proposed)alignedFrames.incrementAndGet()
                                     firstFrameReleased=true
-                                    lastFrameReleasedMs=SystemClock.elapsedRealtime()
-                                    if(firstReleaseAt==0L)firstReleaseAt=lastFrameReleasedMs
-                                    if(lastFrameReleasedMs-firstReleaseAt>=5000)workingDecoder=configuredDecoder
+                                    val releaseMs=SystemClock.elapsedRealtime()
+                                    if(firstReleaseAt==0L || releaseMs-lastFrameReleasedMs>1000){firstReleaseAt=releaseMs;stableReleases=0}
+                                    lastFrameReleasedMs=releaseMs;stableReleases++
+                                    if(stableReleases>=60 && releaseMs-firstReleaseAt>=5000)workingDecoder=configuredDecoder
                                     released.incrementAndGet()
                                     receiveToReleaseUs.addAndGet(((target-m.arrivalNs)/1000).coerceAtLeast(0))
                                     inputNs?.let { decodeTimeUs.addAndGet(((now-it)/1000).coerceAtLeast(0)) }
@@ -460,7 +468,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             if(!key) continue
                             synchronized(codecLock) {
                                 if(unit.epoch!=epoch.get())return@synchronized
-                                if(currentEpoch!=-1) { d.flush();codecSerial++;flushCount++;firstReleaseAt=0L;workingDecoder="" }
+                                if(currentEpoch!=-1) { d.flush();codecSerial++;flushCount++;firstReleaseAt=0L;stableReleases=0;workingDecoder="" }
                                 metadata.clear();inputTimes.clear()
                             }
                             if(unit.epoch!=epoch.get())continue

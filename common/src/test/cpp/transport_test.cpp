@@ -2,7 +2,7 @@
 #include <cassert>
 #include <iostream>
 
-static void roundTrip(bool tcp,bool smooth=false){
+static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false){
     Engine rx,tx;
     rx.tcp=tx.tcp=tcp;rx.smooth=tx.smooth=smooth;rx.receiver=true;
     rx.token=tx.token=0xABC123;
@@ -16,9 +16,10 @@ static void roundTrip(bool tcp,bool smooth=false){
     std::vector<uint8_t> bytes(40037);for(size_t i=0;i<bytes.size();i++)bytes[i]=uint8_t(i*13+i/11);
     std::unique_ptr<Frame> frame;
     std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&!frame)frame=tcp?rx.receiveTcp():rx.receiveUdp();});
-    assert(tx.sendFrame(1,KEY|CONFIG,1234567,789,bytes.data(),bytes.size(),12000000));
+    const int flags=KEY|CONFIG|(discontinuity?DISCONTINUITY:0);
+    assert(tx.sendFrame(1,flags,1234567,789,bytes.data(),bytes.size(),12000000));
     reader.join();
-    assert(frame);assert(frame->id==1);assert(frame->flags==(KEY|CONFIG|END));
+    assert(frame);assert(frame->id==1);assert(frame->flags==(flags|END));
     assert(frame->pts==1234567);assert(frame->enc==789);assert(frame->data==bytes);
 }
 static void batchedLargeFrame(){
@@ -353,7 +354,13 @@ static void fourSuccessorsBoundRecovery(){
     rx.gap=Clock::now()-38ms;assert(!rx.nextFrame());
     rx.gap=Clock::now()-42ms;auto f=rx.nextFrame();assert(f&&f->id==11&&rx.losses==1);
 }
+static void cancellationStopsTransport(){
+    Engine e;e.cancelled.store(true);uint8_t b=1;
+    assert(!e.sendFrame(1,KEY,1,0,&b,1,8000000));
+    assert(!e.receiveUdp());assert(!e.receiveTcp());
+}
 int main(){
+    cancellationStopsTransport();roundTrip(false,false,true);roundTrip(true,false,true);
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
     partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();

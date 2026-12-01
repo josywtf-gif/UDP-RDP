@@ -41,7 +41,7 @@ void p32(uint8_t* b,uint32_t v){p16(b,uint16_t(v>>16));p16(b+2,uint16_t(v));}
 void p64(uint8_t* b,uint64_t v){p32(b,uint32_t(v>>32));p32(b+4,uint32_t(v));}
 int32_t delta(uint32_t a,uint32_t b){return static_cast<int32_t>(a-b);}
 int groupSize(int flags){return flags&KEY?6:10;}
-// Wire v5: the last group may have only a short shard. Its parity has
+// The last group may have only a short shard. Its parity has
 // exactly the longest data-shard length in that group; implicit zero padding.
 size_t parityBytes(size_t total,int groupStart){
     return std::min(rs::SHARD,total-size_t(groupStart)*rs::SHARD);
@@ -112,10 +112,12 @@ struct Pending {
         if(g.mask==((1u<<actual)-1))return 0;
         if(parity){
             unsigned bit=1u<<(parity-1);
-            if(!(g.parity&bit)){auto& shard=parity==1?g.p:parity==2?g.q:g.r;memcpy(shard.data(),b,n);if(n<shard.size())std::fill(shard.begin()+n,shard.end(),0);g.parity|=bit;}
+            if(g.parity&bit)return 0;
+            {auto& shard=parity==1?g.p:parity==2?g.q:g.r;memcpy(shard.data(),b,n);if(n<shard.size())std::fill(shard.begin()+n,shard.end(),0);g.parity|=bit;}
         }else{
             unsigned bit=1u<<(index-start);
-            if(!(g.mask&bit)){memcpy(data[index].data(),b,n);g.mask|=bit;received++;}
+            if(g.mask&bit)return 0;
+            memcpy(data[index].data(),b,n);g.mask|=bit;received++;
         }
         int missing=actual-__builtin_popcount(g.mask);
         if(missing<1 || missing>3 || missing>__builtin_popcount(g.parity))return 0;
@@ -630,6 +632,7 @@ struct Engine {
         closeFd(client);headRead=bodyRead=0;tcpFrame={};partial={};if(loss)losses++;
     }
     std::unique_ptr<Frame> receiveTcp(){
+        if(cancelled.load(std::memory_order_relaxed))return nullptr;
         if(client<0){
             pollfd p{fd,POLLIN,0};if(poll(&p,1,2)<=0)return nullptr;
             sockaddr_storage from{};socklen_t len=sizeof(from);

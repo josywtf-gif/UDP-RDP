@@ -47,6 +47,7 @@ class StreamService:Service() {
     private var asyncRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var sourceRecoveryAttempts=0
+    private var sourceHealthySince=0L
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var codecCallStartedMs=0L
     private val sourceWatch=object:Runnable {
@@ -289,7 +290,13 @@ class StreamService:Service() {
     private val callback=object:MediaProjection.Callback() {
         override fun onStop() { if(active.get()){ endReason="Захват экрана остановлен системой или пользователем";main.post { if(!destroyed.get())stopSelf() } } }
         override fun onCapturedContentResize(width:Int,height:Int) {
-            if(active.get()) debounceResize(width,height)
+            if(active.get()) {
+                sessionReport?.noteEncoder("CapturedContentResize ${width}x${height}",generation)
+                debounceResize(width,height)
+            }
+        }
+        override fun onCapturedContentVisibilityChanged(isVisible:Boolean) {
+            if(active.get())sessionReport?.noteEncoder("CapturedContentVisibility visible=$isVisible",generation)
         }
     }
     override fun onBind(i:Intent?)=null
@@ -489,7 +496,11 @@ class StreamService:Service() {
         }
         val callbacks=encoderOutput
         val dpi=resources.displayMetrics.densityDpi
-        if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,null,handler)
+        if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,object:VirtualDisplay.Callback(){
+            override fun onPaused(){sessionReport?.noteEncoder("VirtualDisplay paused",generation)}
+            override fun onResumed(){sessionReport?.noteEncoder("VirtualDisplay resumed",generation)}
+            override fun onStopped(){sessionReport?.noteEncoder("VirtualDisplay stopped",generation)}
+        },handler)
         else { display!!.resize(width,height,dpi) }
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
         spec?.let { sessionReport?.setStream(it) }
@@ -601,7 +612,7 @@ class StreamService:Service() {
                     if(traceEnabled&&!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.payload.size,key,sent,unit.outputNs/1000,unit.dequeueWaitUs)))txTraceLost.incrementAndGet()
                     if(!sent) {
                         sendFailures.incrementAndGet()
-                        sourceBlockedSince.compareAndSet(0,SystemClock.elapsedRealtime());sendEpoch.incrementAndGet();sourceDrops.addAndGet(1+clearSendQueue()); sendFailed.set(true);  requestSync.set(true)
+                        sendEpoch.incrementAndGet();sourceDrops.addAndGet(1+clearSendQueue()); sendFailed.set(true);  requestSync.set(true)
                         continue
                     }
                     if(key) {
@@ -643,7 +654,9 @@ class StreamService:Service() {
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
                 val blockedAt=sourceBlockedSince.get()
-                if(blockedAt==0L && lastSourceRecoveryMs?.let{now-it>=10_000L}==true)sourceRecoveryAttempts=0
+                if(blockedAt!=0L)sourceHealthySince=0L
+                else if(sourceHealthySince==0L)sourceHealthySince=now
+                else if(now-sourceHealthySince>=10_000L)sourceRecoveryAttempts=0
                 if(guardEnabled && sourceRecoveryAttempts<1 && acknowledged && attachedGeneration==currentSpec.generation &&
                     recoveryPolicy.shouldRestart(now,blockedAt,lastSourceAgeUs.get(),lastSourceRecoveryMs,attachedAtMs) &&
                     lastRecoveryRequestMs?.let{now-it<1000}!=true) {

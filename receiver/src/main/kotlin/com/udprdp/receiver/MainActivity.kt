@@ -112,11 +112,11 @@ class MainActivity:Activity() {
             player?.requestRecovery()
         }
         videoStallVisible=state.videoStalled
-        if(state.recovering || rendered==0L)healthySince=0L else if(healthySince==0L)healthySince=now
+        if(state.recovering || rendered==0L || now-rendered>1000L)healthySince=0L else if(healthySince==0L)healthySince=now
         if(healthySince>0 && now-healthySince>=10_000L)runtimeAttempts=0
         val stallAge=recovery.videoStallAge(now)
         val evidence=player?.let { it.lastRxMs>0 && now-it.lastRxMs<1000 }==true
-        if(state.recovering && !sourceBlocked && evidence && stallAge>=4000L+runtimeAttempts*3000L && runtimeAttempts<2 && output?.isValid==true) {
+        if((state.videoStalled || (state.recovering && rendered==0L)) && !sourceBlocked && evidence && stallAge>=4000L+runtimeAttempts*3000L && runtimeAttempts<2 && output?.isValid==true) {
             runtimeAttempts++;decoderRestarted=true;compatibilityAttempt=runtimeAttempts>=2
             recovery.retryPlayback(now)
             decoderPrefs.edit().remove(decoderKey(requireNotNull(spec))).apply()
@@ -287,7 +287,7 @@ class MainActivity:Activity() {
             if(next.generation!=current.generation) {
                 spec=next
                 probeCount=0;healthySince=0
-                compatibilityAttempt=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
+                compatibilityAttempt=runtimeAttempts>=2;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;lastRecoveryRequest=0L
                 // A decoder connected to the previous buffer queue may retain
                 // vendor-specific geometry after a portrait/landscape change.
                 // Destroy that queue before publishing a ready decoder/ACK.
@@ -349,11 +349,13 @@ class MainActivity:Activity() {
             view.holder.addCallback(object:SurfaceHolder.Callback {
                 override fun surfaceCreated(h:SurfaceHolder) {
                     if(fit!==frame || session==null)return
-                    output=h.surface; ownsOutput=false; restartPlayback()
+                    output=h.surface; ownsOutput=false
+                    reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",spec?.generation).put("detail","SurfaceView created"));restartPlayback()
                 }
                 override fun surfaceChanged(h:SurfaceHolder,format:Int,w:Int,hgt:Int) {}
                 override fun surfaceDestroyed(h:SurfaceHolder) {
                     if(fit!==frame)return
+                    reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",spec?.generation).put("detail","SurfaceView destroyed"))
                     playbackToken++;playback?.detachSurface();playback?.close();playback=null;output=null;ownsOutput=false
                 }
             })
