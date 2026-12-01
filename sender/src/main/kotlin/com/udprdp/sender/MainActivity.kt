@@ -63,7 +63,7 @@ class MainActivity: Activity() {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t -> t.equals(mime,true) } }
         }
     }
-    private val panelColor = 0xD91B201E.toInt()
+    private val panelColor = Ui.cardFill
     private val borderColor = Ui.outline
     private val mutedColor = Ui.muted
     private val accentColor = Ui.accent
@@ -84,7 +84,7 @@ class MainActivity: Activity() {
     private val presetBodies=mutableListOf<LinearLayout>()
     private val presetArrows=mutableListOf<TextView>()
     private val presetMotion=AccordionMotion()
-    private data class Section(val body:LinearLayout,val arrow:ImageButton,val title:String,var open:Boolean=false)
+    private data class Section(val body:LinearLayout,val arrow:ImageView,var open:Boolean=false)
     private val sections=mutableMapOf<LinearLayout,MutableList<Section>>()
     private val sectionMotions=mutableMapOf<LinearLayout,AccordionMotion>()
     private lateinit var appOptions:LinearLayout
@@ -163,21 +163,12 @@ class MainActivity: Activity() {
         Button(this).apply {
             text = value
             textSize = 14f
-            isAllCaps = false
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            minHeight = dp(48)
-            minimumHeight = dp(48)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            elevation = 0f
-            stateListAnimator = null
             setButtonStyle(this, primary)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             setOnClickListener { callback() }
         }
     private fun setButtonStyle(button: Button, primary: Boolean, danger: Boolean = false) {
-        button.background=Ui.controlBackground(this,primary,danger)
-        button.foreground=null
-        button.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(mutedColor,if(danger)Ui.danger else Color.WHITE)))
-        button.minHeight=dp(48);button.minimumHeight=dp(48)
+        Ui.styleButton(this,button,primary,danger)
     }
     private fun pressOverlay(radius:Int)=Ui.pressOverlay(this,radius)
     private fun clickableCard(card:LinearLayout,radius:Int,action:()->Unit) {
@@ -208,18 +199,22 @@ class MainActivity: Activity() {
     private fun divider(parent:LinearLayout) {
         parent.addView(View(this).apply { setBackgroundColor(borderColor) },LinearLayout.LayoutParams(-1,dp(1)).apply { topMargin=dp(10);bottomMargin=dp(10) })
     }
-    private fun option(root:LinearLayout,title:String,description:String,kind:String):LinearLayout {
-        val item=stack().apply {
-            background=shape(fieldColor,16,borderColor)
-            setPadding(dp(12),dp(10),dp(12),dp(10))
-        }
+    private fun settingCard()=stack().apply {
+        background=shape(fieldColor,16,borderColor)
+        setPadding(dp(12),dp(10),dp(12),dp(10))
+    }
+    private fun settingHeading(title:String,description:String,kind:String):LinearLayout {
         val head=line()
         head.addView(SettingArt(this,kind),LinearLayout.LayoutParams(dp(42),dp(42)).apply { rightMargin=dp(9) })
         head.addView(stack().apply {
             full(label(title,15f,Color.WHITE,true))
             if(description.isNotBlank()){space(3);full(label(description,12f,mutedColor))}
         },LinearLayout.LayoutParams(0,-2,1f))
-        item.full(head)
+        return head
+    }
+    private fun option(root:LinearLayout,title:String,description:String,kind:String):LinearLayout {
+        val item=settingCard()
+        item.full(settingHeading(title,description,kind))
         root.full(item);root.space(8)
         return item
     }
@@ -283,13 +278,16 @@ class MainActivity: Activity() {
         }
         heading.addView(words,LinearLayout.LayoutParams(0,-2,1f))
         val body = AccordionPanel(this).apply { visibility=View.GONE }
-        val arrow = Ui.iconButton(this,com.udprdp.common.R.drawable.ui_chevron,"Раскрыть раздел $title") {}
-        arrow.background=null
-        arrow.setOnClickListener(null)
-        arrow.isClickable=false;arrow.isLongClickable=false;arrow.isFocusableInTouchMode=false;arrow.isFocusable=false
-        arrow.importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val arrow=ImageView(this).apply {
+            setImageResource(com.udprdp.common.R.drawable.ui_chevron)
+            setColorFilter(Color.WHITE)
+            scaleType=ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(12),dp(12),dp(12),dp(12))
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
         heading.addView(arrow,LinearLayout.LayoutParams(dp(48),dp(48)))
-        val entry=Section(body,arrow,title)
+        val entry=Section(body,arrow)
+        if(Build.VERSION.SDK_INT>=30)outer.stateDescription="Свёрнуто"
         sections.getOrPut(parent){mutableListOf()}.add(entry)
         clickableCard(outer,20) { toggleSection(parent,entry,heading) }
         outer.full(heading)
@@ -299,13 +297,14 @@ class MainActivity: Activity() {
         return body
     }
     private fun setSectionArrow(entry:Section,open:Boolean,animate:Boolean) {
+        val rotation=if(open)180f else 0f
         entry.arrow.animate().cancel()
-        if(animate && ValueAnimator.areAnimatorsEnabled())
-            entry.arrow.animate().rotation(if(open)180f else 0f).setDuration(220L).start()
-        else entry.arrow.rotation=if(open)180f else 0f
+        if(animate && ValueAnimator.areAnimatorsEnabled() && entry.arrow.rotation!=rotation)
+            entry.arrow.animate().rotation(rotation).setDuration(220L).start()
+        else entry.arrow.rotation=rotation
         // Accordion state is independent of Android's inherited selected state.
         entry.open=open
-        entry.arrow.contentDescription=if(open)"Свернуть раздел "+entry.title else "Раскрыть раздел "+entry.title
+        if(Build.VERSION.SDK_INT>=30)(entry.body.parent as? View)?.stateDescription=if(open)"Раскрыто" else "Свёрнуто"
     }
     private fun toggleSection(parent:LinearLayout,entry:Section,anchor:View) {
         // Finish a preset expansion before changing its nested content height.
@@ -361,17 +360,8 @@ class MainActivity: Activity() {
     }
     private fun toggle(root: LinearLayout, title: String, id: String, default: Boolean):Switch {
         val meta=settingInfo(id)
-        val item=stack().apply {
-            background=shape(fieldColor,16,borderColor)
-            setPadding(dp(12),dp(10),dp(12),dp(10))
-        }
-        val row=line()
-        row.addView(SettingArt(this,meta.second),LinearLayout.LayoutParams(dp(42),dp(42)).apply { rightMargin=dp(9) })
-        val words=stack().apply {
-            full(label(title,15f,Color.WHITE,true))
-            space(3);full(label(meta.first,12f,mutedColor))
-        }
-        row.addView(words,LinearLayout.LayoutParams(0,-2,1f))
+        val item=settingCard()
+        val row=settingHeading(title,meta.first,meta.second)
         val control=Switch(this).apply {
             contentDescription=title
             minHeight=dp(48)
@@ -454,8 +444,8 @@ class MainActivity: Activity() {
         val scroll=body.parent as ElasticScrollView
         // One translucent scrim covers status icons, title and the fading lower edge.
         val overlay=stack().apply {
-            background=GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0x78080B0A,0x68080B0A,0x48080B0A,0x00080B0A)).apply {
+            background=GradientDrawable().apply {
+                orientation=GradientDrawable.Orientation.TOP_BOTTOM
                 setColors(intArrayOf(0x78080B0A,0x68080B0A,0x48080B0A,0x00080B0A),
                     floatArrayOf(0f,0.42f,0.74f,1f))
             }
@@ -478,9 +468,7 @@ class MainActivity: Activity() {
             headerButton(com.udprdp.common.R.drawable.ui_settings,"Настройки приложения"),
             LinearLayout.LayoutParams(dp(48),dp(48)))
         overlay.full(bar)
-        overlay.addView(View(this).apply {
-            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        },LinearLayout.LayoutParams(-1,dp(24)))
+        overlay.space(24)
         parent.addView(overlay,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
         // Measure the actual header (including font scaling), never hide the first card.
         overlay.addOnLayoutChangeListener { _,_,top,_,bottom,_,_,_,_ ->

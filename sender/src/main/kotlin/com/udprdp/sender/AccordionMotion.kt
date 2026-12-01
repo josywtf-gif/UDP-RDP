@@ -103,8 +103,6 @@ internal class ElasticScrollView(context:Context):ScrollView(context) {
         }
     }
 
-    override fun performClick():Boolean=super.performClick()
-
     override fun overScrollBy(deltaX:Int,deltaY:Int,scrollX:Int,scrollY:Int,scrollRangeX:Int,
         scrollRangeY:Int,maxOverScrollX:Int,maxOverScrollY:Int,isTouchEvent:Boolean):Boolean {
         val child=getChildAt(0)
@@ -154,8 +152,8 @@ internal class AccordionMotion {
     private var settle:(()->Unit)?=null
 
     fun finish() {
-        animator?.end()
-        settle?.invoke()
+        val current=animator
+        if(current!=null)current.end() else settle?.invoke()
         settle=null;animator=null
         releaseAnchor?.invoke();releaseAnchor=null
     }
@@ -183,10 +181,12 @@ internal class AccordionMotion {
         }
         return null
     }
+    private val anchorLocation=IntArray(2)
+    private val scrollLocation=IntArray(2)
     private fun relativeY(anchor:View,scroll:View):Int {
-        val a=IntArray(2);val b=IntArray(2)
-        anchor.getLocationOnScreen(a);scroll.getLocationOnScreen(b)
-        return a[1]-b[1]
+        anchor.getLocationOnScreen(anchorLocation)
+        scroll.getLocationOnScreen(scrollLocation)
+        return anchorLocation[1]-scrollLocation[1]
     }
 
     fun show(panels:List<LinearLayout>,open:LinearLayout?,anchor:View?) {
@@ -272,7 +272,7 @@ internal class AccordionMotion {
                     settle?.invoke();settle=null;animator=null
                 }
             })
-            start()
         }
+        animator?.start()
     }
 }

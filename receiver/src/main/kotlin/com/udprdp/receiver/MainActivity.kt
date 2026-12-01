@@ -224,7 +224,7 @@ class MainActivity:Activity() {
         val center=FrameLayout(this)
         val card=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL
-            background=Ui.shape(this@MainActivity,0xD91B201E.toInt(),20,Ui.outline)
+            background=Ui.shape(this@MainActivity,Ui.cardFill,20,Ui.outline)
             setPadding(Ui.dp(this@MainActivity,26),Ui.dp(this@MainActivity,16),Ui.dp(this@MainActivity,26),Ui.dp(this@MainActivity,16))
         }
         val logo=ImageView(this).apply {

@@ -8,14 +8,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
-import android.view.Gravity
-import android.view.View
 import android.widget.*
 
 /** Shared visual language for the phone, TV and application dialogs. */
 object Ui {
     val ink = Color.rgb(8,11,10)
     val panel = Color.rgb(27,32,30)
+    val cardFill = 0xD91B201E.toInt()
     val field = Color.rgb(35,42,39)
     val outline = Color.rgb(53,63,58)
     val muted = Color.rgb(174,183,178)
@@ -40,7 +39,7 @@ object Ui {
         addState(intArrayOf(),shape(a,if(selected)field else Color.TRANSPARENT,12))
         setExitFadeDuration(120)
     }
-    fun controlBackground(a:Activity,primary:Boolean=false,destructive:Boolean=false):StateListDrawable {
+    private fun controlBackground(a:Activity,primary:Boolean=false,destructive:Boolean=false):StateListDrawable {
         val fill=if(destructive) Color.rgb(77,36,39) else if(primary) accent else field
         val focus=if(destructive) danger else mint
         val pressed=if(destructive)Color.rgb(122,57,62) else if(primary)Color.rgb(53,177,122) else Color.rgb(51,87,68)
@@ -54,17 +53,13 @@ object Ui {
     }
     fun styleButton(a:Activity,b:Button,primary:Boolean=false,destructive:Boolean=false) {
         b.background=controlBackground(a,primary,destructive)
+        b.foreground=null
         b.setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled),intArrayOf()),intArrayOf(muted,if(destructive) danger else Color.WHITE)))
         b.isAllCaps=false;b.elevation=0f;b.stateListAnimator=null
         b.minHeight=dp(a,48);b.minimumHeight=dp(a,48)
         b.typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
     }
-    fun column(a:Activity):LinearLayout=LinearLayout(a).apply { orientation=LinearLayout.VERTICAL;setPadding(dp(a,24),dp(a,24),dp(a,24),dp(a,24));setBackgroundColor(ink) }
     fun text(a:Activity,s:String,size:Float=16f)=TextView(a).apply { text=s;textSize=size;setTextColor(Color.WHITE);setPadding(0,dp(a,6),0,dp(a,6)) }
-    fun button(a:Activity,s:String,action:()->Unit)=Button(a).apply {
-        text=s;textSize=14f;isFocusable=true;styleButton(a,this)
-        setPadding(dp(a,12),dp(a,8),dp(a,12),dp(a,8));setOnClickListener { action() }
-    }
     fun iconButton(a:Activity,icon:Int,description:String,action:()->Unit)=ImageButton(a).apply {
         setImageResource(icon);setColorFilter(Color.WHITE);contentDescription=description
         background=controlBackground(a);elevation=0f;stateListAnimator=null
@@ -85,5 +80,4 @@ object Ui {
         return dialog
     }
     fun version(a:Activity):String=a.packageManager.getPackageInfo(a.packageName,0).versionName ?: "?"
-    fun scroll(a:Activity,body:LinearLayout)=ScrollView(a).apply { isFillViewport=true;addView(body) }
 }
