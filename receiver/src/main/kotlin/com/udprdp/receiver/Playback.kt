@@ -504,6 +504,27 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     networkLoss=false;pressure=false
                 }
                 if(now-lastLog>=1000) {
+                    native?.let { n ->
+                        val stat=n.takeStats()
+                        if(stat[0]>0){losses.addAndGet(stat[0].toInt());networkGap()}
+                        repairs.addAndGet(stat[1].toInt());repairedWindow+=stat[1]
+                        packets.addAndGet(stat[2].toInt());invalid.addAndGet(stat[3].toInt())
+                    for(i in nativeLossReasons.indices) nativeLossReasons[i]+=stat.getOrElse(i+4){0L}
+                    stat.getOrNull(8)?.takeIf { it>=0 }?.let { socketDrops=(socketDrops ?: 0L)+it }
+                    stat.getOrNull(9)?.takeIf { it>0 }?.let { socketBuffer=it }
+                    fullBatches+=stat.getOrElse(10){0L}
+                    fastRecovery+=stat.getOrElse(38){0L}
+                    dependencyDiscard+=stat.getOrElse(39){0L}
+                    for(i in nativeTiming.indices){
+                        val v=stat.getOrNull(i+11)?.takeIf { it>=0 } ?: continue
+                        nativeTiming[i]=when(i){
+                            3,4,5,6,9,15 -> maxOf(0L,nativeTiming[i])+v
+                            11,13 -> if(nativeTiming[i]<0)v else nativeTiming[i]
+                            12,14 -> v
+                            else -> maxOf(nativeTiming[i],v)
+                        }
+                    }
+                    }
                     val elapsed=(now-lastLog).coerceAtLeast(1)
                     val rx=received.getAndSet(0);val sub=submitted.getAndSet(0);val dec=decoded.getAndSet(0);val r=released.getAndSet(0)
                     val ms=receiveToReleaseUs.getAndSet(0);val d=decodeTimeUs.getAndSet(0)
@@ -563,25 +584,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val n=native
                 if(n!=null) {
                     val frame=n.receivePooled(rxPool)
-                    val stat=n.takeStats()
-                    if(stat[0]>0) { losses.addAndGet(stat[0].toInt()); networkGap() }
-                    repairs.addAndGet(stat[1].toInt());repairedWindow+=stat[1]
-                    packets.addAndGet(stat[2].toInt());invalid.addAndGet(stat[3].toInt())
-                    for(i in nativeLossReasons.indices) nativeLossReasons[i]+=stat.getOrElse(i+4){0L}
-                    stat.getOrNull(8)?.takeIf { it>=0 }?.let { socketDrops=(socketDrops ?: 0L)+it }
-                    stat.getOrNull(9)?.takeIf { it>0 }?.let { socketBuffer=it }
-                    fullBatches+=stat.getOrElse(10){0L}
-                    fastRecovery+=stat.getOrElse(38){0L}
-                    dependencyDiscard+=stat.getOrElse(39){0L}
-                    for(i in nativeTiming.indices){
-                        val v=stat.getOrNull(i+11)?.takeIf { it>=0 } ?: continue
-                        nativeTiming[i]=when(i){
-                            3,4,5,6,9,15 -> maxOf(0L,nativeTiming[i])+v
-                            11,13 -> if(nativeTiming[i]<0)v else nativeTiming[i]
-                            12,14 -> v
-                            else -> maxOf(nativeTiming[i],v)
-                        }
-                    }
+                    val feedback=n.takeFeedback()
+                    val lost=(feedback ushr 32).toInt()
+                    val fixed=feedback and 0xffffffffL
+                    if(lost>0){losses.addAndGet(lost);networkGap()}
+                    if(fixed>0){repairs.addAndGet(fixed.toInt());repairedWindow+=fixed}
                     accept(frame)
                 } else {
                     val a=assembler ?: break
@@ -689,8 +696,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
 /** Thread-safe one-second diagnostic windows; callback time is not a panel timestamp. */
 private class RenderTiming {
     private var previous=0L
-    private val gaps=ArrayList<Long>()
-    private val waits=ArrayList<Long>()
+    private val gaps=LongSampleWindow()
+    private val waits=LongSampleWindow()
     private var lateCount=0
     @Synchronized fun reset(){previous=0;gaps.clear();waits.clear();lateCount=0}
     @Synchronized fun add(ns:Long,wait:Long?=null,late:Boolean=false) {
@@ -701,11 +708,8 @@ private class RenderTiming {
         if(late)lateCount++
     }
     @Synchronized fun snapshot():List<Double?> {
-        fun percentile(values:List<Long>,p:Int):Double? {
-            if(values.isEmpty())return null
-            val ordered=values.sorted()
-            return ordered[(ordered.size*p+99)/100-1]/1_000_000.0
-        }
+        gaps.sort();waits.sort()
+        fun percentile(values:LongSampleWindow,p:Int):Double?=values.percentile(p)?.div(1_000_000.0)
         val result=listOf(percentile(gaps,50),percentile(gaps,95),percentile(gaps,99),percentile(waits,95),lateCount.toDouble())
         gaps.clear();waits.clear();lateCount=0
         return result

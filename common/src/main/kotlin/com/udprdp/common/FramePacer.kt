@@ -50,12 +50,15 @@ class FramePacer(fps:Int,refreshRate:Float) {
         return candidate.takeIf { it in earliest..deadline }
     }
     private val intervals=LongArray(16)
+    private val intervalScratch=LongArray(16)
+    private val knownRates=floatArrayOf(24f,25f,30f,50f,60f,90f,120f)
     private var count=0
     private var cursor=0
     private var lastPts=-1L
     // Transit is measured on the receiver clock; the arbitrary source-clock
     // offset cancels when comparing samples. No cross-device sync is required.
     private val transit=LongArray(48)
+    private val transitScratch=LongArray(48)
     private var transitCount=0
     private var transitCursor=0
     private var phaseOffset=Long.MIN_VALUE
@@ -88,12 +91,15 @@ class FramePacer(fps:Int,refreshRate:Float) {
             intervals[cursor]=step;cursor=(cursor+1)%intervals.size
             count=minOf(count+1,intervals.size)
             if(count>=12) {
-                val sorted=intervals.copyOf(count).apply { sort() }
-                val median=sorted[count/2]
-                val stable=sorted.count { kotlin.math.abs(it-median)<=median/8 }>=count*3/4
-                estimatedFps=if(stable) {
+                System.arraycopy(intervals,0,intervalScratch,0,count)
+                java.util.Arrays.sort(intervalScratch,0,count)
+                val median=intervalScratch[count/2]
+                var stableCount=0
+                for(i in 0 until count)if(kotlin.math.abs(intervalScratch[i]-median)<=median/8)stableCount++
+                estimatedFps=if(stableCount>=count*3/4) {
                     val measured=1_000_000f/median
-                    val closest=listOf(24f,25f,30f,50f,60f,90f,120f).minByOrNull { kotlin.math.abs(it-measured) } ?: measured
+                    var closest=knownRates[0]
+                    for(i in 1 until knownRates.size)if(kotlin.math.abs(knownRates[i]-measured)<kotlin.math.abs(closest-measured))closest=knownRates[i]
                     if(kotlin.math.abs(closest-measured)<=closest*0.06f)closest else 0f
                 } else 0f
             }
@@ -106,9 +112,10 @@ class FramePacer(fps:Int,refreshRate:Float) {
             transit[transitCursor]=arrivalOffset
             transitCursor=(transitCursor+1)%transit.size
             transitCount=minOf(transitCount+1,transit.size)
-            val sorted=transit.copyOf(transitCount).apply { sort() }
-            val baseline=sorted[0]
-            val p90=sorted[(sorted.size-1)*9/10]
+            System.arraycopy(transit,0,transitScratch,0,transitCount)
+            java.util.Arrays.sort(transitScratch,0,transitCount)
+            val baseline=transitScratch[0]
+            val p90=transitScratch[(transitCount-1)*9/10]
             val wantedBudget=(4_000_000L+p90-baseline).coerceIn(minBudgetNs,maxWaitNs)
             budgetNs=if(wantedBudget>budgetNs) minOf(wantedBudget,budgetNs+1_000_000L)
                 else maxOf(wantedBudget,budgetNs-250_000L)

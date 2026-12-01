@@ -26,7 +26,7 @@ class SourceAgeGuard(fps: Int) {
 /** Independent sender-side window, including discarded frames. */
 class SourceAgeWindow {
     data class Snapshot(val count: Int, val p95Us: Long?, val p99Us: Long?, val maxUs: Long?, val stale: Int)
-    private val ages = ArrayList<Long>(120)
+    private val ages = LongSampleWindow()
     private var stale = 0
     @Synchronized fun add(ageUs: Long?, dropped: Boolean) {
         if(ageUs != null && ages.size < 1024) ages.add(ageUs)
@@ -34,8 +34,7 @@ class SourceAgeWindow {
     }
     @Synchronized fun snapshot(): Snapshot {
         ages.sort()
-        fun percentile(p: Int): Long? = if(ages.isEmpty()) null else ages[((ages.size*p+99)/100-1).coerceIn(0,ages.lastIndex)]
-        val result=Snapshot(ages.size,percentile(95),percentile(99),ages.lastOrNull(),stale)
+        val result=Snapshot(ages.size,ages.percentile(95),ages.percentile(99),ages.percentile(100),stale)
         ages.clear();stale=0
         return result
     }

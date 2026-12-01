@@ -31,7 +31,8 @@ object SessionMetrics {
         "Audio: пропущенные пакеты", "Audio: частичные записи",
         "Audio: отброшенные PCM sample frames", "Audio: сбросы очереди", "Audio: макс. очередь (мс)",
         "Pacer: конфликт слота (пропуск декодированного кадра)", "Audio: playback rate (Гц)",
-        "RX Pool: выделено буферов", "RX Pool: повторно использовано", "RX Pool: кеш (КиБ)"
+        "RX Pool: выделено буферов", "RX Pool: повторно использовано", "RX Pool: кеш (КиБ)",
+        "TV CPU (% одного ядра)", "TV Java heap (МиБ)", "TV native heap (МиБ)", "TV GC count (5с)", "TV GC time (мс/5с)"
     )
 
     class Range {

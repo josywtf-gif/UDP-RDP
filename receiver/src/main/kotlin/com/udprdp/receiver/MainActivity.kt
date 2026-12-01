@@ -43,6 +43,28 @@ class MainActivity:Activity() {
     private var telemetryStart=0L
     private var lastTelemetryReply=0L
     private var lastTelemetrySeq=0L
+    private var resourceSampler:ProcessResourceSampler?=null // reply worker only
+    private var samplerToken=-1L
+    private var lastResourceRequest=0L
+    private val resourceResult=java.util.concurrent.atomic.AtomicReference<List<Double?>?>(null)
+    private var resourceToken=0L
+    private fun resourceTelemetry(now:Long):List<Double?> {
+        // Only the already existing reply worker samples resources. Never
+        // call allocator statistics from the network/codec hot path.
+        if(now-lastResourceRequest>=5000&&!replyWorker.isShutdown){
+            lastResourceRequest=now
+            val token=resourceToken
+            replyWorker.execute {
+                if(samplerToken!=token||resourceSampler==null){
+                    samplerToken=token;resourceSampler=ProcessResourceSampler()
+                }else {
+                    val sample=checkNotNull(resourceSampler).sample().values()
+                    handler.post { if(token==resourceToken&&session!=null)resourceResult.set(sample) }
+                }
+            }
+        }
+        return resourceResult.getAndSet(null) ?: List(5){null}
+    }
     private fun attachTelemetry(extra:org.json.JSONObject):org.json.JSONObject {
         val batch=org.json.JSONArray()
         telemetry.forEach { batch.put(it) }
@@ -333,7 +355,7 @@ class MainActivity:Activity() {
                         wifi?.frequency?.takeIf { it>0 }?.toDouble(),
                         if(Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.takeIf { it>0 }?.toDouble() else null
                     )
-                    (values.take(54)+wifiValues+values.drop(54)).forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
+                    (values.take(54)+wifiValues+values.drop(54)+resourceTelemetry(stamp)).forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
                     telemetry.addLast(sample)
                     while(telemetry.size>3) telemetry.removeFirst()
                 }
@@ -367,6 +389,7 @@ class MainActivity:Activity() {
     }
     private fun stopSession(notify:Boolean) {
         if(session==null) return
+        resourceToken++;resourceResult.set(null);lastResourceRequest=SystemClock.elapsedRealtime()
         val address=peer;val id=session
         rejected=session;rejectedPeer=address
         val extra=attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION))

@@ -9,10 +9,10 @@ class RenderDiagnostics {
     private val pending=LinkedHashMap<Long,Long>()
     private var previousReady=0L
     private var previousRender=0L
-    private val readyGaps=ArrayList<Long>(120)
-    private val renderGaps=ArrayList<Long>(120)
-    private val late=ArrayList<Long>(120)
-    private val dispatch=ArrayList<Long>(120)
+    private val readyGaps=LongSampleWindow()
+    private val renderGaps=LongSampleWindow()
+    private val late=LongSampleWindow()
+    private val dispatch=LongSampleWindow()
     private var matched=0
     private var unmatched=0
     private var reordered=0
@@ -48,14 +48,10 @@ class RenderDiagnostics {
     /** First three columns preserve the previous telemetry schema. 1% low
      * uses the mean of the slowest ceil(1%) of callback intervals in this window. */
     @Synchronized fun snapshot():List<Double?> {
-        val ordered=renderGaps.sorted()
-        fun percentile(values:List<Long>,p:Int):Double? {
-            if(values.isEmpty())return null
-            return values.sorted()[(values.size*p+99)/100-1]/1_000_000.0
-        }
-        val low=if(ordered.size>=20)
-            ordered.takeLast((ordered.size+99)/100).average().takeIf { it>0 }?.let { 1_000_000_000.0/it } else null
-        val result=listOf(percentile(ordered,50),percentile(ordered,95),percentile(ordered,99),
+        renderGaps.sort();readyGaps.sort();late.sort();dispatch.sort()
+        fun percentile(values:LongSampleWindow,p:Int):Double?=values.percentile(p)?.div(1_000_000.0)
+        val low=renderGaps.slowestOnePercentMean()?.takeIf{it>0}?.let{1_000_000_000.0/it}
+        val result=listOf(percentile(renderGaps,50),percentile(renderGaps,95),percentile(renderGaps,99),
             percentile(readyGaps,95),percentile(readyGaps,99),percentile(late,95),
             percentile(dispatch,95),low,matched.toDouble(),unmatched.toDouble(),
             reordered.toDouble(),evicted.toDouble())

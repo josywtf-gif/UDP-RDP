@@ -477,7 +477,11 @@ class StreamService:Service() {
         val guardEnabled=currentSpec.isNativeUdp
         val recoveryPolicy=SourceRecoveryPolicy()
         var lastRecoveryRequestMs:Long?=null
-        val ratePolicy=AdaptiveStreamPolicy(targetBitrate,codecMin,options?.getBooleanExtra("adaptive",true)==true,initialBitrate)
+        val adaptiveEnabled=options?.getBooleanExtra("adaptive",true)==true
+        val autoResolution=guardEnabled&&currentSpec.fps>=50&&options?.getBooleanExtra("autoProfile",false)==true&&adaptiveEnabled
+        val traceEnabled=sessionReport!=null
+        val ratePolicy=AdaptiveStreamPolicy(targetBitrate,codecMin,adaptiveEnabled,initialBitrate)
+        var lastPolicyTick=0L
         val sendQueue=ArrayBlockingQueue<OutgoingVideo>(3)
         val pool=VideoBufferPool()
         fun clearSendQueue():Int {
@@ -539,7 +543,7 @@ class StreamService:Service() {
                         android.util.Log.i("UDP-RDP","Sustained high-FPS send budget pressure")
                     }
                     maxCounter(sendMaxUs,((end-start)/1000).toInt())
-                    if(!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.payload.size,key,sent,unit.outputNs/1000,unit.dequeueWaitUs)))txTraceLost.incrementAndGet()
+                    if(traceEnabled&&!txTrace.offer(TxTrace(currentSpec.generation,id,unit.ptsUs,unit.queuedNs/1000,start/1000,end/1000,unit.payload.size,key,sent,unit.outputNs/1000,unit.dequeueWaitUs)))txTraceLost.incrementAndGet()
                     if(!sent) {
                         sendFailures.incrementAndGet()
                         sendEpoch.incrementAndGet();sourceDrops.addAndGet(1+clearSendQueue()); sendFailed.set(true); localPressure.set(true); requestSync.set(true)
@@ -612,8 +616,7 @@ class StreamService:Service() {
                     val dt=now-trafficStart
                     activeTraffic=trafficFrames*1000L>=8*dt && trafficBytes*8000L>=bitrate.toLong()*dt*40/100
                     val remote=receiverPressure.getAndSet(0)
-                    if(currentSpec.isNativeUdp&&currentSpec.fps>=50&&options?.getBooleanExtra("autoProfile",false)==true&&
-                        options?.getBooleanExtra("adaptive",true)==true&&acknowledged&&!probeOnly){
+                    if(autoResolution&&acknowledged&&!probeOnly){
                         val high=trafficFrames*1000L>=currentSpec.fps*dt*7/10
                         val action=governor.observe(now,high,ageSamples>=12&&slowSamples*4>=ageSamples,
                             remote>0,activeTraffic&&bitrate<targetBitrate*45L/100)
@@ -622,7 +625,11 @@ class StreamService:Service() {
                     ageSamples=0;slowSamples=0
                     trafficStart=now;trafficFrames=0;trafficBytes=0
                 }
-                if(acknowledged && !probeOnly) {
+                // Run the adaptation decision at 20 Hz instead of every
+                // dequeue iteration; severe/loss feedback bypasses the tick.
+                if(acknowledged && !probeOnly &&
+                    (now-lastPolicyTick>=50||severeNetworkPressure.get()||confirmedLoss.get())) {
+                    lastPolicyTick=now
                     val network=networkPressure.getAndSet(false)
                     val severe=severeNetworkPressure.getAndSet(false)
                     val local=localPressure.getAndSet(false)
@@ -689,7 +696,7 @@ class StreamService:Service() {
                     if(validAge){ageSamples++;if(deltaUs>maxOf(40_000L,2_000_000L/currentSpec.fps))slowSamples++}
                     val encUs=if(validAge && deltaUs<=1_000_000L) deltaUs.toInt() else -1
                     val action=if(guardEnabled) ageGuard.observe(if(validAge) deltaUs else null) else SourceAgeGuard.Action.PASS
-                    ageWindow.add(if(validAge) deltaUs else null,action==SourceAgeGuard.Action.RESET || action==SourceAgeGuard.Action.DROP)
+                    if(traceEnabled)ageWindow.add(if(validAge) deltaUs else null,action==SourceAgeGuard.Action.RESET || action==SourceAgeGuard.Action.DROP)
                     val observed=SystemClock.elapsedRealtime()
                     if(guardEnabled && recoveryPolicy.observe(observed,ageGuard.waitingFresh,if(validAge) deltaUs else null,lastSourceRecoveryMs) &&
                         lastRecoveryRequestMs?.let { observed-it<1000 }!=true) {
@@ -782,6 +789,7 @@ class StreamService:Service() {
                 val probeSent=ArrayList<String>()
                 val probeReplies=ArrayList<String>()
                 var lastStats=SystemClock.elapsedRealtime()
+                var lastResourceAt=lastStats
                 var stats=org.json.JSONArray()
                 val p=DatagramPacket(data,data.size)
                 while(active.get()) {
@@ -816,6 +824,10 @@ class StreamService:Service() {
                         sessionReport?.noteNetwork(current.generation,
                             "dtMs=$dt stats=$stats payloadMbps=$payloadMbps traceLost=${txTraceLost.getAndSet(0)} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=${now<probeOnlyUntil} wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} nativeTx=[$nativeTxStats]",
                             trace.map { it.line() })
+                        if(now-lastResourceAt>=5000){
+                            sessionReport?.noteResources(current.generation)
+                            lastResourceAt=now
+                        }
                         sessionReport?.noteProbe(current.generation,probeSent.joinToString(","),probeReplies.joinToString(","))
                         probeSent.clear();probeReplies.clear()
                         lastStats=now
@@ -836,7 +848,7 @@ class StreamService:Service() {
                         val t0=System.nanoTime()/1000;val id=++probeId
                         val probe=Wire.control("probe",session,org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("id",id).put("t0",t0))
                         if(runCatching { Wire.send(s,h,Wire.CONTROL,probe) }.isSuccess) {
-                            probeSent.add("$id:$t0")
+                            if(sessionReport!=null)probeSent.add("$id:$t0")
                             pendingProbes[id]=t0
                             if(pendingProbes.size>128)pendingProbes.remove(pendingProbes.keys.first())
                         }
@@ -853,7 +865,7 @@ class StreamService:Service() {
                                 if(j.optString("type")=="probeAck" && j.optInt("wire")==Wire.VERSION) {
                                     val id=j.optLong("id",-1);val t0=j.optLong("t0",-1);val t1=j.optLong("t1",-1)
                                     if(id>0&&t0>0&&t1>0&&receivedUs>=t0) {
-                                        probeReplies.add("$id:$t0:$t1:$receivedUs")
+                                        if(sessionReport!=null)probeReplies.add("$id:$t0:$t1:$receivedUs")
                                         // Preserve duplicate/late replies in the trace, but never
                                         // let them count twice as congestion evidence.
                                         if(pendingProbes[id]==t0) {

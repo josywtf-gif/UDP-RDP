@@ -116,6 +116,7 @@ struct Pending {
         for(int i=0;i<count;i++)memcpy(f.data.data()+size_t(i)*rs::SHARD,data[i].data(),std::min(rs::SHARD,total-size_t(i)*rs::SHARD));
         return f;
     }
+    std::unique_ptr<Frame> verifiedFrame; // only set after full CRC validation
 };
 struct Engine {
     sockaddr_storage peer{};socklen_t peerLen=0;
@@ -413,8 +414,9 @@ struct Engine {
         if(!haveExpected)return nullptr;
         auto it=pending.find(expected);
         if(it!=pending.end()&&it->second->complete()){
-            auto f=std::make_unique<Frame>(it->second->finish());
-            const bool good=crc32(f->data.data(),f->data.size())==it->second->crc;
+            const bool preverified=bool(it->second->verifiedFrame);
+            auto f=preverified?std::move(it->second->verifiedFrame):std::make_unique<Frame>(it->second->finish());
+            const bool good=preverified||crc32(f->data.data(),f->data.size())==it->second->crc;
             assemblyMaxUs=std::max<int64_t>(assemblyMaxUs,std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-it->second->first).count());
             if(good) {
                 const auto sample=std::chrono::duration_cast<std::chrono::microseconds>(it->second->last-it->second->first).count();
@@ -450,8 +452,12 @@ struct Engine {
             for(auto q=pending.begin();q!=pending.end();++q){
                 if(delta(q->first,expected)<=0 || !(q->second->flags&KEY) || !q->second->complete())continue;
                 if(key!=pending.end()&&delta(q->first,key->first)>=0)continue;
-                auto candidate=q->second->finish();
-                if(crc32(candidate.data.data(),candidate.data.size())==q->second->crc)key=q;
+                auto candidate=std::make_unique<Frame>(q->second->finish());
+                if(crc32(candidate->data.data(),candidate->data.size())==q->second->crc){
+                    // Retain only the chosen verified picture, not every candidate.
+                    if(key!=pending.end())key->second->verifiedFrame.reset();
+                    q->second->verifiedFrame=std::move(candidate);key=q;
+                }
             }
             if(key!=pending.end()){
                 const uint32_t id=key->first;
@@ -477,8 +483,10 @@ struct Engine {
         // Leave the normal long recovery window intact for sparse/video and
         // progressing/key assemblies.
         int readySuccessors=0;
-        for(const auto& q:pending)if(delta(q.first,expected)>0&&q.second->complete())readySuccessors++;
-        const bool highCadence=cadenceSamples>=12&&rxCadenceUs>=5000&&rxCadenceUs<=22000&&readySuccessors>=3;
+        if(cadenceSamples>=12&&rxCadenceUs>=5000&&rxCadenceUs<=22000&&pending.size()>=3){
+            for(const auto& q:pending)if(delta(q.first,expected)>0&&q.second->complete()&&++readySuccessors>=3)break;
+        }
+        const bool highCadence=readySuccessors>=3;
         const auto partialLimit=it!=pending.end() ?
             ((highCadence&&!(it->second->flags&KEY)&&now-it->second->lastProgress>12ms)?
                 std::min(partialWait(*it->second,now),45ms):partialWait(*it->second,now)):0ms;
@@ -674,6 +682,15 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_copyRec
     auto* dst=buffer?static_cast<uint8_t*>(env->GetDirectBufferAddress(buffer)):nullptr;
     if(!dst||n<=0||size_t(n)!=f->data.size()||env->GetDirectBufferCapacity(buffer)<n){e->losses++;return JNI_FALSE;}
     memcpy(dst,f->data.data(),f->data.size());return JNI_TRUE;
+}
+// Fast feedback is consumed separately before accepting the next AU.
+// Full diagnostic counters stay accumulated in native until the 1s snapshot.
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_feedbackNative(JNIEnv*,jclass,jlong handle){
+    auto* e=engine(handle);if(!e)return 0;
+    const uint64_t loss=uint64_t(std::min<int64_t>(e->losses,0x7fffffffu));
+    const uint64_t repair=uint64_t(std::min<int64_t>(e->repaired,0xffffffffu));
+    e->losses=0;e->repaired=0;
+    return jlong((loss<<32)|repair);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle,jlongArray out){
     if(!out||env->GetArrayLength(out)<40)return;
