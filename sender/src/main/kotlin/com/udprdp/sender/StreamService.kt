@@ -46,6 +46,7 @@ class StreamService:Service() {
     private var asyncRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var lastEncoderOutputMs=0L
+    @Volatile private var firstSourceOutputGeneration=0
     @Volatile private var codecCallStartedMs=0L
     @Volatile private var codecCallName="idle"
     private inline fun <T> codecCall(name:String,action:()->T):T {
@@ -136,6 +137,9 @@ class StreamService:Service() {
     @Volatile private var attachedAtMs=0L
     private var startupRetried=false
     private var sourceRecoveryCount=0
+    // Keep the normal operating rate; try supported headroom only after
+    // sustained source degradation, never on a healthy capture.
+    private var sourceHeadroom=false
     private var lastSourceRecoveryMs=0L
     private var virtualWidth=0
     private var virtualHeight=0
@@ -429,6 +433,7 @@ class StreamService:Service() {
         nativeTxStats="—"
         copyMaxUs.set(0);drainToQueueMaxUs.set(0)
         videoSequence.set(0)
+        firstSourceOutputGeneration=0
         attachedGeneration=0;attachedAtMs=0L
         spec=null;encoderToken++; acknowledgedGeneration=0;remoteAudioReady=false; connected=false; requestSync.set(false); confirmedLossSync.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
@@ -449,9 +454,9 @@ class StreamService:Service() {
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
         sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
-        // A 2x operating-rate hint is an explicit experiment, not the default.
-        // A supported size/rate does not guarantee that the hint reduces source age.
-        val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false)
+        // A 2x operating-rate hint is conditional, not a higher capture FPS.
+        // The size/rate capability is necessary but does not guarantee improvement.
+        val wantsHeadroom=sourceHeadroom || i.getBooleanExtra("encoder_headroom",false)
         val requestedOperatingRate=if(wantsHeadroom &&
             runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
         var configuredOperatingRate=requestedOperatingRate
@@ -461,7 +466,7 @@ class StreamService:Service() {
             setInteger(MediaFormat.KEY_FRAME_RATE,fps); setInteger(MediaFormat.KEY_OPERATING_RATE,requestedOperatingRate)
             // Allow small timestamp jitter around the negotiated cadence; an exact
             // vendor throttle at 60 can reject alternate slightly-early 60 Hz frames.
-            setFloat("max-fps-to-encoder",fps.toFloat()+1f)
+            setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,fps.toFloat()+1f)
             // Native streaming does not need synthetic repeats of a static screen.
             // Avoid feeding potentially old timestamps back through the source age guard.
             if(i.getStringExtra("transport") in listOf("tcp","legacy"))
@@ -510,6 +515,7 @@ class StreamService:Service() {
                 // Optional hints are rejected by some vendor encoders. Keep hardware, size, rate and no B frames.
                 format.removeKey(MediaFormat.KEY_LOW_LATENCY);format.removeKey(MediaFormat.KEY_LATENCY)
                 format.removeKey(MediaFormat.KEY_OPERATING_RATE);format.removeKey(MediaFormat.KEY_PRIORITY)
+                format.removeKey(MediaFormat.KEY_MAX_FPS_TO_ENCODER)
                 configuredOperatingRate=0
                 sessionReport?.noteEncoder("Encoder optional hints rejected: ${second.message}",generation+1)
                 configure()
@@ -584,10 +590,18 @@ class StreamService:Service() {
         }
         sourceRecoveryCount++
         lastSourceRecoveryMs=now
-        // First restart with identical settings; only a recurrent severe
-        // episode may switch to synchronous output.
-        if(sourceRecoveryCount==2 && encoderOutput!=null)asyncRejected=true
-        sessionReport?.noteEncoder("SourceRecovery attempt=$sourceRecoveryCount; old=${health.old}/${health.valid}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; asyncNext=${!asyncRejected && options?.getBooleanExtra("asyncEncoder",true)==true}",gen)
+        // On the first recovery, request headroom only if the negotiated
+        // hardware mode advertises support for twice the requested frame rate.
+        // On the second, preserve that hint and change only the output API.
+        if(sourceRecoveryCount==1) {
+            val choice=selectedEncoder
+            sourceHeadroom=choice!=null && runCatching {
+                val m=choice.mode
+                choice.info.getCapabilitiesForType(m.mime).videoCapabilities
+                    .areSizeAndRateSupported(m.width,m.height,(m.fps*2).toDouble())
+            }.getOrDefault(false)
+        } else if(encoderOutput!=null)asyncRejected=true
+        sessionReport?.noteEncoder("SourceRecovery attempt=$sourceRecoveryCount; old=${health.old}/${health.valid}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; headroomRequested=$sourceHeadroom; asyncNext=${!asyncRejected && options?.getBooleanExtra("asyncEncoder",true)==true}",gen)
         runCatching { reconfigure(sourceW,sourceH,"source_age_recovery") }.onFailure { fail(it) }
     }
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val bitrate:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int):AutoCloseable {
@@ -615,6 +629,7 @@ class StreamService:Service() {
         val budget=PipelineBudget(currentSpec.fps)
         val guardEnabled=currentSpec.isNativeUdp
         val sourceHealth=SourceHealthMonitor()
+        var startupRecoveryPosted=false
         val minCodecRate=codec.codecInfo.getCapabilitiesForType(currentSpec.codec).videoCapabilities.bitrateRange.lower
         val presetRate=lockedProfile?.bitrate ?: initialBitrate
         val reportEnabled=sessionReport!=null
@@ -771,18 +786,23 @@ class StreamService:Service() {
                         else {retryRateAt=now+5000;sessionReport?.noteEncoder("EmergencyRate rejected; retain=$bitrate; retryMs=5000",currentSpec.generation)}
                     }
                 }
-                if(acknowledged && attachedGeneration==currentSpec.generation &&
-                    attachedAtMs>0 && now-attachedAtMs>=2200 && videoSequence.get()==0L) {
+                // The first complete encoder output, not the first successful
+                // network send, determines whether the source has started.
+                if(!startupRecoveryPosted && acknowledged && attachedGeneration==currentSpec.generation &&
+                    attachedAtMs>0 && now-attachedAtMs>=2200 && firstSourceOutputGeneration!=currentSpec.generation) {
+                    startupRecoveryPosted=true
                     handler.post {
-                        if(active.get() && token==encoderToken && !startupRetried && wantedW==sourceW && wantedH==sourceH && videoSequence.get()==0L) {
+                        if(active.get() && token==encoderToken && !startupRetried &&
+                            acknowledged && attachedGeneration==currentSpec.generation &&
+                            !configurationInFlight && pendingResize==null && captureVisible &&
+                            wantedW==sourceW && wantedH==sourceH &&
+                            firstSourceOutputGeneration!=currentSpec.generation) {
                             startupRetried=true
                             if(callbacks!=null)asyncRejected=true
-                            sessionReport?.noteEncoder("Startup recovery: no picture after capture attach; asyncFallback=${callbacks!=null}",currentSpec.generation)
+                            sessionReport?.noteEncoder("Startup recovery: no encoder picture after capture attach; asyncFallback=${callbacks!=null}",currentSpec.generation)
                             runCatching { reconfigure(sourceW,sourceH,"startup_no_picture") }.onFailure { fail(it) }
                         }
                     }
-                    // Do not flood the main queue during a failed startup.
-                    attachedAtMs=0L
                 }
                 // Send the first request promptly, then allow the encoder time to produce
                 // a keyframe instead of creating an IDR storm on every repeated UDP request.
@@ -829,6 +849,10 @@ class StreamService:Service() {
                             }
                         }
                         if(!b.hasRemaining())continue
+                        if(firstSourceOutputGeneration!=currentSpec.generation) {
+                            firstSourceOutputGeneration=currentSpec.generation
+                            sessionReport?.noteEncoder("FirstSourceOutput: attachToOutputMs=${SystemClock.elapsedRealtime()-attachedAtMs}; ptsAgeUs=${if(validAge)deltaUs else -1L}",currentSpec.generation)
+                        }
                         key=flags and MediaCodec.BUFFER_FLAG_KEY_FRAME!=0
                         if(!key && needsKey && NalContinuity.randomAccess(currentSpec.codec,b)==NalContinuity.Result.VALID)key=true
                         encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,b.remaining())
