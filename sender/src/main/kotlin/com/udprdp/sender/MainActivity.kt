@@ -96,49 +96,47 @@ class MainActivity: Activity() {
     private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
-    private lateinit var screenOff: Switch
-    private lateinit var displayButton:Button
-    private lateinit var libraryButton:Button
+    private lateinit var fitDisplay: Switch
     private var qualityResolutionLabel:TextView?=null
-    private var changingScreenOff=false
+    private var changingFitDisplay=false
     // 0 = idle; 1 = Shizuku request.
-    private var consolePermissionStage=0
-    private fun setConsolePreference(enabled:Boolean) {
-        changingScreenOff=true
-        screenOff.isChecked=enabled
-        changingScreenOff=false
-        prefs.edit().putBoolean("console_mode_v1",enabled).apply()
+    private var fitPermissionStage=0
+    private fun setFitPreference(enabled:Boolean) {
+        changingFitDisplay=true
+        fitDisplay.isChecked=enabled
+        changingFitDisplay=false
+        prefs.edit().putBoolean("fit_display_resolution_v1",enabled).apply()
         refreshSummary()
     }
-    private fun finishConsolePermission(enabled:Boolean,message:String?=null) {
-        consolePermissionStage=0
-        setConsolePreference(enabled)
+    private fun finishFitPermission(enabled:Boolean,message:String?=null) {
+        fitPermissionStage=0
+        setFitPreference(enabled)
         refreshConnection()
         if(message!=null)Toast.makeText(this,message,Toast.LENGTH_LONG).show()
     }
-    private fun requestConsolePermissions() {
-        if(consolePermissionStage!=0 || StreamService.running)return
+    private fun requestFitPermission() {
+        if(fitPermissionStage!=0 || StreamService.running)return
         if(Build.VERSION.SDK_INT<35) {
-            finishConsolePermission(false,"Режим консоли требует Android 15+");return
+            finishFitPermission(false,"Подгонка разрешения требует Android 15+");return
         }
         if(DisplayPowerController.authorized()) {
-            finishConsolePermission(true);return
+            finishFitPermission(true);return
         }
-        setConsolePreference(false)
-        consolePermissionStage=1
+        setFitPreference(false)
+        fitPermissionStage=1
         refreshConnection()
         val requested=runCatching {
             if(Shizuku.pingBinder() && !Shizuku.isPreV11() && !Shizuku.shouldShowRequestPermissionRationale()) {
                 Shizuku.requestPermission(41);true
             } else false
         }.getOrDefault(false)
-        if(!requested)finishConsolePermission(false,"Запустите Shizuku и предоставьте доступ UDP-RDP")
+        if(!requested)finishFitPermission(false,"Запустите Shizuku и предоставьте доступ UDP-RDP")
     }
     private val screenPermissionListener=Shizuku.OnRequestPermissionResultListener { code, result ->
         if(code==41) handler.post {
-            if(!isDestroyed && ::screenOff.isInitialized && consolePermissionStage==1) {
-                if(result==PackageManager.PERMISSION_GRANTED && DisplayPowerController.authorized())finishConsolePermission(true)
-                else finishConsolePermission(false,"Нет разрешения Shizuku")
+            if(!isDestroyed && ::fitDisplay.isInitialized && fitPermissionStage==1) {
+                if(result==PackageManager.PERMISSION_GRANTED && DisplayPowerController.authorized())finishFitPermission(true)
+                else finishFitPermission(false,"Нет разрешения Shizuku")
             }
         }
     }
@@ -419,10 +417,10 @@ class MainActivity: Activity() {
         clickableCard(item,16) { if(control.isEnabled)control.performClick() }
         mirrorControlPress(item,control)
         item.full(row)
-        if(id in setOf("console_mode_v1","transmit_audio","tv_overlay","save_report")) {
+        if(id in setOf("fit_display_resolution_v1","transmit_audio","tv_overlay","save_report")) {
             divider(item);art(item,meta.second,86)
             val note=when(id) {
-                "console_mode_v1" -> "Режим включается перед новой трансляцией. Яркость снижается, экран остаётся включённым. При завершении восстанавливаются исходный лаунчер и параметры дисплея."
+                "fit_display_resolution_v1" -> "Исходное разрешение и DPI восстанавливаются после завершения трансляции. Ориентация и яркость не меняются."
                 "transmit_audio" -> "Игровой звук передаётся вместе с изображением."
                 "tv_overlay" -> "Показатели помогают оценить стабильность потока."
                 else -> "Отчёт помогает найти причины задержек и сбоев."
@@ -454,7 +452,7 @@ class MainActivity: Activity() {
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
         "save_report" -> "Записывать диагностический отчёт в Download после сеанса." to "report"
-        "console_mode_v1" -> "Тестируется" to "screen"
+        "fit_display_resolution_v1" -> "Подстраивает разрешение дисплея под выбранное качество трансляции." to "screen"
         else -> "" to "chip"
     }
     // Each page has a normal scrolling column and a fixed, fading header above it.
@@ -517,6 +515,13 @@ class MainActivity: Activity() {
         super.onCreate(savedInstanceState)
         updater = Updater(this, "UDP-RDP-sender.apk")
         migrateQualitySettings()
+        if(prefs.contains("console_mode_v1")) {
+            prefs.edit().apply {
+                if(!prefs.contains("fit_display_resolution_v1"))
+                    putBoolean("fit_display_resolution_v1",prefs.getBoolean("console_mode_v1",false))
+                remove("console_mode_v1")
+            }.apply()
+        }
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         // Center the entire page on wider phone/tablet windows without stretching cards.
         screen = object : LinearLayout(this) {
@@ -583,19 +588,11 @@ class MainActivity: Activity() {
         connection.full(status)
         devices=stack()
         connection.full(devices)
-        displayButton=button("Снизить яркость") {
-            if(StreamService.running && StreamService.screenControlEnabled)
-                startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_DIM_SET).putExtra("dimmed",!StreamService.screenDimmedWanted))
-        }.apply { visibility=View.GONE }
-        connection.full(displayButton)
-        libraryButton=button("Библиотека игр",true) { startActivity(ConsoleLauncherActivity.openIntent(this)) }.apply { visibility=View.GONE }
-        connection.full(libraryButton)
-
         main.full(label("Пресеты",19f,Color.WHITE,true))
         main.space(10)
         presetStack=stack()
         main.full(presetStack)
-        val descriptions=listOf("Меньшая нагрузка на видеопоток — подходит для динамичных игр.", "Чёткое изображение и высокая частота кадров.", "Максимальная детализация: родное разрешение, либо 2560×1440 в режиме консоли.")
+        val descriptions=listOf("Меньшая нагрузка на видеопоток — подходит для динамичных игр.", "Чёткое изображение и высокая частота кадров.", "Максимальная детализация: родное разрешение, либо 2560×1440 при подгонке разрешения.")
         val kinds=listOf("speed","balance","quality")
         StreamQualityPreset.entries.forEachIndexed { index,preset ->
             val detail=addPreset(preset.label,descriptions[index],kinds[index],index)
@@ -682,18 +679,18 @@ class MainActivity: Activity() {
         videoQos = toggle(network, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
-        screenOff = toggle(playback, "Режим консоли", "console_mode_v1", false)
-        screenOff.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. На время трансляции UDP-RDP становится домашним экраном Android, яркость снижается, дисплей остаётся включённым. После завершения восстанавливаются прежний лаунчер и настройки экрана.",12f,mutedColor))
+        fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
+        fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
+        playback.full(label("Android 15+ · Требуется Shizuku. Профили 720p, 1080p и 1440p используют формат 16:9; родное качество при подгонке соответствует 1440p. Поворот экрана остаётся под управлением Android.",12f,mutedColor))
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
-        screenOff.setOnCheckedChangeListener { _, checked ->
-            if(!changingScreenOff) {
-                if(checked)requestConsolePermissions()
-                else setConsolePreference(false)
+        fitDisplay.setOnCheckedChangeListener { _, checked ->
+            if(!changingFitDisplay) {
+                if(checked)requestFitPermission()
+                else setFitPreference(false)
             }
         }
-        if(screenOff.isChecked && !DisplayPowerController.authorized() && !StreamService.running)
-            setConsolePreference(false)
+        if(fitDisplay.isChecked && !DisplayPowerController.authorized() && !StreamService.running)
+            setFitPreference(false)
         val footer=stack().apply { setPadding(dp(18),dp(8),dp(18),dp(16)) }
         footer.full(button("Проверить обновления",true) { updater.check() })
         ((appOptions.parent as ScrollView).parent as LinearLayout).full(footer)
@@ -706,7 +703,7 @@ class MainActivity: Activity() {
         screen.requestFocus()
         pendingAddress=savedInstanceState?.getString("pendingAddress")
         captureRequested=savedInstanceState?.getBoolean("captureRequested") ?: false
-        consolePermissionStage=(savedInstanceState?.getInt("consolePermissionStage",0) ?: 0).coerceIn(0,1)
+        fitPermissionStage=(savedInstanceState?.getInt("fitPermissionStage",0) ?: 0).coerceIn(0,1)
         refreshSummary()
         refreshConnection()
         discovery = Discovery(this, false) { tv -> runOnUiThread {
@@ -778,12 +775,12 @@ class MainActivity: Activity() {
         }
     }
     private fun refreshSummary() {
-        val console=::screenOff.isInitialized && screenOff.isChecked
-        qualityResolutionLabel?.text=if(console)"1440p" else "Родное"
+        val fit=::fitDisplay.isInitialized && fitDisplay.isChecked
+        qualityResolutionLabel?.text=if(fit)"1440p" else "Родное"
         if (!::customSummary.isInitialized || !::codec.isInitialized || !::resolution.isInitialized ||
             !::fps.isInitialized || !::bitrate.isInitialized || !::transport.isInitialized) return
         val selected=StreamResolution.entries.getOrNull(resolution.selectedItemPosition)
-        val res=if(console && selected!=null)ConsoleDisplayProfile.fromShortEdge(selected.shortEdge).let { "${it.width}×${it.height}" } else selected?.label ?: "—"
+        val res=if(fit && selected!=null)DisplayFitProfile.fromShortEdge(selected.shortEdge).let { "${it.width}×${it.height}" } else selected?.label ?: "—"
         val rate = fps.selectedItem?.toString() ?: "—"
         val coding = codec.selectedItem?.toString()?.substringBefore(" /") ?: "Нет кодека"
         val network = listOf("Adaptive RTP / RS FEC", "TCP · тест")
@@ -793,18 +790,9 @@ class MainActivity: Activity() {
     private fun refreshConnection() {
         if (!::devices.isInitialized || !::settingsNotice.isInitialized) return
         val running=StreamService.running
-        if(::screenOff.isInitialized) {
-            if(screenOff.isChecked && !prefs.getBoolean("console_mode_v1",false))screenOff.isChecked=false
-            screenOff.isEnabled=Build.VERSION.SDK_INT>=35 && !running && consolePermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
-        }
-        if(::libraryButton.isInitialized)libraryButton.visibility=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
-        if(::displayButton.isInitialized) {
-            val visible=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
-            if(displayButton.visibility!=visible)displayButton.visibility=visible
-            if(visible==View.VISIBLE) {
-                val caption=if(StreamService.screenDimmedWanted)"Восстановить яркость" else "Снизить яркость"
-                if(displayButton.text.toString()!=caption)displayButton.text=caption
-            }
+        if(::fitDisplay.isInitialized) {
+            if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
+            fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
         }
         ambient.setAnimating(foregroundPage && !running && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
@@ -872,7 +860,7 @@ class MainActivity: Activity() {
     override fun onSaveInstanceState(outState:Bundle) {
         outState.putString("pendingAddress",pendingAddress)
         outState.putBoolean("captureRequested",captureRequested)
-        outState.putInt("consolePermissionStage",consolePermissionStage)
+        outState.putInt("fitPermissionStage",fitPermissionStage)
         super.onSaveInstanceState(outState)
     }
     override fun onStart() { super.onStart(); discovery.start(); handler.post(refreshTask) }
@@ -930,6 +918,7 @@ class MainActivity: Activity() {
             .putBoolean("save_report",saveReport.isChecked).apply()
     }
     private fun begin(address:String) {
+        if(DisplayPowerController.restoring) { Toast.makeText(this,"Восстановление исходного разрешения…",Toast.LENGTH_SHORT).show();return }
         if(StreamService.running || captureRequested || pendingUntil > SystemClock.elapsedRealtime()) { Toast.makeText(this,"Сначала завершите текущее подключение",Toast.LENGTH_SHORT).show(); return }
         val seen=found[address]
         if(seen==null||SystemClock.elapsedRealtime()-seen.seenAt>availableForMs) {
@@ -937,9 +926,9 @@ class MainActivity: Activity() {
             Toast.makeText(this,"Телевизор больше недоступен",Toast.LENGTH_SHORT).show();return
         }
         if(supported.isEmpty()) { Toast.makeText(this,"Аппаратный кодер не найден",Toast.LENGTH_LONG).show();return }
-        if(consolePermissionStage!=0)return
-        if(screenOff.isChecked && !DisplayPowerController.authorized()) {
-            requestConsolePermissions();return
+        if(fitPermissionStage!=0)return
+        if(fitDisplay.isChecked && !DisplayPowerController.authorized()) {
+            requestFitPermission();return
         }
         prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
         save()
@@ -965,22 +954,20 @@ class MainActivity: Activity() {
         if(resultCode!=RESULT_OK || data==null) { pendingAddress = null; refreshConnection(); return }
         val address=pendingAddress ?: return
         if(supported.isEmpty()) { pendingAddress=null;refreshConnection();return }
-        if(screenOff.isChecked && !DisplayPowerController.authorized()) {
-            pendingAddress=null;requestConsolePermissions();refreshConnection();return
+        if(fitDisplay.isChecked && !DisplayPowerController.authorized()) {
+            pendingAddress=null;requestFitPermission();refreshConnection();return
         }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address)
-            .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(screenOff.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
-            .putExtra("normalShortEdge",StreamResolution.entries[resolution.selectedItemPosition].shortEdge)
+            .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
-            .putExtra("saveReport",saveReport.isChecked).putExtra("consoleMode",screenOff.isChecked)
+            .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         startForegroundService(i); refreshConnection()
-        if(screenOff.isChecked)startActivity(ConsoleLauncherActivity.openIntent(this))
     }
 }

@@ -24,13 +24,6 @@ import kotlin.math.*
 class StreamService:Service() {
     companion object {
         const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"
-        const val DISPLAY_DIM_SET="com.udprdp.DISPLAY_DIM_SET"
-        const val CONSOLE_MENU="com.udprdp.CONSOLE_MENU"
-        @Volatile var consoleMenuId=0L; private set
-        @Volatile private var consoleMenuChoice=0
-        @Volatile var screenControlEnabled=false; private set
-        @Volatile var consoleReady=false; private set
-        @Volatile var screenDimmedWanted=false; private set
         @Volatile var running=false; private set
         @Volatile var targetAddress: String? = null; private set
         @Volatile var connected=false; private set
@@ -85,97 +78,7 @@ class StreamService:Service() {
     private var cpuLock:PowerManager.WakeLock?=null
     // Main-thread only; no work on the encoder or network threads.
     private var displayPower:DisplayPowerController?=null
-    @Volatile private var consoleProfile:ConsoleDisplayProfile?=null
-    @Volatile private var restoringConsole=false
-    private var originalShortEdge=0
-    private val menuTimeout=Runnable { closeConsoleMenu() }
-    private fun closeConsoleMenu() {
-        main.removeCallbacks(menuTimeout);consoleMenuId=0L;consoleMenuChoice=0
-    }
-    private fun openConsoleMenu() {
-        if(!active.get() || !screenControlEnabled || !consoleReady || restoringConsole || !connected)return
-        if(consoleMenuId==0L) {
-            consoleMenuChoice=0
-            consoleMenuId=SystemClock.elapsedRealtime().coerceAtLeast(1L)
-        }
-        main.removeCallbacks(menuTimeout);main.postDelayed(menuTimeout,30000L)
-    }
-    private fun handleConsoleMenu(action:String) {
-        if(action=="open"){openConsoleMenu();return}
-        if(consoleMenuId==0L)return
-        when(action) {
-            "up","down" -> {
-                consoleMenuChoice=1-consoleMenuChoice
-                main.removeCallbacks(menuTimeout);main.postDelayed(menuTimeout,30000L)
-            }
-            "select" -> if(consoleMenuChoice==0)exitConsoleMode() else stopFromConsoleMenu()
-            "disable" -> exitConsoleMode()
-            "stop" -> stopFromConsoleMenu()
-            "cancel" -> closeConsoleMenu()
-        }
-    }
-    private fun stopFromConsoleMenu() {
-        closeConsoleMenu()
-        endReason="Остановка из меню консоли";stopSelf()
-    }
-    private fun exitConsoleMode() {
-        if(!active.get() || !screenControlEnabled || !consoleReady || restoringConsole)return
-        val controller=displayPower ?: return
-        restoringConsole=true
-        closeConsoleMenu()
-        screenDimmedWanted=false
-        startupStatus="Восстановление дисплея…"
-        handler.post {
-            pendingResize?.let { handler.removeCallbacks(it) };pendingResize=null
-        }
-        controller.close { restored ->
-            if(!active.get())return@close
-            if(!restored) {
-                fail(IllegalStateException("Не удалось восстановить исходные параметры дисплея"))
-                return@close
-            }
-            displayPower=null
-            screenControlEnabled=false;consoleReady=false
-            getSharedPreferences("settings",MODE_PRIVATE).edit().putBoolean("console_mode_v1",false).apply()
-            refreshDisplayNotification()
-            // The same MediaProjection and VirtualDisplay survive the change.
-            // Wait briefly for WindowManager to publish its restored metrics.
-            main.postDelayed({
-                if(active.get()) {
-                    val metrics=android.util.DisplayMetrics()
-                    @Suppress("DEPRECATION")
-                    getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.getRealMetrics(metrics)
-                    handler.post {
-                        if(!active.get())return@post
-                        options?.putExtra("shortEdge",originalShortEdge)
-                        consoleProfile=null
-                        restoringConsole=false
-                        if(metrics.widthPixels>0 && metrics.heightPixels>0) {
-                            startupStatus="Возврат к обычной трансляции…"
-                            // Invalidate any result negotiated for the console profile.
-                            if(configurationInFlight)configurationSerial++
-                            configurationInFlight=false
-                            scheduleConfiguration(metrics.widthPixels,metrics.heightPixels)
-                        } else fail(IllegalStateException("Не удалось определить восстановленный размер дисплея"))
-                    }
-                }
-            },500L)
-        }
-    }
-    private fun setDisplayDimWanted(off:Boolean) {
-        if(!active.get() || !screenControlEnabled || restoringConsole || screenDimmedWanted==off)return
-        screenDimmedWanted=off
-        updateDisplayDim()
-        refreshDisplayNotification()
-    }
-    private fun updateDisplayDim() {
-        if(!active.get() || !screenDimmedWanted) {
-            displayPower?.setEnabled(false)
-            return
-        }
-        if(!consoleReady)return
-        displayPower?.setEnabled(true)
-    }
+    @Volatile private var fitProfile:DisplayFitProfile?=null
     private var audioThread:Thread?=null
     private var audioStopRequested:Thread?=null
     @Volatile private var audioRecord:AudioRecord?=null
@@ -352,14 +255,14 @@ class StreamService:Service() {
     }
     private var pendingResize:Runnable?=null
     private fun debounceResize(w:Int,h:Int) {
-        if(restoringConsole || w<=0||h<=0)return
+        if(w<=0||h<=0)return
         pendingResize?.let { handler.removeCallbacks(it) }
-        val task=Runnable { pendingResize=null; if(active.get() && !restoringConsole && (wantedW!=w || wantedH!=h))scheduleConfiguration(w,h) }
+        val task=Runnable { pendingResize=null; if(active.get() && (wantedW!=w || wantedH!=h))scheduleConfiguration(w,h) }
         // Ignore transient orientation changes while a game opens.
         pendingResize=task;handler.postDelayed(task,450)
     }
     private fun scheduleConfiguration(w:Int,h:Int) {
-        if(!active.get() || restoringConsole || w<=0 || h<=0)return
+        if(!active.get() || w<=0 || h<=0)return
         wantedW=w;wantedH=h
         if(!networkReady || configurationInFlight)return
         startupRetried=false
@@ -375,7 +278,6 @@ class StreamService:Service() {
             handler.post {
                 if(!active.get()||serial!=configurationSerial)return@post
                 configurationInFlight=false
-                if(restoringConsole)return@post
                 // The orientation can change while capability queries are in flight.
                 // Ignore both stale successes and stale failures before locking a mode.
                 if(wantedW!=w || wantedH!=h) {
@@ -384,7 +286,7 @@ class StreamService:Service() {
                 result.onSuccess { (choices,bitrate,detail) ->
                     val first=choices.first()
                     val previous=lockedProfile
-                    if(previous?.mode==first.mode && selectedEncoder?.info?.name==first.info.name && encoder!=null && spec!=null && virtualDpi==(consoleProfile?.density ?: resources.displayMetrics.densityDpi)) {
+                    if(previous?.mode==first.mode && selectedEncoder?.info?.name==first.info.name && encoder!=null && spec!=null && virtualDpi==(fitProfile?.density ?: resources.displayMetrics.densityDpi)) {
                         sourceW=w;sourceH=h
                         sessionReport?.noteEncoder("Resize retained existing encoder: source=${w}x${h}; mode=${first.mode}",generation)
                         return@onSuccess
@@ -443,8 +345,6 @@ class StreamService:Service() {
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         when(i?.action) {
             STOP -> { endReason="Остановка на смартфоне";stopSelf() }
-            DISPLAY_DIM_SET -> if(i.hasExtra("dimmed"))setDisplayDimWanted(i.getBooleanExtra("dimmed",false))
-            CONSOLE_MENU -> handleConsoleMenu(i.getStringExtra("action").orEmpty())
             AUDIO -> if(active.get()) handler.post {
                 if(!active.get())return@post
                 val enabled=i.getBooleanExtra("audio",false) &&
@@ -457,11 +357,6 @@ class StreamService:Service() {
                 }
             }
             START -> if(!active.get()) {
-                screenControlEnabled=i.getBooleanExtra("consoleMode",false)
-                originalShortEdge=i.getIntExtra("normalShortEdge",i.getIntExtra("shortEdge",1080))
-                restoringConsole=false;closeConsoleMenu()
-                consoleReady=false
-                screenDimmedWanted=screenControlEnabled
                 foreground()
                 active.set(true)
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
@@ -469,17 +364,13 @@ class StreamService:Service() {
                 targetAddress=i.getStringExtra("ip")
                 startupStatus="Проверка возможностей устройств…"
                 running=true
-                if(screenControlEnabled) {
-                    startupStatus="Подготовка режима консоли…"
-                    val controller=DisplayPowerController(this, onApplied={ off ->
-                        sessionReport?.noteEncoder("Console display dimmed=$off",generation)
-                    }, onError={ message -> if(active.get())fail(IllegalStateException(message)) })
+                if(i.getBooleanExtra("fitDisplayResolution",false)) {
+                    startupStatus="Подгонка разрешения дисплея…"
+                    val controller=DisplayPowerController(this) { message -> if(active.get())fail(IllegalStateException(message)) }
                     displayPower=controller
                     controller.prepare(i.getIntExtra("shortEdge",1080)) { profile ->
                         if(active.get() && displayPower===controller) {
-                            consoleProfile=profile
-                            consoleReady=true
-                            updateDisplayDim()
+                            fitProfile=profile
                             startupStatus="Проверка возможностей устройств…"
                             startCapture(i)
                         }
@@ -515,7 +406,14 @@ class StreamService:Service() {
                     if(i.getStringExtra("transport")=="legacy") video=Wire.socket().apply { sendBufferSize=512*1024 }
                     if(active.get()) {
                         networkReady=true
-                        scheduleConfiguration(consoleProfile?.width ?: if(wantedW>0)wantedW else bounds.width(),consoleProfile?.height ?: if(wantedH>0)wantedH else bounds.height())
+                        // The fitted display may be portrait or landscape; read its actual orientation.
+                        val fittedMetrics=if(fitProfile!=null)android.util.DisplayMetrics().also { actual ->
+                            @Suppress("DEPRECATION")
+                            getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.getRealMetrics(actual)
+                        } else null
+                        val w=fittedMetrics?.widthPixels?.takeIf { it>0 } ?: bounds.width()
+                        val h=fittedMetrics?.heightPixels?.takeIf { it>0 } ?: bounds.height()
+                        scheduleConfiguration(if(wantedW>0)wantedW else w,if(wantedH>0)wantedH else h)
                     }
                 } catch(e:Exception) { fail(e) }
                 }
@@ -528,24 +426,14 @@ class StreamService:Service() {
         })
         startForeground(1,streamNotification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
     }
-    private fun refreshDisplayNotification() {
-        if(active.get() && !destroyed.get())runCatching { getSystemService(NotificationManager::class.java).notify(1,streamNotification()) }
-    }
     private fun streamNotification():Notification {
         val stop=PendingIntent.getService(this,1,Intent(this,StreamService::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE)
-        val open=PendingIntent.getActivity(this,2,if(screenControlEnabled)ConsoleLauncherActivity.openIntent(this) else Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val open=PendingIntent.getActivity(this,2,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val builder=Notification.Builder(this,"stream_active_v2").setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("UDP-RDP · Активная трансляция")
             .setContentText("Передача экрана по Wi-Fi работает в фоне").setContentIntent(open).setOngoing(true)
             .setOnlyAlertOnce(true).setShowWhen(true).setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null,"Остановить трансляцию",stop).build())
         if(Build.VERSION.SDK_INT>=31)builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-        if(screenControlEnabled) {
-            val off=!screenDimmedWanted
-            val display=PendingIntent.getService(this,if(off)3 else 4,Intent(this,StreamService::class.java)
-                .setAction(DISPLAY_DIM_SET).putExtra("dimmed",off),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            builder.addAction(Notification.Action.Builder(null,if(off)"Снизить яркость" else "Восстановить яркость",display).build())
-            builder.addAction(Notification.Action.Builder(null,"Библиотека игр",open).build())
-        }
         return builder.build().apply { flags=flags or Notification.FLAG_NO_CLEAR }
     }
     private fun fail(t:Throwable) {
@@ -694,7 +582,7 @@ class StreamService:Service() {
         }
         val runningCodec=try { configure() } catch(e:Exception) { throw EncoderStartupFailure(e) }
         val callbacks=encoderOutput
-        val dpi=consoleProfile?.density ?: resources.displayMetrics.densityDpi
+        val dpi=fitProfile?.density ?: resources.displayMetrics.densityDpi
         if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,object:VirtualDisplay.Callback(){
             override fun onPaused(){if(attachedGeneration!=0)sourceBlockedSince.compareAndSet(0,SystemClock.elapsedRealtime());sessionReport?.noteEncoder("VirtualDisplay paused",generation)}
             override fun onResumed(){if(attachedGeneration!=0)sourceBlockedSince.set(0);sessionReport?.noteEncoder("VirtualDisplay resumed",generation)}
@@ -1184,7 +1072,6 @@ class StreamService:Service() {
                     if(now-lastStart>=250) {
                         val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
                             .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",AudioPacketFec.VERSION)
-                        if(screenControlEnabled && !restoringConsole)msg.put("consoleMode",true).put("consoleMenu",consoleMenuId).put("consoleChoice",consoleMenuChoice)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
                         lastStart=now
@@ -1205,12 +1092,6 @@ class StreamService:Service() {
                         val j=Wire.parse(data,p.length)
                         if(p.address==h && j?.optString("session")==session) {
                             if(j.optString("type")=="stop") { sessionReport?.accept(j);endReason=j.optString("receiverError").take(360).takeIf { it.isNotBlank() }?.let { "Ошибка приёмника: $it" } ?: "Остановка на телевизоре";main.post { if(!destroyed.get())stopSelf() }; break }
-                            if(j.optString("type")=="consoleMenu" && j.optInt("wire")==Wire.VERSION && p.port==Wire.CONTROL && j.optInt("generation")==current.generation && spec?.generation==current.generation) {
-                                val menu=j.optLong("menu",-1L);val action=j.optString("action")
-                                main.post {
-                                    if(active.get() && screenControlEnabled && ((action=="open" && menu==0L) || (menu>0 && menu==consoleMenuId && action in setOf("disable","stop","cancel"))))handleConsoleMenu(action)
-                                }
-                            }
                             if(j.optInt("generation")==current.generation && spec?.generation==current.generation) {
                                 if(j.optString("type")=="probeAck" && j.optInt("wire")==Wire.VERSION) {
                                     val id=j.optLong("id",-1);val t0=j.optLong("t0",-1);val t1=j.optLong("t1",-1)
@@ -1485,8 +1366,7 @@ class StreamService:Service() {
     }
     override fun onDestroy() {
         destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
-        closeConsoleMenu();restoringConsole=false
-        screenControlEnabled=false;screenDimmedWanted=false;consoleReady=false;consoleProfile=null
+        fitProfile=null
         displayPower?.close();displayPower=null
         handler.post {
         encoderToken++;stopAudioCapture()

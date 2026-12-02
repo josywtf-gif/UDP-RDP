@@ -13,14 +13,14 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
-import com.udprdp.common.ConsoleDisplayProfile
+import com.udprdp.common.DisplayFitProfile
 import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
 
-/** Main-thread state with a serialized worker for privileged display operations.
- * Display geometry is applied once, before MediaProjection starts. */
-internal class DisplayPowerController(context:Context, private val onApplied:(Boolean)->Unit, private val onError:(String)->Unit) {
+/** Apply display geometry once, before capture, and restore it on every exit. */
+internal class DisplayPowerController(context:Context, private val onError:(String)->Unit) {
     companion object {
+        @Volatile var restoring=false; private set
         fun authorized():Boolean = Build.VERSION.SDK_INT>=35 && runCatching {
             Shizuku.pingBinder() && !Shizuku.isPreV11() &&
                 Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED
@@ -29,23 +29,19 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
     private val app=context.applicationContext
     private val main=Handler(Looper.getMainLooper())
     private val manager=app.getSystemService(DisplayManager::class.java)
-    private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"console-display") }
+    private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"display-fit") }
     private val token=Binder()
     private val args=Shizuku.UserServiceArgs(ComponentName(app,DisplayPowerService::class.java))
-        .daemon(true).processNameSuffix("display_power").version(5)
+        .daemon(true).processNameSuffix("display_power").version(6)
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false
-    private var ready=false
-    private var wanted=false
-    private var applied=false
-    private var busy=false
     private var requestedShort=0
-    private var profile:ConsoleDisplayProfile?=null
-    private var prepared:((ConsoleDisplayProfile)->Unit)?=null
+    private var profile:DisplayFitProfile?=null
+    private var prepared:((DisplayFitProfile)->Unit)?=null
     private var stableSamples=0
     private var verifyUntil=0L
-    private val timeout=Runnable { if(!closed && remote==null)fail("Shizuku не подключился. Режим консоли отменён.") }
+    private val timeout=Runnable { if(!closed && remote==null)fail("Shizuku не подключился. Подгонка разрешения отменена.") }
     private val verify=object:Runnable {
         override fun run() {
             if(closed)return
@@ -53,14 +49,12 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
             val metrics=DisplayMetrics()
             @Suppress("DEPRECATION")
             manager.getDisplay(Display.DEFAULT_DISPLAY)?.getRealMetrics(metrics)
-            if(metrics.widthPixels==p.width && metrics.heightPixels==p.height && metrics.densityDpi==p.density)stableSamples++ else stableSamples=0
+            if(p.matches(metrics.widthPixels,metrics.heightPixels,metrics.densityDpi))stableSamples++ else stableSamples=0
             if(stableSamples>=2) {
-                ready=true
                 val callback=prepared;prepared=null
                 callback?.invoke(p)
-                reconcile()
             } else if(SystemClock.elapsedRealtime()<verifyUntil)main.postDelayed(this,150L)
-            else fail("Смартфон не применил выбранные разрешение, DPI или ориентацию. Режим консоли отменён.")
+            else fail("Смартфон не применил выбранные разрешение или DPI.")
         }
     }
     private val connection=object:ServiceConnection {
@@ -71,7 +65,7 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
             remote=service
             val short=requestedShort
             worker.execute {
-                val error=runCatching { service.prepareConsole(token,short,android.os.Process.myUserHandle().hashCode(),app.packageName) }.getOrElse { "Не удалось применить режим консоли через Shizuku" }
+                val error=runCatching { service.prepareDisplay(token,short) }.getOrElse { "Не удалось подогнать разрешение через Shizuku" }
                 main.post {
                     if(!closed) {
                         if(error.isNotEmpty())fail(error)
@@ -81,14 +75,15 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
             }
         }
         override fun onServiceDisconnected(name:ComponentName) {
-            if(!closed)fail("Связь с Shizuku потеряна. Режим консоли завершён.")
+            if(!closed)fail("Связь с Shizuku потеряна.")
         }
     }
-    fun prepare(shortEdge:Int,onReady:(ConsoleDisplayProfile)->Unit) {
+    fun prepare(shortEdge:Int,onReady:(DisplayFitProfile)->Unit) {
         if(closed || bound)return
-        if(!authorized()){fail("Для режима консоли запустите Shizuku и предоставьте разрешение.");return}
-        profile=runCatching { ConsoleDisplayProfile.fromShortEdge(shortEdge) }.getOrNull()
-        if(profile==null){fail("Неизвестное разрешение режима консоли");return}
+        if(restoring){fail("Дождитесь восстановления исходного разрешения");return}
+        if(!authorized()){fail("Для подгонки разрешения запустите Shizuku и предоставьте доступ.");return}
+        profile=runCatching { DisplayFitProfile.fromShortEdge(shortEdge) }.getOrNull()
+        if(profile==null){fail("Неизвестное разрешение дисплея");return}
         requestedShort=shortEdge;prepared=onReady
         try {
             bound=true
@@ -96,48 +91,28 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
             main.postDelayed(timeout,5000L)
         } catch(_:Exception) { fail("Не удалось подключить управление дисплеем через Shizuku.") }
     }
-    fun setEnabled(enabled:Boolean) {
-        if(closed || wanted==enabled)return
-        wanted=enabled
-        reconcile()
-    }
-    private fun reconcile() {
-        val service=remote ?: return
-        if(closed || !ready || busy || applied==wanted)return
-        val off=wanted
-        busy=true
-        worker.execute {
-            val ok=runCatching { service.setDimmed(token,off) }.getOrDefault(false)
-            main.post {
-                if(!closed) {
-                    busy=false
-                    if(!ok)fail(if(off)"Не удалось снизить яркость экрана." else "Не удалось восстановить яркость.")
-                    else {
-                        applied=off
-                        onApplied(off);reconcile()
-                    }
-                }
-            }
-        }
-    }
     private fun fail(message:String) {
         close();onError(message)
     }
-    fun close(onRestored:((Boolean)->Unit)?=null) {
-        if(closed){onRestored?.invoke(false);return}
-        closed=true;wanted=false;ready=false;prepared=null
+    fun close() {
+        if(closed)return
+        closed=true;prepared=null
         main.removeCallbacks(timeout);main.removeCallbacks(verify)
         val service=remote
         val remove=bound
         remote=null
+        if(remove)restoring=true
         worker.execute {
-            val restored=if(service!=null) {
-                val first=runCatching { service.restoreConsole(token) }.getOrDefault(false)
-                first || runCatching { service.restoreConsole(token) }.getOrDefault(false)
-            } else !remove
-            if(!restored)android.util.Log.e("UDP-RDP","Console restore failed; retry on UserService destroy")
-            if(remove)runCatching { Shizuku.unbindUserService(args,connection,true) }
-            if(onRestored!=null)main.post { onRestored(restored) }
+            try {
+                val restored=if(service!=null) {
+                    val first=runCatching { service.restoreDisplay(token) }.getOrDefault(false)
+                    first || runCatching { service.restoreDisplay(token) }.getOrDefault(false)
+                } else !remove
+                if(!restored)android.util.Log.e("UDP-RDP","Display restore failed; retry on UserService destroy")
+                if(remove)runCatching { Shizuku.unbindUserService(args,connection,true) }
+            } finally {
+                if(remove)restoring=false
+            }
         }
         worker.shutdown()
     }

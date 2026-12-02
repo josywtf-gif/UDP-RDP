@@ -176,75 +176,6 @@ class MainActivity:Activity() {
         }
     }
     private var dialog:AlertDialog?=null
-    private var consoleMode=false
-    private var consoleMenuId=0L
-    private var consoleMenuStamp=0L
-    private var consoleChoice=-1
-    private var consoleDialog:AlertDialog?=null
-    private var consoleButtons=emptyList<Button>()
-    private var pendingConsoleAction:String?=null
-    private fun sendConsoleAction(action:String,id:Long=consoleMenuId) {
-        val current=spec ?: return
-        reply("consoleMenu",org.json.JSONObject().put("wire",Wire.VERSION)
-            .put("generation",current.generation).put("menu",id).put("action",action))
-    }
-    private fun dismissConsoleMenu() {
-        val old=consoleDialog
-        consoleDialog=null;consoleButtons=emptyList()
-        old?.dismiss()
-    }
-    private fun syncConsoleMenu(j:org.json.JSONObject) {
-        val stamp=j.optLong("t0",-1L)
-        if(stamp<=consoleMenuStamp)return
-        consoleMenuStamp=stamp
-        consoleMode=j.optBoolean("consoleMode",false)
-        val next=if(consoleMode)j.optLong("consoleMenu",0L) else 0L
-        if(next!=consoleMenuId) {
-            dismissConsoleMenu()
-            consoleMenuId=next;consoleChoice=-1;pendingConsoleAction=null
-            if(next>0L)showConsoleMenu()
-        }
-        if(!consoleMode){pendingConsoleAction=null;return}
-        if(next>0L) {
-            val choice=j.optInt("consoleChoice",0).coerceIn(0,1)
-            if(choice!=consoleChoice) {
-                consoleChoice=choice
-                consoleButtons.getOrNull(choice)?.requestFocus()
-            }
-            pendingConsoleAction?.let { sendConsoleAction(it) }
-        } else if(pendingConsoleAction=="open")sendConsoleAction("open",0L)
-    }
-    private fun showConsoleMenu() {
-        if(consoleDialog!=null || session==null || isFinishing)return
-        dialog?.dismiss();dialog=null
-        val body=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL
-            setPadding(Ui.dp(this@MainActivity,20),Ui.dp(this@MainActivity,12),Ui.dp(this@MainActivity,20),Ui.dp(this@MainActivity,12))
-        }
-        val labels=listOf("Отключить режим консоли","Завершить трансляцию")
-        val actions=listOf("disable","stop")
-        consoleButtons=labels.mapIndexed { index,label ->
-            Button(this).apply {
-                text=label;textSize=18f;Ui.styleButton(this@MainActivity,this,index==0,index==1)
-                isFocusable=true
-                setOnClickListener {
-                    pendingConsoleAction=actions[index]
-                    sendConsoleAction(actions[index])
-                    dismissConsoleMenu()
-                }
-                body.addView(this,LinearLayout.LayoutParams(-1,Ui.dp(this@MainActivity,56)).apply {
-                    if(index>0)topMargin=Ui.dp(this@MainActivity,10)
-                })
-            }
-        }
-        val menu=AlertDialog.Builder(this).setTitle("Режим консоли").setView(body)
-            .setNegativeButton("Продолжить игру") { _,_ -> pendingConsoleAction="cancel";sendConsoleAction("cancel") }.create()
-        consoleDialog=menu
-        menu.setOnCancelListener { if(consoleDialog===menu){pendingConsoleAction="cancel";sendConsoleAction("cancel")} }
-        menu.setOnDismissListener { if(consoleDialog===menu){consoleDialog=null;consoleButtons=emptyList()} }
-        Ui.showDialog(this,menu)
-        consoleButtons.firstOrNull()?.requestFocus()
-    }
     private val handler=Handler(Looper.getMainLooper())
     private val watchdog=object:Runnable {
         override fun run() {
@@ -441,7 +372,6 @@ class MainActivity:Activity() {
                 playback?.audioWanted=next.audio && !receiverOptions.mute
             }
         }
-        syncConsoleMenu(j)
         sessionAudio?.fecEnabled=j.optInt("audioFec")==AudioPacketFec.VERSION
         sessionAudio?.setEnabled(next.audio && !receiverOptions.mute)
         probeOnly=j.optBoolean("probeOnly",false)
@@ -656,7 +586,6 @@ class MainActivity:Activity() {
         sessionAudio?.close();sessionAudio=null
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
-        dismissConsoleMenu();consoleMode=false;consoleMenuId=0L;consoleMenuStamp=0L;consoleChoice=-1;pendingConsoleAction=null
         val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
         playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null
         val done={
@@ -669,10 +598,7 @@ class MainActivity:Activity() {
     @Deprecated("Legacy Back callback for TV remotes")
     override fun onBackPressed() {
         if(session!=null) {
-            if(dialog?.isShowing==true || consoleDialog?.isShowing==true) return
-            if(consoleMode) {
-                pendingConsoleAction="open";sendConsoleAction("open",0L);return
-            }
+            if(dialog?.isShowing==true) return
             val builder=AlertDialog.Builder(this).setTitle("Завершить трансляцию?")
                 .setNegativeButton("Продолжить просмотр") { _,_-> dialog=null }
                 .setPositiveButton("Да, выйти") { _,_-> stopSession(true) }
