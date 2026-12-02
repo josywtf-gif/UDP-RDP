@@ -48,4 +48,34 @@ object CodecNegotiation {
         return JSONObject().put("wire",Wire.VERSION).put("capSchema",SCHEMA)
             .put("nonce",request.optString("nonce")).put("accepted",accepted)
     }
+
+    /** Wireless startup uses the same size gate as Playback. Prefer modes
+     * whose FPS is advertised, but let actual decoder startup verify FPS when
+     * the vendor publishes incomplete rate capabilities. Never guess a size. */
+    fun answerWireless(request:JSONObject,decoders:List<MediaCodecInfo>):JSONObject {
+        val modes=request.optJSONArray("modes")
+        val exact=JSONArray()
+        val sizeOnly=JSONArray()
+        // Read vendor capabilities once per MIME, not once per candidate.
+        val capabilities=listOf("video/avc","video/hevc").associateWith { mime ->
+            decoders.mapNotNull { info ->
+                runCatching { info.getCapabilitiesForType(mime).videoCapabilities }.getOrNull()
+            }
+        }
+        if(modes!=null)for(index in 0 until minOf(modes.length(),MAX_MODES)) {
+            val mode=VideoMode.from(modes.optJSONArray(index)) ?: continue
+            val supported=capabilities[mode.mime].orEmpty().filter {
+                runCatching { it.isSizeSupported(mode.width,mode.height) }.getOrDefault(false)
+            }
+            if(supported.isEmpty())continue
+            if(supported.any {
+                runCatching { it.areSizeAndRateSupported(mode.width,mode.height,mode.fps.toDouble()) }.getOrDefault(false)
+            })exact.put(index) else sizeOnly.put(index)
+        }
+        val fallback=exact.length()==0 && sizeOnly.length()>0
+        return JSONObject().put("wire",Wire.VERSION).put("capSchema",SCHEMA)
+            .put("nonce",request.optString("nonce")).put("accepted",if(fallback)sizeOnly else exact)
+            .put("match",if(fallback)"size_only" else "exact")
+    }
+
 }

@@ -267,6 +267,7 @@ class StreamService:Service() {
                 }
                 if(reply.optInt("wire")!=Wire.VERSION || reply.optInt("capSchema")!=CodecNegotiation.SCHEMA){rejected++;continue}
                 val accepted=reply.optJSONArray("accepted") ?: continue
+                if(!usbSession)sessionReport?.noteEncoder("Wireless capabilities ACK: match="+reply.optString("match","exact")+"; accepted="+accepted.length()+"; offered="+available.size,generation)
                 val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
                 val acceptedIndices=available.indices.filter { it in indices }
                 // Prefer the requested resolution/codec. All alternatives retain
@@ -282,7 +283,8 @@ class StreamService:Service() {
                         .maxByOrNull { CodecNegotiation.performanceScore(it,primary.mode) }
                     listOf(primary)+listOfNotNull(alternate?.let{EncoderChoice(it,primary.mode)})
                 }
-                return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}")
+                val match=if(usbSession)"" else "; match="+reply.optString("match","exact")
+                return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}"+match)
             }
             sessionReport?.noteEncoder("Capabilities timeout: target=$target:${Wire.CONTROL}; requests=$requests; received=$received; wrongEndpoint=$wrongEndpoint; rejected=$rejected; sendErrors=$sendErrors; busy=$busyReplies; connection=${connectionKind()}; bytes=${query.size}",generation)
             if(busyReplies>0)error("Телевизор занят предыдущей трансляцией. Завершите её и повторите подключение.")

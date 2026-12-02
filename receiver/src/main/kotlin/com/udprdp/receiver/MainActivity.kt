@@ -391,8 +391,12 @@ class MainActivity:Activity() {
                     slot.socket=s
                 }
                 val b=ByteArray(4096)
-                val decoders=controlDecoders
-                android.util.Log.i("UDP-RDP","Control ready: $kind; ${s.localSocketAddress}; route=${route?.interfaceName ?: kind}; hardwareDecoders=${decoders.size}")
+                // USB retains its original negotiation path. Wireless ready
+                // must not wait for vendor MediaCodec enumeration.
+                val decoders=if(slot.kind==ControlKind.USB)controlDecoders else emptyList()
+                var cachedRequest:String?=null
+                var cachedAnswer:ByteArray?=null
+                android.util.Log.i("UDP-RDP","Control ready: $kind; ${s.localSocketAddress}; route=${route?.interfaceName ?: kind}")
                 handler.post { if(active.get() && slot.socket===s)syncBeacons() }
                 while(active.get() && epoch.get()==token && !s.isClosed) {
                     val p=DatagramPacket(b,b.size)
@@ -435,16 +439,25 @@ class MainActivity:Activity() {
                             runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
                             continue
                         }
-                        run {
-                            val answer=CodecNegotiation.answer(j,decoders).put("status","ok").put("connection",kind)
+                        if(status=="ok") {
+                            val requestKey=if(slot.kind==ControlKind.USB)null else j.toString()
+                            val previous=cachedAnswer
+                            if(requestKey!=null && requestKey==cachedRequest && previous!=null) {
+                                runCatching { Wire.send(s,from.address,from.port,previous) }
+                                continue
+                            }
+                            val answer=(if(slot.kind==ControlKind.USB)CodecNegotiation.answer(j,decoders)
+                                else CodecNegotiation.answerWireless(j,controlDecoders)).put("status","ok").put("connection",kind)
                             runCatching {
                                 @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
                                 answer.put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
                             }
                             @Suppress("DEPRECATION") val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
                             if(slot.kind==ControlKind.LAN && Build.VERSION.SDK_INT>=29 && wifi!=null && wifi.rxLinkSpeedMbps>0)answer.put("rxLinkMbps",wifi.rxLinkSpeedMbps)
-                            runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
-                                .onSuccess { android.util.Log.i("UDP-RDP","Capabilities ACK $kind: $from") }
+                            val response=Wire.control("capabilitiesAck",id,answer)
+                            if(requestKey!=null){cachedRequest=requestKey;cachedAnswer=response}
+                            runCatching { Wire.send(s,from.address,from.port,response) }
+                                .onSuccess { android.util.Log.i("UDP-RDP","Capabilities ACK $kind: $from; match="+answer.optString("match","exact")+"; accepted="+answer.optJSONArray("accepted")?.length()) }
                                 .onFailure { android.util.Log.w("UDP-RDP","Capabilities reply failed",it) }
                         }
                         continue
