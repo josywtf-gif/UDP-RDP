@@ -597,7 +597,7 @@ class MainActivity: Activity() {
             setPadding(dp(20),dp(19),dp(20),dp(20))
             full(label("О программе",22f,Color.WHITE,true))
             space(12)
-            full(label("Версия " + Ui.version(this),14f,mutedColor))
+            full(label("Версия " + Ui.version(this@MainActivity),14f,mutedColor))
             space(12)
             full(label("Разработал josywtf",15f,Color.WHITE,true))
             space(14)
