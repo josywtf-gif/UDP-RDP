@@ -44,6 +44,9 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
     private inner class Runner {
         private val manager = app.getSystemService(UsbManager::class.java)
         private val active = AtomicBoolean(true)
+        private val hostLock=Any()
+        private var hostEpoch=0L // hostLock
+        @Volatile private var disconnecting=false
         @Volatile private var host: AdbUsbHost? = null
         @Volatile private var ready = false
         @Volatile var controlPort = -1
@@ -89,16 +92,17 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                                         Log.w("UDP-RDP", "USB permission request failed", it)
                                     }
                                 }
-                            } else if (host == null && SystemClock.elapsedRealtime() >= nextAuthAt && authThread?.isAlive != true) {
+                            } else if (host == null && !disconnecting && !aborting.get() && SystemClock.elapsedRealtime() >= nextAuthAt && authThread?.isAlive != true) {
                                 nextAuthAt = SystemClock.elapsedRealtime() + 5000L
                                 authenticate(selected)
                             }
                         }
                         val h = host
                         if (h != null && ready && !h.alive) {
-                            disconnect()
-                            nextAuthAt = 0L
-                            if (streaming && runner === this) lost()
+                            if(disconnect(h)) {
+                                nextAuthAt = 0L
+                                if (streaming && runner === this) lost()
+                            }
                         } else if (h != null && ready) {
                             maintain(h, UsbTunnel.CONTROL, advertise || streaming || state.keepControl, ::control)
                             maintain(h, UsbTunnel.AUDIO, streaming, ::audio)
@@ -113,21 +117,39 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         }
 
         private fun authenticate(selected: UsbDevice) {
+            val epoch=synchronized(hostLock) {
+                if(disconnecting || !active.get() || host!=null)return
+                ++hostEpoch
+            }
             authThread = thread(name = "usb-adb-auth", isDaemon = true) {
                 var h: AdbUsbHost? = null
+                var accepted=false
                 try {
-                    h = AdbUsbHost.attach(app, requireNotNull(manager), selected)
-                    if (!active.get() || device?.deviceName != selected.deviceName) return@thread
-                    host = h
-                    h.connect()
-                    if (active.get() && host === h) ready = true
+                    val candidate=AdbUsbHost.attach(app, requireNotNull(manager), selected)
+                    h=candidate
+                    synchronized(hostLock) {
+                        if(!active.get() || disconnecting || hostEpoch!=epoch ||
+                            device?.deviceName!=selected.deviceName || host!=null)return@thread
+                        host=candidate
+                    }
+                    candidate.connect()
+                    synchronized(hostLock) {
+                        if(active.get() && hostEpoch==epoch && host===candidate && !disconnecting) {
+                            ready=true;accepted=true
+                        }
+                    }
+                    if(accepted)Log.i("UDP-RDP","ADB USB authorized: "+selected.deviceName)
                 } catch (e: Exception) {
                     if (active.get()) Log.w("UDP-RDP", "ADB USB authorization: "+e.message)
                 } finally {
-                    if (!ready || host !== h || !active.get()) {
+                    if(!accepted) {
                         h?.close()
-                        if (host === h) { host = null; ready = false }
-                        nextAuthAt = SystemClock.elapsedRealtime() + 5000L
+                        synchronized(hostLock) {
+                            if(hostEpoch==epoch) {
+                                if(host===h){host=null;ready=false}
+                                nextAuthAt=SystemClock.elapsedRealtime()+5000L
+                            }
+                        }
                     }
                 }
             }
@@ -150,8 +172,13 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                     try {
                         s = h.open(port)
                         if (!wanted(port) || host !== h) break
-                        channels[port] = s
-                        relay(s)
+                        val channel=s
+                        synchronized(hostLock) {
+                            if(disconnecting || !wanted(port) || host!==h)return@synchronized
+                            channels[port]=channel
+                        }
+                        if(channels[port]!==channel || !wanted(port) || host!==h)break
+                        relay(channel)
                     } catch (e: Exception) {
                         if (wanted(port) && h.alive) Log.d("UDP-RDP", "USB channel $port: "+e.message)
                     } finally {
@@ -237,12 +264,22 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                 } finally { if(videoLocal===local)videoLocal=null }
             }
         }
-        private fun disconnect() {
-            val h = host; host = null; ready = false; controlPort = -1
-            runCatching { videoLocal?.close() }
-            h?.close()
-            channels.values.toList().forEach { it.close() }
-            channels.clear()
+        private fun disconnect(expected:AdbUsbHost?=null):Boolean {
+            val old=synchronized(hostLock) {
+                if(disconnecting || (expected!=null && host!==expected))return false
+                disconnecting=true;hostEpoch++
+                val h=host
+                host=null;ready=false;controlPort=-1
+                val relays=channels.values.toList()
+                channels.clear()
+                Triple(h,videoLocal,relays)
+            }
+            try {
+                runCatching { old.second?.close() }
+                old.first?.close()
+                old.third.forEach { it.close() }
+            } finally { synchronized(hostLock) { disconnecting=false } }
+            return true
         }
         fun stop() {
             if (!active.compareAndSet(true, false)) return

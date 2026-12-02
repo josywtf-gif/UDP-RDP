@@ -207,9 +207,12 @@ internal class AdbUsbHost(
                 val p = receive() ?: continue
                 val s = streams[p.b]
                 when (p.cmd) {
-                    OKAY -> if (s != null) {
-                        if (s.remote == 0) { s.remote = p.a; s.opened.countDown() }
-                        else if (p.a == s.remote) s.ack.release()
+                    OKAY -> {
+                        // OPEN may time out just before adbd sends OKAY. Close
+                        // that orphan remote stream instead of leaking a relay.
+                        if(s==null || !s.acceptOkay(p.a)) {
+                            if(p.a!=0)send(CLSE,p.b,p.a)
+                        }
                     }
                     WRTE -> if (s != null && p.a == s.remote && s.alive) {
                         if (!s.incoming.offer(p.data)) s.close()
@@ -229,23 +232,33 @@ internal class AdbUsbHost(
         internal val ack = Semaphore(0)
         internal val incoming = ArrayBlockingQueue<ByteArray>(1)
         private val ended = AtomicBoolean(false)
+        private val stateLock=Any()
         val alive get() = !ended.get() && this@AdbUsbHost.alive
+
+        internal fun acceptOkay(id:Int):Boolean=synchronized(stateLock) {
+            if(!alive || id==0)return@synchronized false
+            if(remote==0){remote=id;opened.countDown();true}
+            else if(remote==id){ack.release();true}
+            else false
+        }
 
         val input: InputStream = object : InputStream() {
             private var chunk = ByteArray(0)
             private var at = 0
-            override fun read(): Int {
-                val b = ByteArray(1)
-                return if (read(b, 0, 1) == 1) b[0].toInt() and 255 else -1
-            }
-            override fun read(b: ByteArray, off: Int, len: Int): Int {
-                if (len == 0) return 0
-                while (at == chunk.size) {
-                    if (!alive && incoming.isEmpty()) return -1
-                    chunk = incoming.poll(250, TimeUnit.MILLISECONDS) ?: continue
-                    at = 0
-                    if (alive) send(OKAY, local, remote)
+            private fun ensureChunk():Boolean {
+                while(at==chunk.size) {
+                    if(!alive && incoming.isEmpty())return false
+                    chunk=incoming.poll(250,TimeUnit.MILLISECONDS) ?: continue
+                    at=0
+                    if(alive)send(OKAY,local,remote)
                 }
+                return true
+            }
+            override fun read():Int=if(ensureChunk())chunk[at++].toInt() and 255 else -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (off<0 || len<0 || off>b.size-len)throw IndexOutOfBoundsException()
+                if (len == 0) return 0
+                if(!ensureChunk())return -1
                 val n = minOf(len, chunk.size-at)
                 chunk.copyInto(b, off, at, at+n); at += n
                 return n
@@ -271,12 +284,15 @@ internal class AdbUsbHost(
             override fun close() = this@Stream.close()
         }
         internal fun closeFromPeer(id: Int) {
-            if (ended.compareAndSet(false, true)) {
-                streams.remove(local, this); opened.countDown(); ack.release()
-                if (this@AdbUsbHost.alive && id != 0) runCatching { send(CLSE, local, id) }
+            val target=synchronized(stateLock) {
+                if(id!=0 && remote!=0 && remote!=id)return
+                if(!ended.compareAndSet(false,true))return
+                streams.remove(local,this);opened.countDown();ack.release()
+                if(remote!=0)remote else id
             }
+            if(this@AdbUsbHost.alive && target!=0)runCatching { send(CLSE,local,target) }
         }
-        override fun close() = closeFromPeer(remote)
+        override fun close() = closeFromPeer(0)
     }
 
     override fun close() {

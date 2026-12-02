@@ -60,6 +60,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             else nsd.discoverServices("_udprdp._udp.", NsdManager.PROTOCOL_DNS_SD, listener)
         }
         thread(name="discovery") {
+          while(active.get() && epoch.get()==generation) {
             var local:DatagramSocket?=null
             try {
                 val s = Wire.socket(Wire.DISCOVERY,if(lan)null else directRoute,directTarget).apply { broadcast=lan;soTimeout=200 }
@@ -94,7 +95,14 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     if (!receiver && j.optString("type") == (if(lan)"beacon" else "directBeacon") && routedToPeer(p.address))
                         found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue,j.optString("directId")))
                 }
-            } catch (e: Exception) { if(active.get() && epoch.get()==generation)android.util.Log.w("UDP-RDP","Discovery socket failed",e) } finally { local?.close() }
+            } catch (e: Exception) {
+                if(active.get() && epoch.get()==generation)android.util.Log.w("UDP-RDP","Discovery socket failed; retrying",e)
+            } finally {
+                local?.close()
+                if(socket===local)socket=null
+            }
+            if(active.get() && epoch.get()==generation)Thread.sleep(750)
+          }
         }
     }
     fun stop() {

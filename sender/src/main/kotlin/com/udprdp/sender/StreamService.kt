@@ -535,7 +535,9 @@ class StreamService:Service() {
         val initialBitrate=targetBitrate
         smoothPackets=false;videoCongested=false;remoteDecoderEpoch=0L;localVideoPressure.set(0)
         actualBitrate=initialBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
-        bitrateFloor=minOf(targetBitrate,maxOf(vc.bitrateRange.lower,8_000_000,targetBitrate-4_000_000))
+        // Keep the selected encoder target fixed. Network adaptation still
+        // controls FEC and packet pacing, not the requested image quality.
+        bitrateFloor=targetBitrate
         rateRequest=null;rateRejectedGeneration=-1;rateChanges.set(0)
         rateSendUs.set(0);rateQueueUs.set(0);rateFailure.set(false)
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+

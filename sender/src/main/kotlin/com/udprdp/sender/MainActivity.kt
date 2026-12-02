@@ -508,8 +508,8 @@ class MainActivity: Activity() {
         "codec" -> "Аппаратное сжатие видео. HEVC эффективнее при одинаковом битрейте, если поддерживается устройствами." to "chip"
         "resolution" -> "Размер изображения без растяжения и увеличения выше родного." to "quality"
         "fps" -> "Целевая частота кадров; фактическая зависит от источника." to "speed"
-        "bitrate" -> "Максимальный целевой битрейт. При перегрузке UDP он временно снижается до 4 Мбит/с ниже выбранного (не ниже 8 Мбит/с). До 8 Мбит/с — без адаптации." to "network"
-        "mode" -> "CBR поддерживает текущую цель, VBR меняет объём по сложности сцены. UDP может адаптировать цель без смены разрешения." to "network"
+        "bitrate" -> "Целевой битрейт кодера фиксируется на выбранном значении. UDP адаптирует защиту от потерь и темп отправки, не снижая битрейт." to "network"
+        "mode" -> "CBR поддерживает выбранную цель, VBR меняет объём данных по сложности сцены. Цель не снижается автоматически при перегрузке сети." to "network"
         "key_interval_v4" -> "Период опорных кадров для восстановления изображения." to "frames"
         "low" -> "Запрашивает режим минимальной задержки аппаратного кодера." to "speed"
         "noB" -> "Убирает переупорядочивание B-кадров при поддержке кодером." to "frames"
@@ -745,7 +745,7 @@ class MainActivity: Activity() {
         codec = spinner(video, "Аппаратный кодек", supported.map { if (it == "video/avc") "H.264 / AVC" else "H.265 / HEVC" }, "codec")
         resolution = spinner(video, "Разрешение", StreamResolution.entries.map{it.label}, "resolution", 1)
         fps = spinner(video, "Частота кадров", listOf("30", "60", "90", "120"), "fps", 1)
-        val rateCard=option(video,"Максимальный битрейт",settingInfo("bitrate").first,"network")
+        val rateCard=option(video,"Целевой битрейт",settingInfo("bitrate").first,"network")
         val rate = label("", 16f, brightAccent, true)
         rateCard.full(rate)
         bitrate = SeekBar(this).apply {

@@ -420,6 +420,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         // removeGroup success acknowledges the request, not the disconnection.
         // Wait for the framework to report that our exact group is gone.
         var attempts=0
+        var handledAttempt=0
         var emptyChecks=0
         fun verify() {
             if(gen!=epoch || !releasing)return
@@ -428,7 +429,8 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             val currentChannel=channel ?: if(open())channel else null
             if(currentChannel!=null)runCatching {
                 manager.requestGroupInfo(currentChannel) { current ->
-                    if(gen!=epoch || !releasing || attempt!=attempts || channel!==currentChannel)return@requestGroupInfo
+                    if(gen!=epoch || !releasing || attempt<=handledAttempt || channel!==currentChannel)return@requestGroupInfo
+                    handledAttempt=attempt
                     if(current?.networkName==owned) {
                         emptyChecks=0
                         runCatching { manager.removeGroup(currentChannel,action()) }
