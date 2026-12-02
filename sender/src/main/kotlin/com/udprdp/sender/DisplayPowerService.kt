@@ -8,7 +8,7 @@ import kotlin.system.exitProcess
 
 /** Privileged service: session-scoped geometry and refresh-rate overrides. */
 class DisplayPowerService : IDisplayPowerService.Stub() {
-    private data class Snapshot(val size:String?,val density:String?,val min:String,val peak:String)
+    private data class Snapshot(val size:String?,val density:String?,val min:String?,val peak:String?)
     private var owner:IBinder?=null
     private var original:Snapshot?=null
     private val death=IBinder.DeathRecipient {
@@ -48,9 +48,9 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
 
     @Synchronized override fun prepareDisplay(token:IBinder,shortEdge:Int,refreshRate:Float):String {
         if(original!=null || owner!=null)return "Уже существует активная настройка дисплея"
-        if(!refreshRate.isFinite() || refreshRate !in 20f..240f)return "Недопустимая частота дисплея"
-        val min=readRate("min_refresh_rate") ?: return "Не удалось прочитать минимальную частоту"
-        val peak=readRate("peak_refresh_rate") ?: return "Не удалось прочитать максимальную частоту"
+        if(!refreshRate.isFinite() || (refreshRate!=0f && refreshRate !in 20f..240f))return "Недопустимая частота дисплея"
+        val min=if(refreshRate!=0f)readRate("min_refresh_rate") else null
+        val peak=if(refreshRate!=0f)readRate("peak_refresh_rate") else null
         var size:String?=null
         var density:String?=null
         var targetSize:String?=null
@@ -76,14 +76,24 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
             targetDpi=profile.density.toString().takeIf { it!=(overrideDpi ?: physicalDpi.toString()) }
         }
         if(!acquire(token))return "Не удалось связать настройки дисплея с трансляцией"
-        original=Snapshot(size,density,min,peak)
+        val tuneRefresh=min!=null && peak!=null
+        original=Snapshot(size,density,min.takeIf { tuneRefresh },peak.takeIf { tuneRefresh })
         val geometryOk=(targetSize==null || wm("size",targetSize)!=null) &&
             (targetDpi==null || wm("density",targetDpi)!=null)
-        val rate=refreshRate.toString()
-        val rateOk=geometryOk && writeRate("min_refresh_rate",rate) && writeRate("peak_refresh_rate",rate)
-        if(!rateOk) {
+        if(!geometryOk) {
             if(restore())clearOwner()
-            return "Прошивка отклонила параметры дисплея"
+            return "Прошивка отклонила разрешение или DPI"
+        }
+        if(tuneRefresh) {
+            // Use an integral setting for integral panel rates (e.g. 60.000004).
+            val rounded=kotlin.math.round(refreshRate)
+            val rate=if(kotlin.math.abs(rounded-refreshRate)<0.01f)rounded.toInt().toString() else refreshRate.toString()
+            if(!writeRate("min_refresh_rate",rate) || !writeRate("peak_refresh_rate",rate)) {
+                val minOk=writeRate("min_refresh_rate",requireNotNull(min))
+                val peakOk=writeRate("peak_refresh_rate",requireNotNull(peak))
+                if(minOk && peakOk)original=Snapshot(size,density,null,null)
+                Log.w("UDP-RDP","Refresh override rejected; continuing without requiring it")
+            }
         }
         return ""
     }
@@ -91,12 +101,12 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         val snapshot=original ?: return true
         val sizeOk=snapshot.size?.let { wm("size",it)!=null } ?: true
         val dpiOk=snapshot.density?.let { wm("density",it)!=null } ?: true
-        val minOk=writeRate("min_refresh_rate",snapshot.min)
-        val peakOk=writeRate("peak_refresh_rate",snapshot.peak)
+        val minOk=snapshot.min?.let { writeRate("min_refresh_rate",it) } ?: true
+        val peakOk=snapshot.peak?.let { writeRate("peak_refresh_rate",it) } ?: true
         val sizeRestored=snapshot.size==null || wm("size")?.let { value(it,"Override size:") ?: "reset" }==snapshot.size
         val densityRestored=snapshot.density==null || wm("density")?.let { value(it,"Override density:") ?: "reset" }==snapshot.density
         if(sizeOk && dpiOk && minOk && peakOk && sizeRestored && densityRestored &&
-            readRate("min_refresh_rate")==snapshot.min && readRate("peak_refresh_rate")==snapshot.peak)original=null
+            (snapshot.min==null || readRate("min_refresh_rate")==snapshot.min) && (snapshot.peak==null || readRate("peak_refresh_rate")==snapshot.peak))original=null
         else Log.e("UDP-RDP","Display restoration incomplete")
         return original==null
     }

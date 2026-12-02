@@ -108,40 +108,42 @@ class MainActivity: Activity() {
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
     private lateinit var fitDisplay: Switch
+    private lateinit var fitRefresh: Switch
+    private fun needsShizuku()=fitDisplay.isChecked || fitRefresh.isChecked
     private var qualityResolutionLabel:TextView?=null
     private var changingFitDisplay=false
-    // 0 = idle; 1 = fit permission; 2 = required streaming permission.
+    // 0 = idle; 1 = geometry permission; 2 = stream permission; 3 = refresh permission.
     private var fitPermissionStage=0
-    private fun setFitPreference(enabled:Boolean) {
+    private fun setFitPreference(enabled:Boolean,refresh:Boolean=false) {
         changingFitDisplay=true
-        fitDisplay.isChecked=enabled
+        (if(refresh)fitRefresh else fitDisplay).isChecked=enabled
         changingFitDisplay=false
-        prefs.edit().putBoolean("fit_display_resolution_v1",enabled).apply()
+        prefs.edit().putBoolean(if(refresh)"fit_display_refresh_v1" else "fit_display_resolution_v1",enabled).apply()
         refreshSummary()
     }
-    private fun finishFitPermission(enabled:Boolean,message:String?=null) {
+    private fun finishFitPermission(enabled:Boolean,message:String?=null,refresh:Boolean=fitPermissionStage==3) {
         fitPermissionStage=0
-        setFitPreference(enabled)
+        setFitPreference(enabled,refresh)
         refreshConnection()
         if(message!=null)Toast.makeText(this,message,Toast.LENGTH_LONG).show()
     }
-    private fun requestFitPermission() {
+    private fun requestFitPermission(refresh:Boolean=false) {
         if(fitPermissionStage!=0 || StreamService.running)return
-        if(Build.VERSION.SDK_INT<35) {
-            finishFitPermission(false,"Подгонка разрешения требует Android 15+");return
+        if(!refresh && Build.VERSION.SDK_INT<35) {
+            finishFitPermission(false,"Подгонка разрешения требует Android 15+",refresh);return
         }
         if(DisplayPowerController.authorized()) {
-            finishFitPermission(true);return
+            finishFitPermission(true,refresh=refresh);return
         }
-        setFitPreference(false)
-        fitPermissionStage=1
+        setFitPreference(false,refresh)
+        fitPermissionStage=if(refresh)3 else 1
         refreshConnection()
         val requested=runCatching {
             if(Shizuku.pingBinder() && !Shizuku.isPreV11() && !Shizuku.shouldShowRequestPermissionRationale()) {
                 Shizuku.requestPermission(41);true
             } else false
         }.getOrDefault(false)
-        if(!requested)finishFitPermission(false,"Запустите Shizuku и предоставьте доступ UDP-RDP")
+        if(!requested)finishFitPermission(false,"Запустите Shizuku и предоставьте доступ UDP-RDP",refresh)
     }
     private fun requestStreamPermission() {
         if(fitPermissionStage!=0)return
@@ -161,7 +163,7 @@ class MainActivity: Activity() {
             if(!isDestroyed && fitPermissionStage==2) {
                 fitPermissionStage=0;refreshConnection()
                 Toast.makeText(this,if(DisplayPowerController.authorized())"Доступ Shizuku получен. Нажмите «Запустить» повторно." else "Нет разрешения Shizuku",Toast.LENGTH_LONG).show()
-            } else if(!isDestroyed && ::fitDisplay.isInitialized && fitPermissionStage==1) {
+            } else if(!isDestroyed && ::fitDisplay.isInitialized && (fitPermissionStage==1 || fitPermissionStage==3)) {
                 if(result==PackageManager.PERMISSION_GRANTED && DisplayPowerController.authorized())finishFitPermission(true)
                 else finishFitPermission(false,"Нет разрешения Shizuku")
             }
@@ -500,10 +502,12 @@ class MainActivity: Activity() {
         clickableCard(item,16) { if(control.isEnabled)control.performClick() }
         mirrorControlPress(item,control)
         item.full(row)
-        if(id in setOf("fit_display_resolution_v1","transmit_audio","tv_overlay","save_report")) {
+        if(id in setOf("fit_display_resolution_v1","fit_display_refresh_v1","transmit_audio","tv_overlay","save_report")) {
             divider(item);art(item,meta.second,86)
             val note=when(id) {
-                "fit_display_resolution_v1" -> "Исходное разрешение и DPI восстанавливаются после завершения трансляции. Ориентация и яркость не меняются."
+                "fit_display_refresh_v1" -> "Частота дисплея подбирается под FPS трансляции. Исходные настройки восстанавливаются после остановки. Если прошивка не применит частоту, поток продолжится."
+                "fit_display_refresh_v1" -> "Подстройка герцовки физического дисплея под выбранный FPS через Shizuku." to "speed"
+        "fit_display_resolution_v1" -> "Исходное разрешение и DPI восстанавливаются после завершения трансляции. Ориентация и яркость не меняются."
                 "transmit_audio" -> "Игровой звук передаётся вместе с изображением. Громкость смартфона не изменяется автоматически."
                 "tv_overlay" -> "Показатели помогают оценить стабильность потока."
                 else -> "Отчёт помогает найти причины задержек и сбоев."
@@ -819,13 +823,14 @@ class MainActivity: Activity() {
         val advice=settingCard()
         advice.full(label("Для стабильной трансляции",15f,Color.WHITE,true))
         advice.space(5)
-        advice.full(label("Для всех способов подключения обязательно запустите Shizuku на смартфоне и предоставьте доступ UDP-RDP. Частота дисплея подбирается под FPS перед трансляцией и восстанавливается после остановки.",12f,mutedColor))
+        advice.full(label("Shizuku нужен только при включённой подгонке разрешения или герцовки. Если обе настройки выключены, трансляция работает без Shizuku.",12f,mutedColor))
         advice.space(5)
         advice.full(label("На ТВ полностью остановите Miracast / Беспроводной дисплей (Настройки → Приложения → Принудительно остановить, если доступно). На смартфоне и ТВ добавьте UDP-RDP в исключения энергосбережения, если устройство позволяет. Это поможет избежать конфликтов и фоновых ограничений.",12f,mutedColor))
         appOptions.full(advice);appOptions.space(12)
         fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Дополнительно к обязательной настройке герцовки. Разрешение применяется один раз перед трансляцией и восстанавливается после остановки. Видеопоток фиксирован в формате 16:9 (720p, 1080p или 1440p); родное качество соответствует 1440p. Поворот смартфона не блокируется.",12f,mutedColor))
+        playback.full(label("Android 15+ · Требуется Shizuku. Разрешение применяется один раз перед трансляцией и восстанавливается после остановки. Видеопоток фиксирован в формате 16:9 (720p, 1080p или 1440p); родное качество соответствует 1440p. Поворот смартфона не блокируется.",12f,mutedColor))
+        fitRefresh = toggle(playback, "Подогнать герцовку", "fit_display_refresh_v1", false)
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         fitDisplay.setOnCheckedChangeListener { _, checked ->
             if(!changingFitDisplay) {
@@ -833,8 +838,16 @@ class MainActivity: Activity() {
                 else setFitPreference(false)
             }
         }
-        if(fitDisplay.isChecked && !DisplayPowerController.authorized() && !StreamService.running)
-            setFitPreference(false)
+        fitRefresh.setOnCheckedChangeListener { _, checked ->
+            if(!changingFitDisplay) {
+                if(checked)requestFitPermission(true)
+                else setFitPreference(false,true)
+            }
+        }
+        if(!DisplayPowerController.authorized() && !StreamService.running) {
+            if(fitDisplay.isChecked)setFitPreference(false)
+            if(fitRefresh.isChecked)setFitPreference(false,true)
+        }
         val footer=stack().apply {
             background=panelScrim(bottom=true)
             setPadding(dp(18),dp(32),dp(18),dp(16))
@@ -863,7 +876,7 @@ class MainActivity: Activity() {
         usbLaunchConnection=savedInstanceState?.getString("usbLaunchConnection").takeIf { captureRequested && isUsb && pendingAddress==UsbTunnel.HOST }
         if(isUsb && captureRequested && usbLaunchConnection==null) { captureRequested=false;pendingAddress=null }
         if(pendingAddress?.startsWith("p2p:")==true){pendingAddress=null;captureRequested=false}
-        fitPermissionStage=(savedInstanceState?.getInt("fitPermissionStage",0) ?: 0).coerceIn(0,2)
+        fitPermissionStage=(savedInstanceState?.getInt("fitPermissionStage",0) ?: 0).coerceIn(0,3)
         refreshSummary()
         refreshConnection()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -954,6 +967,7 @@ class MainActivity: Activity() {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
             fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
         }
+        if(::fitRefresh.isInitialized)fitRefresh.isEnabled=!running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
         ambient.setAnimating(foregroundPage && !running && !draining && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime() && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
         if((wasRunning&&!running)||draining)found.clear()
@@ -1126,7 +1140,7 @@ class MainActivity: Activity() {
         }
         if(supported.isEmpty()) { Toast.makeText(this,"Аппаратный кодер не найден",Toast.LENGTH_LONG).show();return }
         if(fitPermissionStage!=0)return
-        if(!DisplayPowerController.authorized()) {
+        if(needsShizuku() && !DisplayPowerController.authorized()) {
             requestStreamPermission();return
         }
         prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
@@ -1165,7 +1179,7 @@ class MainActivity: Activity() {
         val address=pendingAddress ?: run { if(isUsb)UsbSenderBridge.stream(false);return }
         if(isUsb && (usbConnection==null || UsbSenderBridge.connectionId()!=usbConnection)) { UsbSenderBridge.stream(false);pendingAddress=null;refreshConnection();Toast.makeText(this,"ADB USB отключён",Toast.LENGTH_LONG).show();return }
         if(supported.isEmpty()) { if(isUsb)UsbSenderBridge.stream(false);pendingAddress=null;refreshConnection();return }
-        if(!DisplayPowerController.authorized()) {
+        if(needsShizuku() && !DisplayPowerController.authorized()) {
             if(isUsb)UsbSenderBridge.stream(false);pendingAddress=null;requestStreamPermission();refreshConnection();return
         }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
@@ -1177,7 +1191,7 @@ class MainActivity: Activity() {
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
-            .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
+            .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked).putExtra("fitDisplayRefresh",fitRefresh.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         ambient.setAnimating(false)
         runCatching { startForegroundService(i) }.onFailure { if(isUsb)UsbSenderBridge.stream(false);pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()

@@ -459,11 +459,16 @@ class StreamService:Service() {
         error("Нет ответа управляющего канала $kind. Проверьте сеть и обновите оба приложения.")
     }
     private fun prepareDisplay(i:Intent) {
-                startupStatus="Настройка частоты дисплея…"
+                val short=if(i.getBooleanExtra("fitDisplayResolution",false))i.getIntExtra("shortEdge",1080) else 0
+                val fps=if(i.getBooleanExtra("fitDisplayRefresh",false))i.getIntExtra("fps",60) else 0
+                if(short==0 && fps==0) {
+                    startupStatus="Проверка возможностей устройств…"
+                    startCapture(i);return
+                }
+                startupStatus="Настройка дисплея…"
                 val controller=DisplayPowerController(this) { message -> if(active.get())fail(IllegalStateException(message)) }
                 displayPower=controller
-                val short=if(i.getBooleanExtra("fitDisplayResolution",false))i.getIntExtra("shortEdge",1080) else 0
-                controller.prepare(short,i.getIntExtra("fps",60)) { profile ->
+                controller.prepare(short,fps) { profile ->
                     if(active.get() && displayPower===controller) {
                         fitProfile=profile
                         startupStatus="Проверка возможностей устройств…"
@@ -485,7 +490,7 @@ class StreamService:Service() {
                         android.util.Log.e("UDP-RDP","Could not create session report",it)
                         main.post { if(!destroyed.get())android.widget.Toast.makeText(this,"Не удалось создать отчёт в Download",android.widget.Toast.LENGTH_LONG).show() }
                     }.getOrNull() else null
-                    sessionReport?.noteEncoder("Display refresh applied=${displayPower?.appliedRefresh} Hz; requestedFps=${i.getIntExtra("fps",60)}; fit=${fitProfile!=null}",0)
+                    sessionReport?.noteEncoder("Display refresh requested=${displayPower?.targetRefresh} Hz; observed=${displayPower?.appliedRefresh} Hz; fitRefresh=${i.getBooleanExtra("fitDisplayRefresh",false)}; requestedFps=${i.getIntExtra("fps",60)}; fit=${fitProfile!=null}",0)
                     if(usbSession)sessionReport?.noteEncoder("Connection: ADB USB / TCP video / Opus without FEC",0)
                     else runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:stream").apply { setReferenceCounted(false); acquire() } }
                     val permission=if(Build.VERSION.SDK_INT>=33) i.getParcelableExtra("permission",Intent::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra<Intent>("permission")

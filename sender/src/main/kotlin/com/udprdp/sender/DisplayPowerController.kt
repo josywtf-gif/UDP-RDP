@@ -32,7 +32,7 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
     private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"display-fit") }
     private val token=Binder()
     private val args=Shizuku.UserServiceArgs(ComponentName(app,DisplayPowerService::class.java))
-        .daemon(true).processNameSuffix("display_power").version(7)
+        .daemon(true).processNameSuffix("display_power").version(8)
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false
@@ -40,6 +40,7 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
     private var requestedShort=0
     private var requestedRefresh=0f
     var appliedRefresh=0f; private set
+    val targetRefresh get()=requestedRefresh
     private var profile:DisplayFitProfile?=null
     private var prepared:((DisplayFitProfile?)->Unit)?=null
     private var stableSamples=0
@@ -55,12 +56,15 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
             display?.getRealMetrics(metrics)
             appliedRefresh=display?.refreshRate ?: 0f
             val geometryOk=p==null || p.matches(metrics.widthPixels,metrics.heightPixels,metrics.densityDpi)
-            if(geometryOk && kotlin.math.abs(appliedRefresh-requestedRefresh)<1f)stableSamples++ else stableSamples=0
-            if(stableSamples>=2) {
+            if(geometryOk)stableSamples++ else stableSamples=0
+            val refreshOk=requestedRefresh==0f || kotlin.math.abs(appliedRefresh-requestedRefresh)<1f
+            val expired=SystemClock.elapsedRealtime()>=verifyUntil
+            if(stableSamples>=2 && (refreshOk || expired)) {
+                if(!refreshOk)android.util.Log.w("UDP-RDP","Display refresh not applied: requested=$requestedRefresh; observed=$appliedRefresh")
                 val callback=prepared;prepared=null
                 callback?.invoke(p)
-            } else if(SystemClock.elapsedRealtime()<verifyUntil)main.postDelayed(this,150L)
-            else fail("Смартфон не применил частоту ${requestedRefresh} Гц или параметры разрешения.")
+            } else if(!expired)main.postDelayed(this,150L)
+            else fail("Смартфон не применил выбранные разрешение или DPI.")
         }
     }
     private val connection=object:ServiceConnection {
@@ -96,9 +100,9 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
         val rates=display?.supportedModes.orEmpty().filter {
             mode!=null && it.physicalWidth==mode.physicalWidth && it.physicalHeight==mode.physicalHeight
         }.map { it.refreshRate }.filter { it.isFinite() && it>0f }.distinct().sorted()
-        requestedRefresh=rates.firstOrNull { kotlin.math.abs(it-fps)<1f }
+        requestedRefresh=if(fps==0)0f else rates.firstOrNull { kotlin.math.abs(it-fps)<1f }
             ?: rates.firstOrNull { it>=fps && kotlin.math.abs(it/fps-kotlin.math.round(it/fps))<0.02f }
-            ?: run { fail("Дисплей не поддерживает частоту, кратную $fps FPS");return }
+            ?: 0f
         requestedShort=shortEdge;prepared=onReady
         try {
             bound=true
