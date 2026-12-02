@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class VideoPresentationPolicyTest {
+    @Test fun refreshMustMatchSourceCadence(){
+        assertTrue(VideoPresentationPolicy.matchesRefresh(60,60f))
+        assertTrue(VideoPresentationPolicy.matchesRefresh(60,59.94f))
+        assertTrue(VideoPresentationPolicy.matchesRefresh(60,120f))
+        assertFalse(VideoPresentationPolicy.matchesRefresh(60,50f))
+        assertFalse(VideoPresentationPolicy.matchesRefresh(60,30f))
+        assertFalse(VideoPresentationPolicy.matchesRefresh(60,90f))
+        assertTrue(VideoPresentationPolicy.matchesRefresh(30,60f))
+        assertFalse(VideoPresentationPolicy.matchesRefresh(0,60f))
+        assertFalse(VideoPresentationPolicy.matchesRefresh(60,Float.NaN))
+    }
+
     @Test fun remoteFuturePtsNeverReachesNativeDecoder() {
         assertEquals(1_000_000L,VideoPresentationPolicy.decoderPts(0L,254_000_000L,1_000_000_000L,true))
     }

@@ -2,8 +2,8 @@ package com.udprdp.common
 
 /** Source-clock pacing with a bounded delay, never accumulating vsync rounding error.
  * Learn actual capture cadence from PTS, not network arrival times. */
-class FramePacer(private val fps:Int,refreshRate:Float) {
-    private val maxWaitNs=(1_000_000_000L/fps.coerceAtLeast(1)+333_334L).coerceIn(5_000_000L,17_000_000L)
+class FramePacer(private val fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
+    private val maxWaitNs=minOf((1_000_000_000L/fps.coerceAtLeast(1)+333_334L).coerceIn(5_000_000L,17_000_000L),maxPacingNs.coerceIn(1L,17_000_000L))
     private val minBudgetNs=minOf(8_000_000L,maxWaitNs)
     private var displayPeriodNs=0L
     private var lastAlignedTarget=0L

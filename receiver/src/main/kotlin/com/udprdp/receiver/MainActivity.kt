@@ -213,7 +213,30 @@ class MainActivity:Activity() {
     private fun fullscreen(on:Boolean) {
         window.decorView.systemUiVisibility=if(on) (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY) else 0
     }
+    private var requestedDisplayFps=0
+    @Suppress("DEPRECATION")
+    private fun requestDisplayCadence(fps:Int) {
+        if(requestedDisplayFps==fps)return
+        requestedDisplayFps=fps
+        val display=windowManager.defaultDisplay
+        val current=display.mode
+        // Never change panel resolution to match the encoded video size.
+        // Prefer the existing mode when it already matches the source cadence.
+        val preferred=if(fps>0 && !VideoPresentationPolicy.matchesRefresh(fps,current.refreshRate))
+            display.supportedModes.filter {
+                it.physicalWidth==current.physicalWidth && it.physicalHeight==current.physicalHeight &&
+                    VideoPresentationPolicy.matchesRefresh(fps,it.refreshRate)
+            }.minByOrNull { it.refreshRate } else null
+        val id=preferred?.modeId ?: 0
+        val attrs=window.attributes
+        if(attrs.preferredDisplayModeId!=id) {
+            attrs.preferredDisplayModeId=id
+            window.attributes=attrs
+        }
+        android.util.Log.i("UDP-RDP","Display cadence: source=$fps; current=${current.refreshRate}; preferred=${preferred?.refreshRate ?: current.refreshRate}; modeId=$id")
+    }
     private fun showHome() {
+        requestDisplayCadence(0)
         fullscreen(false)
         val root=FrameLayout(this).apply { background=homeAmbient }
         val page=LinearLayout(this).apply {
@@ -419,6 +442,7 @@ class MainActivity:Activity() {
     private fun showPlayer() {
         beaconPulse?.cancel();beaconPulse=null;beaconDot=null
         homeAmbient.setAnimating(false)
+        spec?.let { requestDisplayCadence(it.fps) }
         fullscreen(true)
         val frame=FitFrame(this); fit=frame
         spec?.let { frame.setSize(it.width,it.height) }
@@ -495,6 +519,12 @@ class MainActivity:Activity() {
         val token=++playbackToken
         playback?.close(); playback=null
         val s=spec ?: return; val out=output ?: return; val address=peer?.address ?: return
+        requestDisplayCadence(s.fps)
+        if(receiverOptions.surface && Build.VERSION.SDK_INT>=30)runCatching {
+            if(Build.VERSION.SDK_INT>=31)
+                out.setFrameRate(s.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE,Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS)
+            else out.setFrameRate(s.fps.toFloat(),Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+        }.onFailure { android.util.Log.w("UDP-RDP","Surface frame rate hint unavailable",it) }
         diagnostic?.text=StreamOverlay.format(s.width,s.height,emptyList())
         val id=session
         val audioEngine=sessionAudio ?: return
@@ -584,6 +614,7 @@ class MainActivity:Activity() {
             }
         }
         telemetry.clear()
+        requestDisplayCadence(0)
         sessionAudio?.close();sessionAudio=null
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null

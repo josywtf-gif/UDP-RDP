@@ -288,7 +288,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val inputTimes=HashMap<Long,Long>()
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
-                val pacer=FramePacer(spec.fps,refreshRate)
+                val gamingPace=spec.isNativeUdp && low && !balanced
+                val pacer=FramePacer(spec.fps,refreshRate,if(gamingPace)5_000_000L else 17_000_000L)
 
                  val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1
@@ -344,7 +345,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     // Use the existing PTS pacer with at most 5 ms
                                     // extra wait for native low-latency gaming. No
                                     // extra VSync listener or software frame queue.
-                                    val gamingPace=spec.isNativeUdp && low && !balanced
                                     val paced=(balanced || gamingPace) && !compatibility && !runtimeFallback
                                     val available=budget.pacingBudget(captureAge,now-m.firstPacketNs)
                                     val remaining=if(gamingPace)minOf(available,5_000_000L) else available
