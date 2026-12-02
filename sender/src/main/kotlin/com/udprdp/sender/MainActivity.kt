@@ -158,6 +158,8 @@ class MainActivity: Activity() {
     private val deviceButtons = linkedMapOf<String, Button>()
     private var pendingAddress: String? = null
     private var captureRequested = false
+    // Only an explicit tap on a currently advertised USB TV arms capture.
+    private var usbLaunchConnection: String? = null
     private lateinit var connectionTitle: TextView
     private lateinit var settingsNotice: TextView
     private var page = 0
@@ -844,6 +846,8 @@ class MainActivity: Activity() {
         screen.requestFocus()
         pendingAddress=savedInstanceState?.getString("pendingAddress")
         captureRequested=savedInstanceState?.getBoolean("captureRequested") ?: false
+        usbLaunchConnection=savedInstanceState?.getString("usbLaunchConnection").takeIf { captureRequested && isUsb && pendingAddress==UsbTunnel.HOST }
+        if(isUsb && captureRequested && usbLaunchConnection==null) { captureRequested=false;pendingAddress=null }
         if(pendingAddress?.startsWith("p2p:")==true){direct.cancelSender();pendingAddress=null;captureRequested=false}
         fitPermissionStage=(savedInstanceState?.getInt("fitPermissionStage",0) ?: 0).coerceIn(0,1)
         refreshSummary()
@@ -887,10 +891,10 @@ class MainActivity: Activity() {
         val detail=label("Доступен",12f,mutedColor)
         val info=stack().apply { full(nameView);space(3);full(detail) }
         row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
-        val connect=button("Старт",true) { deviceAction(address) }.apply {
+        val connect=button(if(address==UsbTunnel.HOST)"Запустить" else "Старт",true) { deviceAction(address) }.apply {
             minWidth=0;minimumWidth=0;setPadding(dp(8),dp(8),dp(8),dp(8))
         }
-        row.addView(connect,LinearLayout.LayoutParams(dp(82),-2).apply { leftMargin=dp(8) })
+        row.addView(connect,LinearLayout.LayoutParams(dp(if(address==UsbTunnel.HOST)112 else 82),-2).apply { leftMargin=dp(8) })
         deviceRows[address]=row;deviceButtons[address]=connect
         deviceNames[address]=nameView;deviceDetails[address]=detail
         devices.addView(row,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(10) })
@@ -940,7 +944,7 @@ class MainActivity: Activity() {
         if(isUsb && !running && !captureRequested && pendingUntil<=now) {
             val tv=if(discoveryStarted)UsbSenderBridge.availableTv() else null
             if(tv!=null)found[tv.ip]=Seen(tv,now) else found.remove(UsbTunnel.HOST)
-            if(pendingAddress==UsbTunnel.HOST)UsbSenderBridge.stream(false)
+            if(pendingAddress==UsbTunnel.HOST) { UsbSenderBridge.stream(false);usbLaunchConnection=null }
         }
         if(running) { pendingUntil=0L;pendingAddress=null }
         if(!running) stoppingUntil=0L
@@ -963,6 +967,7 @@ class MainActivity: Activity() {
             running&&StreamService.startupStatus.isNotBlank() -> StreamService.startupStatus
             running||pending -> "Подключение…"
             found.isEmpty() -> "Поиск телевизоров…"
+            isUsb -> "Телевизор найден"
             else -> "Выберите телевизор"
         }
         if(connectionTitle.text.toString()!=title) connectionTitle.text=title
@@ -976,6 +981,7 @@ class MainActivity: Activity() {
             found.isEmpty() && isDirect && !WifiDirectLink.locationEnabled(this) -> "Включите системную геолокацию для поиска Wi-Fi Direct."
             found.isEmpty() && isDirect -> "Откройте UDP-RDP на телевизоре. Поиск Wi-Fi Direct 5 ГГц."
             found.isEmpty() -> "Откройте UDP-RDP на телевизоре в той же сети."
+            isUsb -> "ADB USB подключён. Нажмите «Запустить»."
             else -> "Доступно устройств: "+found.size
         }
         if(status.text.toString()!=detail) status.text=detail
@@ -985,6 +991,7 @@ class MainActivity: Activity() {
                 current&&stopping -> "…"
                 current&&running -> "Стоп"
                 current&&pending -> "…"
+                host==UsbTunnel.HOST -> "Запустить"
                 else -> "Старт"
             }
             if(button.text.toString()!=caption) {
@@ -1002,6 +1009,7 @@ class MainActivity: Activity() {
                 current&&running&&StreamService.startupStatus.isNotBlank() -> StreamService.startupStatus
                 current&&(running||pending) -> "Подключение…"
                 duplicate -> host
+                host==UsbTunnel.HOST -> "ADB USB · готов к запуску"
                 else -> "Доступен"
             }
             if(deviceDetails[host]?.text?.toString()!=secondary)deviceDetails[host]?.text=secondary
@@ -1013,6 +1021,7 @@ class MainActivity: Activity() {
     override fun onSaveInstanceState(outState:Bundle) {
         outState.putString("pendingAddress",pendingAddress)
         outState.putBoolean("captureRequested",captureRequested)
+        outState.putString("usbLaunchConnection",usbLaunchConnection)
         outState.putInt("fitPermissionStage",fitPermissionStage)
         super.onSaveInstanceState(outState)
     }
@@ -1120,10 +1129,16 @@ class MainActivity: Activity() {
             requestFitPermission();return
         }
         prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
+        val usbConnection=if(isUsb)UsbSenderBridge.advertisedConnectionId() else null
+        if(isUsb && (address!=UsbTunnel.HOST || usbConnection==null)) {
+            refreshConnection();Toast.makeText(this,"ADB USB недоступен",Toast.LENGTH_SHORT).show();return
+        }
+        if(!isUsb && (address==UsbTunnel.HOST || isDirect!=address.startsWith("p2p:")))return
         save()
+        usbLaunchConnection=usbConnection
         captureRequested = true
         pendingAddress = address
-        if(isUsb)UsbSenderBridge.stream(true)
+        if(usbConnection!=null)UsbSenderBridge.stream(true,usbConnection)
         if(isDirect) {
             direct.connect(seen.tv) { ip,error ->
                 if(isDestroyed){direct.cancelSender();return@connect}
@@ -1150,7 +1165,7 @@ class MainActivity: Activity() {
             if(!WifiDirectLink.permitted(this) && isDirect)chooseConnection(0)
             syncDiscovery();refreshConnection()
         }
-        if(code==11) { if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED) transmitAudio.isChecked=false; startActivityForResult(captureIntent(),20) }
+        if(code==11 && captureRequested) { if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED) transmitAudio.isChecked=false; startActivityForResult(captureIntent(),20) }
         if(code==12) {
             if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED) {
                 if(StreamService.running && transmitAudio.isChecked) startService(Intent(this,StreamService::class.java).setAction(StreamService.AUDIO).putExtra("audio",true))
@@ -1159,18 +1174,20 @@ class MainActivity: Activity() {
     }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
-        if(requestCode!=20) return
+        if(requestCode!=20 || !captureRequested) return
+        val usbConnection=usbLaunchConnection
+        usbLaunchConnection=null
         captureRequested = false
         if(resultCode!=RESULT_OK || data==null) { if(isUsb)UsbSenderBridge.stream(false);direct.cancelSender();pendingAddress = null; refreshConnection(); return }
         val address=pendingAddress ?: run { if(isUsb)UsbSenderBridge.stream(false);return }
-        if(isUsb && !UsbSenderBridge.connected()) { UsbSenderBridge.stream(false);pendingAddress=null;refreshConnection();Toast.makeText(this,"ADB USB отключён",Toast.LENGTH_LONG).show();return }
+        if(isUsb && (usbConnection==null || UsbSenderBridge.connectionId()!=usbConnection)) { UsbSenderBridge.stream(false);pendingAddress=null;refreshConnection();Toast.makeText(this,"ADB USB отключён",Toast.LENGTH_LONG).show();return }
         if(isDirect && !direct.validRoute(address)) { direct.cancelSender();pendingAddress=null;refreshConnection();Toast.makeText(this,"Wi-Fi Direct потерян",Toast.LENGTH_LONG).show();return }
         if(supported.isEmpty()) { if(isUsb)UsbSenderBridge.stream(false);direct.cancelSender();pendingAddress=null;refreshConnection();return }
         if(fitDisplay.isChecked && !DisplayPowerController.authorized()) {
             if(isUsb)UsbSenderBridge.stream(false);direct.cancelSender();pendingAddress=null;requestFitPermission();refreshConnection();return
         }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
-            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("wifiDirect",isDirect).putExtra("adbUsb",isUsb)
+            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("wifiDirect",isDirect).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
             .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])

@@ -14,12 +14,16 @@ import kotlin.concurrent.thread
 internal object UsbSenderBridge {
     private var foreground = false
     private var retained = false
+    @Volatile private var retainedConnection: String? = null
     private var lease = 0L
     @Volatile private var runner: Runner? = null
 
     @Synchronized fun activity(visible: Boolean) { foreground = visible; reconcile() }
-    @Synchronized fun stream(active: Boolean):Long { lease++;retained = active;reconcile();return lease }
-    @Synchronized fun release(token:Long) { if(lease==token){lease++;retained=false;reconcile()} }
+    @Synchronized fun stream(active: Boolean, connectionId: String? = null):Long {
+        require(!active || connectionId!=null)
+        lease++;retained=active;retainedConnection=if(active)connectionId else null;reconcile();return lease
+    }
+    @Synchronized fun release(token:Long) { if(lease==token){lease++;retained=false;retainedConnection=null;reconcile()} }
 
     private fun reconcile() {
         if (foreground || retained) {
@@ -35,14 +39,19 @@ internal object UsbSenderBridge {
         return tv.takeIf { SystemClock.elapsedRealtime() - r.lastBeacon < 2500L }
     }
 
-    fun connected(): Boolean = runner?.controlConnected == true
+    fun connectionId(): String? = runner?.controlId
+
+    fun advertisedConnectionId(): String? {
+        val id=connectionId() ?: return null
+        return id.takeIf { availableTv()!=null && connectionId()==id }
+    }
 
     private class Runner : Closeable {
         private val alive = AtomicBoolean(true)
         private val resources = ConcurrentHashMap.newKeySet<Closeable>()
         @Volatile var tv: Tv? = null
         @Volatile var lastBeacon = 0L
-        @Volatile var controlConnected = false
+        @Volatile var controlId: String? = null
 
         private fun <T : Closeable> track(c: T): T {
             resources.add(c)
@@ -82,7 +91,8 @@ internal object UsbSenderBridge {
             val output = DataOutputStream(remote.getOutputStream())
             val peer = java.util.concurrent.atomic.AtomicReference<InetSocketAddress?>()
             val open = AtomicBoolean(true)
-            controlConnected = true
+            val id=java.util.UUID.randomUUID().toString()
+            controlId = id
             val reader = thread(name = "usb-control-read", isDaemon = true) {
                 try {
                     while (alive.get() && open.get()) {
@@ -96,13 +106,13 @@ internal object UsbSenderBridge {
                                 }
                             }
                             UsbTunnel.BUSY -> { tv = null; lastBeacon = 0L }
-                            UsbTunnel.DATAGRAM -> peer.get()?.let {
+                            UsbTunnel.DATAGRAM -> peer.get()?.takeIf { retainedConnection==id }?.let {
                                 if (m.bytes.isNotEmpty()) Wire.send(udp, it.address, it.port, m.bytes)
                             }
                         }
                     }
                 } catch (_: Exception) {
-                } finally { open.set(false); forget(udp); forget(remote) }
+                } finally { controlId=null;open.set(false); forget(udp); forget(remote) }
             }
             try {
                 val b = ByteArray(UsbTunnel.MAX_DATAGRAM)
@@ -110,14 +120,14 @@ internal object UsbSenderBridge {
                 while (alive.get() && open.get()) {
                     p.length = b.size
                     try { udp.receive(p) } catch (_: SocketTimeoutException) { continue }
-                    if (!p.address.isLoopbackAddress) continue
+                    if (!p.address.isLoopbackAddress || retainedConnection!=id) continue
                     val j = Wire.parse(b, p.length) ?: continue
                     if (j.optString("type") !in listOf("capabilities","start","probe","stop")) continue
                     peer.set(InetSocketAddress(p.address, p.port))
                     UsbTunnel.write(output, UsbTunnel.DATAGRAM, b, p.length)
                 }
             } finally {
-                open.set(false); controlConnected = false; tv = null; lastBeacon = 0
+                open.set(false); controlId = null; tv = null; lastBeacon = 0
                 forget(udp); forget(remote); reader.join(500)
             }
         }
@@ -166,7 +176,7 @@ internal object UsbSenderBridge {
         }
         override fun close() {
             if (!alive.compareAndSet(true, false)) return
-            tv = null; controlConnected = false
+            tv = null; controlId = null
             resources.toList().forEach(::forget)
         }
     }

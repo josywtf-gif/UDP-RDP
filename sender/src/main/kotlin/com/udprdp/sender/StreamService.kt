@@ -58,10 +58,11 @@ class StreamService:Service() {
     }
     @Volatile private var usbSession=false
     private var usbLease=0L
+    private var usbConnectionId:String?=null
     private val sourceWatch=object:Runnable {
         override fun run() {
             if(!active.get())return
-            if(usbSession && !UsbSenderBridge.connected()) { fail(IllegalStateException("ADB USB отключён"));return }
+            if(usbSession && (usbConnectionId==null || UsbSenderBridge.connectionId()!=usbConnectionId)) { fail(IllegalStateException("ADB USB отключён"));return }
             val now=SystemClock.elapsedRealtime()
             val call=codecCallStartedMs
             val lifecycleCall=when(codecCallName) {"configure","createInputSurface","start","stop","release" -> true;else -> false}
@@ -373,8 +374,10 @@ class StreamService:Service() {
                 active.set(true)
                 usbSession=i.getBooleanExtra("adbUsb",false)
                 if(usbSession) {
-                    usbLease=UsbSenderBridge.stream(true)
-                    if(!UsbSenderBridge.connected() || i.getStringExtra("ip")!=UsbTunnel.HOST) { endReason="ADB USB недоступен";stopSelf();return START_NOT_STICKY }
+                    val connection=i.getStringExtra("usbConnectionId")
+                    if(connection==null || UsbSenderBridge.connectionId()!=connection || i.getStringExtra("ip")!=UsbTunnel.HOST) { endReason="ADB USB недоступен";stopSelf();return START_NOT_STICKY }
+                    usbConnectionId=connection
+                    usbLease=UsbSenderBridge.stream(true,connection)
                 }
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
                 runCatching { cpuLock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"UDP-RDP:active-stream").apply { setReferenceCounted(false); acquire() } }
