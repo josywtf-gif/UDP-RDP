@@ -524,27 +524,28 @@ class MainActivity: Activity() {
         if(isFinishing || isDestroyed || aboutDialog?.isShowing==true)return
         val dialog=Dialog(this)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        fun openLink(url:String) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))
+            } catch (_: ActivityNotFoundException) {
+                Toast.makeText(this,"Не найдено приложение для открытия ссылки",Toast.LENGTH_SHORT).show()
+            }
+        }
         val content=stack().apply {
             background=shape(Ui.panel,24,borderColor)
             elevation=dp(18).toFloat()
             setPadding(dp(20),dp(19),dp(20),dp(20))
             full(label("О программе",22f,Color.WHITE,true))
             space(12)
-            full(label("UDP-RDP",19f,brightAccent,true))
-            space(5)
             full(label("Версия " + Ui.version(this),14f,mutedColor))
             space(12)
             full(label("Разработал josywtf",15f,Color.WHITE,true))
             space(14)
-            full(label("Проект на GitHub",13f,mutedColor))
-            space(6)
-            full(button("josywtf-gif/UDP-RTP") {
-                val url=android.net.Uri.parse("https://github.com/josywtf-gif/UDP-RTP")
-                try {
-                    startActivity(Intent(Intent.ACTION_VIEW,url))
-                } catch (_: ActivityNotFoundException) {
-                    Toast.makeText(this@MainActivity,"Не найдено приложение для открытия GitHub",Toast.LENGTH_SHORT).show()
-                }
+            full(line().apply {
+                addView(button("4PDA") { openLink("https://4pda.to/forum/index.php?showuser=11268484") },
+                    LinearLayout.LayoutParams(0,-2,1f).apply { rightMargin=dp(4) })
+                addView(button("GitHub") { openLink("https://github.com/josywtf-gif/UDP-RTP") },
+                    LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(4) })
             })
             space(12)
             full(button("Закрыть",true) { dialog.dismiss() })
