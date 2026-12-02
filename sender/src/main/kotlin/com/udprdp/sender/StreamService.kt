@@ -23,9 +23,10 @@ import kotlin.math.*
 
 class StreamService:Service() {
     companion object {
-        const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"; const val DISPLAY_POWER="com.udprdp.DISPLAY_POWER"
+        const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"
         const val DISPLAY_POWER_SET="com.udprdp.DISPLAY_POWER_SET"
         @Volatile var screenControlEnabled=false; private set
+        @Volatile var consoleReady=false; private set
         @Volatile var screenOffWanted=false; private set
         @Volatile var running=false; private set
         @Volatile var targetAddress: String? = null; private set
@@ -70,7 +71,7 @@ class StreamService:Service() {
                 sessionReport?.noteEncoder("Codec call stuck operation=$codecCallName ms=${now-call}; lastOutputMs=$lastEncoderOutputMs",generation)
                 fail(IllegalStateException("Аппаратный кодер не отвечает"));return
             }
-            if(screenOffWanted && displayPower==null)updateDisplayPower()
+            if(screenControlEnabled && consoleReady && screenOffWanted)updateDisplayPower()
             main.postDelayed(this,250)
         }
     }
@@ -82,6 +83,7 @@ class StreamService:Service() {
     private var cpuLock:PowerManager.WakeLock?=null
     // Main-thread only; no work on the encoder or network threads.
     private var displayPower:DisplayPowerController?=null
+    @Volatile private var consoleProfile:ConsoleDisplayProfile?=null
     private fun setDisplayPowerWanted(off:Boolean) {
         if(!active.get() || !screenControlEnabled || screenOffWanted==off)return
         screenOffWanted=off
@@ -93,16 +95,7 @@ class StreamService:Service() {
             displayPower?.setEnabled(false)
             return
         }
-        if(!connected || lastEncoderOutputMs<=0L)return
-        if(displayPower==null)displayPower=DisplayPowerController(this, onApplied={ off ->
-            sessionReport?.noteEncoder("DisplayPower physical display off=$off",generation)
-        }) { message ->
-            screenControlEnabled=false;screenOffWanted=false
-            displayPower?.close();displayPower=null
-            refreshDisplayNotification()
-            sessionReport?.noteEncoder("DisplayPower: "+message,generation)
-            android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
-        }
+        if(!consoleReady || !connected || lastEncoderOutputMs<=0L)return
         displayPower?.setEnabled(true)
     }
     private var audioThread:Thread?=null
@@ -371,11 +364,6 @@ class StreamService:Service() {
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         when(i?.action) {
             STOP -> { endReason="Остановка на смартфоне";stopSelf() }
-            DISPLAY_POWER -> if(active.get()) {
-                screenControlEnabled=i.getBooleanExtra("screenOff",false)
-                screenOffWanted=screenControlEnabled
-                updateDisplayPower();refreshDisplayNotification()
-            }
             DISPLAY_POWER_SET -> if(i.hasExtra("screenOff"))setDisplayPowerWanted(i.getBooleanExtra("screenOff",false))
             AUDIO -> if(active.get()) handler.post {
                 if(!active.get())return@post
@@ -389,7 +377,8 @@ class StreamService:Service() {
                 }
             }
             START -> if(!active.get()) {
-                screenControlEnabled=i.getBooleanExtra("screenOff",false)
+                screenControlEnabled=i.getBooleanExtra("consoleMode",false)
+                consoleReady=false
                 screenOffWanted=screenControlEnabled
                 foreground()
                 active.set(true)
@@ -398,6 +387,27 @@ class StreamService:Service() {
                 targetAddress=i.getStringExtra("ip")
                 startupStatus="Проверка возможностей устройств…"
                 running=true
+                if(screenControlEnabled) {
+                    startupStatus="Подготовка режима консоли…"
+                    GamepadHomeService.sessionChanged(true)
+                    val controller=DisplayPowerController(this, onApplied={ off ->
+                        sessionReport?.noteEncoder("DisplayPower physical display off=$off",generation)
+                    }, onError={ message -> if(active.get())fail(IllegalStateException(message)) })
+                    displayPower=controller
+                    controller.prepare(i.getIntExtra("shortEdge",1080)) { profile ->
+                        if(active.get() && displayPower===controller) {
+                            consoleProfile=profile
+                            consoleReady=true
+                            startupStatus="Проверка возможностей устройств…"
+                            startCapture(i)
+                        }
+                    }
+                } else startCapture(i)
+            }
+        }
+        return START_NOT_STICKY
+    }
+    private fun startCapture(i:Intent) {
                 handler.post {
                 if(!active.get())return@post
                 try {
@@ -423,13 +433,10 @@ class StreamService:Service() {
                     if(i.getStringExtra("transport")=="legacy") video=Wire.socket().apply { sendBufferSize=512*1024 }
                     if(active.get()) {
                         networkReady=true
-                        scheduleConfiguration(if(wantedW>0)wantedW else bounds.width(),if(wantedH>0)wantedH else bounds.height())
+                        scheduleConfiguration(consoleProfile?.width ?: if(wantedW>0)wantedW else bounds.width(),consoleProfile?.height ?: if(wantedH>0)wantedH else bounds.height())
                     }
                 } catch(e:Exception) { fail(e) }
                 }
-            }
-        }
-        return START_NOT_STICKY
     }
     private fun foreground() {
         val manager=getSystemService(NotificationManager::class.java)
@@ -444,7 +451,7 @@ class StreamService:Service() {
     }
     private fun streamNotification():Notification {
         val stop=PendingIntent.getService(this,1,Intent(this,StreamService::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE)
-        val open=PendingIntent.getActivity(this,2,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
+        val open=PendingIntent.getActivity(this,2,if(screenControlEnabled)ConsoleLauncherActivity.openIntent(this) else Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val builder=Notification.Builder(this,"stream_active_v2").setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("UDP-RDP · Активная трансляция")
             .setContentText("Передача экрана по Wi-Fi работает в фоне").setContentIntent(open).setOngoing(true)
             .setOnlyAlertOnce(true).setShowWhen(true).setCategory(Notification.CATEGORY_SERVICE)
@@ -455,6 +462,7 @@ class StreamService:Service() {
             val display=PendingIntent.getService(this,if(off)3 else 4,Intent(this,StreamService::class.java)
                 .setAction(DISPLAY_POWER_SET).putExtra("screenOff",off),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
             builder.addAction(Notification.Action.Builder(null,if(off)"Выключить экран" else "Включить экран",display).build())
+            builder.addAction(Notification.Action.Builder(null,"Библиотека игр",open).build())
         }
         return builder.build().apply { flags=flags or Notification.FLAG_NO_CLEAR }
     }
@@ -604,7 +612,7 @@ class StreamService:Service() {
         }
         val runningCodec=try { configure() } catch(e:Exception) { throw EncoderStartupFailure(e) }
         val callbacks=encoderOutput
-        val dpi=resources.displayMetrics.densityDpi
+        val dpi=consoleProfile?.density ?: resources.displayMetrics.densityDpi
         if(display==null) display=projection!!.createVirtualDisplay("UDP-RDP",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,object:VirtualDisplay.Callback(){
             override fun onPaused(){if(attachedGeneration!=0)sourceBlockedSince.compareAndSet(0,SystemClock.elapsedRealtime());sessionReport?.noteEncoder("VirtualDisplay paused",generation)}
             override fun onResumed(){if(attachedGeneration!=0)sourceBlockedSince.set(0);sessionReport?.noteEncoder("VirtualDisplay resumed",generation)}
@@ -1094,7 +1102,6 @@ class StreamService:Service() {
                     if(now-lastStart>=250) {
                         val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
                             .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",AudioPacketFec.VERSION)
-                            .put("screenControl",screenControlEnabled).put("screenOff",screenOffWanted)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
                         lastStart=now
@@ -1116,10 +1123,6 @@ class StreamService:Service() {
                         if(p.address==h && j?.optString("session")==session) {
                             if(j.optString("type")=="stop") { sessionReport?.accept(j);endReason=j.optString("receiverError").take(360).takeIf { it.isNotBlank() }?.let { "Ошибка приёмника: $it" } ?: "Остановка на телевизоре";main.post { if(!destroyed.get())stopSelf() }; break }
                             if(j.optInt("generation")==current.generation && spec?.generation==current.generation) {
-                                if(j.optString("type")=="displayPower" && j.optInt("wire")==Wire.VERSION && p.port==Wire.CONTROL && j.has("screenOff")) {
-                                    val off=j.optBoolean("screenOff")
-                                    main.post { if(active.get())setDisplayPowerWanted(off) }
-                                }
                                 if(j.optString("type")=="probeAck" && j.optInt("wire")==Wire.VERSION) {
                                     val id=j.optLong("id",-1);val t0=j.optLong("t0",-1);val t1=j.optLong("t1",-1)
                                     if(id>0&&t0>0&&t1>0&&receivedUs>=t0) {
@@ -1393,7 +1396,9 @@ class StreamService:Service() {
     }
     override fun onDestroy() {
         destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
-        screenControlEnabled=false;screenOffWanted=false;displayPower?.close();displayPower=null
+        screenControlEnabled=false;screenOffWanted=false;consoleReady=false;consoleProfile=null
+        GamepadHomeService.sessionChanged(false)
+        displayPower?.close();displayPower=null
         handler.post {
         encoderToken++;stopAudioCapture()
         controlThread?.join(750);controlThread=null

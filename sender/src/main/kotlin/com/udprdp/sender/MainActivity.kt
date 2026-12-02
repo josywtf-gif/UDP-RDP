@@ -98,6 +98,8 @@ class MainActivity: Activity() {
     private lateinit var saveReport: Switch
     private lateinit var screenOff: Switch
     private lateinit var displayButton:Button
+    private lateinit var libraryButton:Button
+    private var qualityResolutionLabel:TextView?=null
     private var changingScreenOff=false
     private val screenPermissionListener=Shizuku.OnRequestPermissionResultListener { code, result ->
         if(code==41) handler.post {
@@ -384,10 +386,10 @@ class MainActivity: Activity() {
         clickableCard(item,16) { if(control.isEnabled)control.performClick() }
         mirrorControlPress(item,control)
         item.full(row)
-        if(id in setOf("screen_off_stream","transmit_audio","tv_overlay","save_report")) {
+        if(id in setOf("console_mode_v1","transmit_audio","tv_overlay","save_report")) {
             divider(item);art(item,meta.second,86)
             val note=when(id) {
-                "screen_off_stream" -> "При отключённом дисплее трансляция должна продолжаться на ТВ."
+                "console_mode_v1" -> "Режим включается перед новой трансляцией. Исходные параметры дисплея восстанавливаются при завершении."
                 "transmit_audio" -> "Игровой звук передаётся вместе с изображением."
                 "tv_overlay" -> "Показатели помогают оценить стабильность потока."
                 else -> "Отчёт помогает найти причины задержек и сбоев."
@@ -419,7 +421,7 @@ class MainActivity: Activity() {
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
         "save_report" -> "Записывать диагностический отчёт в Download после сеанса." to "report"
-        "screen_off_stream" -> "Отключать дисплей смартфона во время трансляции." to "screen"
+        "console_mode_v1" -> "Отключает экран смартфона, подстраивает изображение под выбранное разрешение и активирует игровой лаунчер с управлением геймпадом." to "screen"
         else -> "" to "chip"
     }
     // Each page has a normal scrolling column and a fixed, fading header above it.
@@ -553,20 +555,24 @@ class MainActivity: Activity() {
                 startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_POWER_SET).putExtra("screenOff",!StreamService.screenOffWanted))
         }.apply { visibility=View.GONE }
         connection.full(displayButton)
+        libraryButton=button("Библиотека игр",true) { startActivity(ConsoleLauncherActivity.openIntent(this)) }.apply { visibility=View.GONE }
+        connection.full(libraryButton)
 
         main.full(label("Пресеты",19f,Color.WHITE,true))
         main.space(10)
         presetStack=stack()
         main.full(presetStack)
-        val descriptions=listOf("Меньшая нагрузка на видеопоток — подходит для динамичных игр.", "Чёткое изображение и высокая частота кадров.", "Родное разрешение смартфона — для максимальной детализации.")
+        val descriptions=listOf("Меньшая нагрузка на видеопоток — подходит для динамичных игр.", "Чёткое изображение и высокая частота кадров.", "Максимальная детализация: родное разрешение, либо 2560×1440 в режиме консоли.")
         val kinds=listOf("speed","balance","quality")
         StreamQualityPreset.entries.forEachIndexed { index,preset ->
             val detail=addPreset(preset.label,descriptions[index],kinds[index],index)
             val values=line()
             listOf(if(preset.resolution==StreamResolution.NATIVE)"Родное" else preset.resolution.label,preset.fps.toString()+" FPS",preset.mbps.toString()+" Мбит/с").forEachIndexed { i,value ->
-                values.addView(label(value,13f,Color.WHITE,true).apply {
+                val chip=label(value,13f,Color.WHITE,true).apply {
                     gravity=Gravity.CENTER; background=shape(fieldColor,12);setPadding(dp(5),dp(10),dp(5),dp(10))
-                },LinearLayout.LayoutParams(0,-2,1f).apply { if(i>0)leftMargin=dp(6) })
+                }
+                if(preset==StreamQualityPreset.QUALITY && i==0)qualityResolutionLabel=chip
+                values.addView(chip,LinearLayout.LayoutParams(0,-2,1f).apply { if(i>0)leftMargin=dp(6) })
             }
             detail.full(values);detail.space(6)
         }
@@ -643,9 +649,10 @@ class MainActivity: Activity() {
         videoQos = toggle(network, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
-        screenOff = toggle(playback, "Выключать экран", "screen_off_stream", false)
+        screenOff = toggle(playback, "Режим консоли", "console_mode_v1", false)
         screenOff.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. Управляйте экраном в уведомлении, на главном экране UDP-RDP или через кнопку «Назад» на пульте ТВ. Не блокируйте смартфон системной кнопкой питания.",12f,mutedColor))
+        playback.full(label("Android 15+ · Требуется Shizuku. Для кнопки Home геймпада разрешите службу UDP-RDP. Системный лаунчер не заменяется. Не блокируйте смартфон кнопкой питания.",12f,mutedColor))
+        playback.full(button("Настроить кнопку Home геймпада") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         screenOff.setOnCheckedChangeListener { _, checked ->
             if(!changingScreenOff) {
@@ -653,7 +660,7 @@ class MainActivity: Activity() {
                     changingScreenOff=true
                     screenOff.isChecked=false
                     changingScreenOff=false
-                    prefs.edit().putBoolean("screen_off_stream",false).apply()
+                    prefs.edit().putBoolean("console_mode_v1",false).apply()
                     val requested=runCatching {
                         if(Build.VERSION.SDK_INT>=35 && Shizuku.pingBinder() && !Shizuku.isPreV11() && !Shizuku.shouldShowRequestPermissionRationale()) {
                             Shizuku.requestPermission(41);true
@@ -661,9 +668,9 @@ class MainActivity: Activity() {
                     }.getOrDefault(false)
                     if(!requested)Toast.makeText(this,"Запустите Shizuku и разрешите доступ UDP-RDP",Toast.LENGTH_LONG).show()
                 } else {
-                    prefs.edit().putBoolean("screen_off_stream",checked).apply()
-                    if(StreamService.running)startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_POWER).putExtra("screenOff",checked))
+                    prefs.edit().putBoolean("console_mode_v1",checked).apply()
                 }
+                refreshSummary()
             }
         }
         val footer=stack().apply { setPadding(dp(18),dp(8),dp(18),dp(16)) }
@@ -749,9 +756,12 @@ class MainActivity: Activity() {
         }
     }
     private fun refreshSummary() {
+        val console=::screenOff.isInitialized && screenOff.isChecked
+        qualityResolutionLabel?.text=if(console)"1440p" else "Родное"
         if (!::customSummary.isInitialized || !::codec.isInitialized || !::resolution.isInitialized ||
             !::fps.isInitialized || !::bitrate.isInitialized || !::transport.isInitialized) return
-        val res = StreamResolution.entries.getOrNull(resolution.selectedItemPosition)?.label ?: "—"
+        val selected=StreamResolution.entries.getOrNull(resolution.selectedItemPosition)
+        val res=if(console && selected!=null)ConsoleDisplayProfile.fromShortEdge(selected.shortEdge).let { "${it.width}×${it.height}" } else selected?.label ?: "—"
         val rate = fps.selectedItem?.toString() ?: "—"
         val coding = codec.selectedItem?.toString()?.substringBefore(" /") ?: "Нет кодека"
         val network = listOf("Adaptive RTP / RS FEC", "TCP · тест")
@@ -761,6 +771,8 @@ class MainActivity: Activity() {
     private fun refreshConnection() {
         if (!::devices.isInitialized || !::settingsNotice.isInitialized) return
         val running=StreamService.running
+        if(::screenOff.isInitialized)screenOff.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
+        if(::libraryButton.isInitialized)libraryButton.visibility=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
         if(::displayButton.isInitialized) {
             val visible=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
             if(displayButton.visibility!=visible)displayButton.visibility=visible
@@ -889,7 +901,7 @@ class MainActivity: Activity() {
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
             .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
-            .putBoolean("save_report",saveReport.isChecked).putBoolean("screen_off_stream",screenOff.isChecked).apply()
+            .putBoolean("save_report",saveReport.isChecked).putBoolean("console_mode_v1",screenOff.isChecked).apply()
     }
     private fun begin(address:String) {
         if(StreamService.running || captureRequested || pendingUntil > SystemClock.elapsedRealtime()) { Toast.makeText(this,"Сначала завершите текущее подключение",Toast.LENGTH_SHORT).show(); return }
@@ -899,6 +911,9 @@ class MainActivity: Activity() {
             Toast.makeText(this,"Телевизор больше недоступен",Toast.LENGTH_SHORT).show();return
         }
         if(supported.isEmpty()) { Toast.makeText(this,"Аппаратный кодер не найден",Toast.LENGTH_LONG).show();return }
+        if(screenOff.isChecked && !DisplayPowerController.authorized()) {
+            Toast.makeText(this,"Для режима консоли запустите Shizuku и предоставьте разрешение",Toast.LENGTH_LONG).show();return
+        }
         prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
         save()
         captureRequested = true
@@ -925,15 +940,16 @@ class MainActivity: Activity() {
         if(supported.isEmpty()) { pendingAddress=null;refreshConnection();return }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address)
-            .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].shortEdge)
+            .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(screenOff.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
-            .putExtra("saveReport",saveReport.isChecked).putExtra("screenOff",screenOff.isChecked)
+            .putExtra("saveReport",saveReport.isChecked).putExtra("consoleMode",screenOff.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         startForegroundService(i); refreshConnection()
+        if(screenOff.isChecked)startActivity(ConsoleLauncherActivity.openIntent(this))
     }
 }

@@ -7,7 +7,8 @@ import kotlin.math.min
 enum class StreamResolution(val label:String,val shortEdge:Int) {
     NATIVE("Родное разрешение",0),
     FULL_HD("1080p",1080),
-    HD("720p",720);
+    HD("720p",720),
+    QHD("1440p",1440);
 
     data class Dimensions(val width:Int,val height:Int)
 

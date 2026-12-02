@@ -25,8 +25,6 @@ class MainActivity:Activity() {
     private var homeResumed=false
     private var beaconDot:View?=null
     private var beaconPulse:ValueAnimator?=null
-    private var phoneScreenControl=false
-    private var phoneScreenOff=false
     private fun updateBeaconPulse() {
         beaconPulse?.cancel();beaconPulse=null
         val dot=beaconDot ?: return
@@ -245,20 +243,17 @@ class MainActivity:Activity() {
             setPadding(Ui.dp(this@MainActivity,26),Ui.dp(this@MainActivity,16),Ui.dp(this@MainActivity,26),Ui.dp(this@MainActivity,16))
         }
         val logo=ImageView(this).apply {
-            setImageResource(com.udprdp.receiver.R.drawable.receiver_icon)
+            setImageResource(com.udprdp.receiver.R.drawable.beacon_wifi)
             scaleType=ImageView.ScaleType.FIT_CENTER
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         card.addView(logo,LinearLayout.LayoutParams(Ui.dp(this,96),Ui.dp(this,96)))
-        card.addView(Ui.text(this,"Готово",26f).apply {
-            gravity=Gravity.CENTER;setTextColor(Ui.mint)
-            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
-        },LinearLayout.LayoutParams(-1,-2))
         val beacon=LinearLayout(this).apply {
             orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER
         }
-        beacon.addView(Ui.text(this,"Маяк активен",16f).apply {
-            gravity=Gravity.CENTER;setTextColor(Ui.muted)
+        beacon.addView(Ui.text(this,"Маяк активен",24f).apply {
+            gravity=Gravity.CENTER;setTextColor(Color.WHITE)
+            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
         },LinearLayout.LayoutParams(-2,-2))
         val dot=View(this).apply {
             background=android.graphics.drawable.GradientDrawable().apply {
@@ -269,7 +264,7 @@ class MainActivity:Activity() {
         }
         beacon.addView(dot,LinearLayout.LayoutParams(Ui.dp(this,10),Ui.dp(this,10)).apply { leftMargin=Ui.dp(this@MainActivity,10) })
         card.addView(beacon,LinearLayout.LayoutParams(-1,-2))
-        center.addView(card,FrameLayout.LayoutParams(Ui.dp(this,280),-2,Gravity.CENTER))
+        center.addView(card,FrameLayout.LayoutParams(Ui.dp(this,320),-2,Gravity.CENTER))
         beaconDot=dot
         page.addView(center,LinearLayout.LayoutParams(-1,0,1f))
         root.addView(page,FrameLayout.LayoutParams(-1,-1))
@@ -377,8 +372,6 @@ class MainActivity:Activity() {
                 playback?.audioWanted=next.audio && !receiverOptions.mute
             }
         }
-        phoneScreenControl=j.optBoolean("screenControl",false)
-        phoneScreenOff=j.optBoolean("screenOff",false)
         sessionAudio?.fecEnabled=j.optInt("audioFec")==AudioPacketFec.VERSION
         sessionAudio?.setEnabled(next.audio && !receiverOptions.mute)
         probeOnly=j.optBoolean("probeOnly",false)
@@ -590,7 +583,6 @@ class MainActivity:Activity() {
             }
         }
         telemetry.clear()
-        phoneScreenControl=false;phoneScreenOff=false
         sessionAudio?.close();sessionAudio=null
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
@@ -610,14 +602,6 @@ class MainActivity:Activity() {
             val builder=AlertDialog.Builder(this).setTitle("Завершить трансляцию?")
                 .setNegativeButton("Продолжить просмотр") { _,_-> dialog=null }
                 .setPositiveButton("Да, выйти") { _,_-> stopSession(true) }
-            if(phoneScreenControl) {
-                val off=!phoneScreenOff
-                builder.setNeutralButton(if(off)"Выключить экран" else "Включить экран") { _,_->
-                    dialog=null
-                    spec?.let { current -> reply("displayPower",org.json.JSONObject().put("wire",Wire.VERSION)
-                        .put("generation",current.generation).put("screenOff",off)) }
-                }
-            }
             dialog=builder.create()
             Ui.showDialog(this,dialog!!)
         } else super.onBackPressed()
