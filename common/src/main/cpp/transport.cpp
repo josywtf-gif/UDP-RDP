@@ -49,10 +49,18 @@ size_t parityBytes(size_t total,int groupStart){
 // Bound bursts by actual codec rate, with explicit room for a large recovery AU.
 int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle){
     const int64_t base=std::max<int64_t>(1,bitrate);
-    const int64_t cap=std::clamp<int64_t>(base*(gentle?3:4),12000000,key?80000000:60000000);
+    // The encoder target excludes RTP/FEC overhead. A fixed 60 Mbps delta
+    // cap cannot carry a 50 Mbps stream with 30% parity even before headers.
+    // Preserve the established limits at ordinary presets; expand only at
+    // high selected bitrates, within the existing fast-path burst limits.
+    const int64_t softLimit=key?std::max<int64_t>(80000000,base*5/2):
+                                std::max<int64_t>(60000000,base*2);
+    const int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
+                                std::clamp<int64_t>(base*12/5,80000000,120000000);
+    const int64_t cap=std::clamp<int64_t>(base*(gentle?3:4),12000000,std::min(softLimit,hardLimit));
     // Keep margin for FEC computation and system calls before the hard deadline.
     const int64_t deadlineFloor=wireBits*1000/(key?90:32);
-    return std::max<int64_t>(1,std::min<int64_t>(key?100000000:80000000,
+    return std::max<int64_t>(1,std::min(hardLimit,
         std::max(deadlineFloor,std::min(desired,cap))));
 }
 int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){

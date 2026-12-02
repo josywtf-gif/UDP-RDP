@@ -457,4 +457,12 @@ int main(){
     partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
     assert(boundedPacingRate(40000000,200000,4000000,false,true)==12000000);
     assert(boundedPacingRate(160000000,3200000,4000000,true,true)<=36000000);
+    // Preserve ordinary preset behavior, but a 50 Mbps source plus parity
+    // must not be paced below its sustainable wire rate by a software cap.
+    assert(boundedPacingRate(120000000,270000,12000000,false,true)==36000000);
+    assert(boundedPacingRate(120000000,1120000,25000000,false,true)==60000000);
+    assert(boundedPacingRate(120000000,1120000,50000000,false,true)==100000000);
+    assert(boundedPacingRate(160000000,12000000,50000000,true,true)==133333333);
+    assert(boundedPacingRate(1000000000,100000000,50000000,false,false)==120000000);
+    assert(boundedPacingRate(1000000000,100000000,50000000,true,false)==160000000);
     adaptiveRecoveryDeadlineBounds();roundTrip(false,true);assert(smoothRate(400000,8000000,40000,false)<smoothRate(400000,8000000,16667,false));assert(smoothRate(10000000,12000000,16667,true)==140000000);confirmedBlackoutShortensOnlyMissingWait();batchedLargeFrame();pacingChargesElapsedWork();lateSkippedEvidence();burstDebtSurvivesFrameBoundary();lateWholeFrameWithinRecoveryWindow();batchPreservesEveryFrame();wideGapKeepsCompleteSuccessors();boundedPressureKeepsSuccessors();queuedDatagramGraceIsBounded();reorderAcrossIdWrap();futureIdrPreservesReferences();countEveryMissingId();rejectBadCrc();repairTwo();reorderedGap();boundedAssembly();roundTrip(false);roundTrip(true);std::cout<<"Native UDP and TCP loopback passed\n";}
