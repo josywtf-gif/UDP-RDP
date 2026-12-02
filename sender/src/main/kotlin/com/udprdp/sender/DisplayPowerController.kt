@@ -36,6 +36,7 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false
+    private var failed=false
     private var requestedShort=0
     private var profile:DisplayFitProfile?=null
     private var prepared:((DisplayFitProfile)->Unit)?=null
@@ -44,7 +45,7 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
     private val timeout=Runnable { if(!closed && remote==null)fail("Shizuku не подключился. Подгонка разрешения отменена.") }
     private val verify=object:Runnable {
         override fun run() {
-            if(closed)return
+            if(closed || failed)return
             val p=profile ?: return
             val metrics=DisplayMetrics()
             @Suppress("DEPRECATION")
@@ -59,7 +60,7 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
     }
     private val connection=object:ServiceConnection {
         override fun onServiceConnected(name:ComponentName,binder:IBinder) {
-            if(closed || remote!=null)return
+            if(closed || failed || remote!=null)return
             main.removeCallbacks(timeout)
             val service=IDisplayPowerService.Stub.asInterface(binder)
             remote=service
@@ -67,7 +68,7 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
             worker.execute {
                 val error=runCatching { service.prepareDisplay(token,short) }.getOrElse { "Не удалось подогнать разрешение через Shizuku" }
                 main.post {
-                    if(!closed) {
+                    if(!closed && !failed) {
                         if(error.isNotEmpty())fail(error)
                         else { stableSamples=0;verifyUntil=SystemClock.elapsedRealtime()+5000L;main.post(verify) }
                     }
@@ -92,7 +93,17 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
         } catch(_:Exception) { fail("Не удалось подключить управление дисплеем через Shizuku.") }
     }
     private fun fail(message:String) {
-        close();onError(message)
+        if(closed || failed)return
+        failed=true;prepared=null
+        main.removeCallbacks(timeout);main.removeCallbacks(verify)
+        // The stream owns restoration, including failure paths.
+        onError(message)
+    }
+    fun beginRestore() {
+        if(closed)return
+        prepared=null;failed=true
+        main.removeCallbacks(timeout);main.removeCallbacks(verify)
+        if(bound)restoring=true
     }
     fun close() {
         if(closed)return

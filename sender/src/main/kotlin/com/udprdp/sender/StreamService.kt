@@ -255,7 +255,9 @@ class StreamService:Service() {
     }
     private var pendingResize:Runnable?=null
     private fun debounceResize(w:Int,h:Int) {
-        if(w<=0||h<=0)return
+        // Fitted sessions use a fixed landscape canvas. Android rotates and
+        // fit-centers the captured content within it without resizing the encoder.
+        if(fitProfile!=null || w<=0||h<=0)return
         pendingResize?.let { handler.removeCallbacks(it) }
         val task=Runnable { pendingResize=null; if(active.get() && (wantedW!=w || wantedH!=h))scheduleConfiguration(w,h) }
         // Ignore transient orientation changes while a game opens.
@@ -406,14 +408,14 @@ class StreamService:Service() {
                     if(i.getStringExtra("transport")=="legacy") video=Wire.socket().apply { sendBufferSize=512*1024 }
                     if(active.get()) {
                         networkReady=true
-                        // The fitted display may be portrait or landscape; read its actual orientation.
-                        val fittedMetrics=if(fitProfile!=null)android.util.DisplayMetrics().also { actual ->
-                            @Suppress("DEPRECATION")
-                            getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.getRealMetrics(actual)
-                        } else null
-                        val w=fittedMetrics?.widthPixels?.takeIf { it>0 } ?: bounds.width()
-                        val h=fittedMetrics?.heightPixels?.takeIf { it>0 } ?: bounds.height()
-                        scheduleConfiguration(if(wantedW>0)wantedW else w,if(wantedH>0)wantedH else h)
+                        val fitted=fitProfile
+                        if(fitted!=null) {
+                            // Lock the preset canvas once. Do not force physical rotation.
+                            sessionReport?.noteEncoder("DisplayFit: fixed canvas ${fitted.width}x${fitted.height}; dpi=${fitted.density}",generation)
+                            scheduleConfiguration(fitted.width,fitted.height)
+                        } else {
+                            scheduleConfiguration(if(wantedW>0)wantedW else bounds.width(),if(wantedH>0)wantedH else bounds.height())
+                        }
                     }
                 } catch(e:Exception) { fail(e) }
                 }
@@ -1365,9 +1367,11 @@ class StreamService:Service() {
         }
     }
     override fun onDestroy() {
-        destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
-        fitProfile=null
-        displayPower?.close();displayPower=null
+        destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch)
+        val fittedController=displayPower
+        fittedController?.beginRestore()
+        displayPower=null
+        running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
         handler.post {
         encoderToken++;stopAudioCapture()
         controlThread?.join(750);controlThread=null
@@ -1378,10 +1382,14 @@ class StreamService:Service() {
         runCatching { display?.surface=null };activeNativeTx?.cancel()
         val oldThread=encodeThread;val oldCodec=encoder;val oldSurface=surface;val oldCallbacks=encoderOutput
         runCatching { oldThread?.join(1500) };runCatching { display?.release() }
+        runCatching { projection?.unregisterCallback(callback) }
+        runCatching { projection?.stop() }
+        fitProfile=null
+        // Restore the phone's size/DPI only after the capture has stopped.
+        if(fittedController!=null)main.post { fittedController.close() }
         val releaseOld={ runCatching { oldCodec?.stop() };runCatching { oldCodec?.release() };runCatching { oldSurface?.release() };oldCallbacks?.close();Unit }
         if(oldThread?.isAlive==true) thread(name="deferred-encoder-cleanup",isDaemon=true) { oldThread.join();releaseOld() } else releaseOld()
         encoderOutput=null;encoder=null;surface=null
-        runCatching { projection?.unregisterCallback(callback); projection?.stop() }
         val report=sessionReport;sessionReport=null
         if(report!=null) {
             val app=applicationContext

@@ -681,7 +681,7 @@ class MainActivity: Activity() {
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. Профили 720p, 1080p и 1440p используют формат 16:9; родное качество при подгонке соответствует 1440p. Поворот экрана остаётся под управлением Android.",12f,mutedColor))
+        playback.full(label("Android 15+ · Требуется Shizuku. Разрешение применяется один раз перед трансляцией и восстанавливается после остановки. Видеопоток фиксирован в формате 16:9 (720p, 1080p или 1440p); родное качество соответствует 1440p. Поворот смартфона не блокируется.",12f,mutedColor))
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         fitDisplay.setOnCheckedChangeListener { _, checked ->
             if(!changingFitDisplay) {
