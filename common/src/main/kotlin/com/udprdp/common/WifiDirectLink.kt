@@ -78,8 +78,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     private var found:((Tv)->Unit)?=null
     private var receiverChanged:(()->Unit)?=null
     private var handshake:Discovery?=null
-    private var interfaceName:String?=null
-    private var localAddress:Inet4Address?=null
+    @Volatile private var routeBinding:P2pRoute?=null
     @Volatile var peerAddress:String?=null;private set
     @Volatile var frequency=0;private set
     var inStream=false;private set
@@ -268,14 +267,16 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             }
             frequency=group.frequency
             val address=route(group) ?: return@requestGroupInfo
-            localAddress=address;interfaceName=group.getInterface()
+            val iface=group.getInterface()
+            val binding=routeBinding?.takeIf { it.local==address && it.interfaceName==iface } ?: P2pRoute(address,iface).also { routeBinding=it }
+            if(!binding.valid()) { fail("Wi-Fi Direct: конфликт подсетей или P2P недоступен");return@requestGroupInfo }
             if(!receiver) {
                 if(!group.isGroupOwner){fail("Wi-Fi Direct: неверная роль группы");return@requestGroupInfo}
                 if(connecting && !invited) {
                     val selected=peer ?: return@requestGroupInfo
                     invited=true
                     val config=WifiP2pConfig().apply { deviceAddress=selected.ip.removePrefix("p2p:");wps.setup=WpsInfo.PBC }
-                    handshake=Discovery(app,false){tv->main.post { acceptBeacon(tv) }}.also { it.start(lan=false,directLocal=address) }
+                    handshake=Discovery(app,false){tv->main.post { acceptBeacon(tv) }}.also { it.start(lan=false,directRoute=binding) }
                     runCatching { m.connect(ch,config,action({},{
                         if(connecting && gen==epoch)fail("Телевизор не принял Wi-Fi Direct ($it)")
                     })) }.onFailure { fail("Ошибка приглашения Wi-Fi Direct") }
@@ -284,28 +285,18 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                 m.requestConnectionInfo(ch) { info ->
                     if(gen!=epoch || busy || handshake!=null || !info.groupFormed || info.isGroupOwner || groupName!=name)return@requestConnectionInfo
                     val owner=info.groupOwnerAddress?.hostAddress ?: return@requestConnectionInfo
-                    if(!validRoute(owner))return@requestConnectionInfo
+                    if(!validRoute(owner)){fail("Wi-Fi Direct: конфликт маршрутов");return@requestConnectionInfo}
                     peerAddress=owner
-                    handshake=Discovery(app,true).also { it.start(lan=false,directTarget=info.groupOwnerAddress,directId=serviceId,directLocal=address) }
+                    handshake=Discovery(app,true).also { it.start(lan=false,directTarget=info.groupOwnerAddress,directId=serviceId,directRoute=binding) }
                     receiverChanged?.invoke()
                 }
             }
         } }.onFailure { Log.w(TAG,"Group inspection",it) }
     }
-    /** Check the actual P2P interface, never a guessed 192.168.49.x address.
-     * Discovery verifies the kernel-selected route on its socket worker. */
-    fun validRoute(address:String):Boolean {
-        val local=localAddress ?: return false
-        val iface=interfaceName ?: return false
-        return runCatching {
-            val target=InetAddress.getByName(address) as? Inet4Address ?: return false
-            if(target==local)return false
-            val nic=NetworkInterface.getByName(iface) ?: return false
-            if(!nic.isUp || nic.inetAddresses.toList().none{it==local})return false
-            val subnet=nic.interfaceAddresses.firstOrNull { it.address==local } ?: return false
-            sameSubnet(local.address,target.address,subnet.networkPrefixLength.toInt())
-        }.getOrDefault(false)
-    }
+    fun routeFor(address:String?):P2pRoute? = routeBinding?.takeIf { address!=null && peerAddress==address && validRoute(address) }
+    fun validRoute(address:String):Boolean = runCatching {
+        routeBinding?.valid(InetAddress.getByName(address))==true
+    }.getOrDefault(false)
     private fun acceptBeacon(tv:Tv) {
         if(!connecting || !invited || tv.directId!=peer?.directId || !validRoute(tv.ip))return
         connecting=false;peerAddress=tv.ip
@@ -344,7 +335,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             if(!busy && wanted){scanAt=0;tick()}
         } else if(inStream) {
             // Do not let an overlapping router route replace the P2P session.
-            frequency=0;localAddress=null
+            frequency=0;routeBinding=null
             val callback=streamLost;streamLost=null;callback?.invoke()
         } else fail("Wi-Fi Direct потерян")
     }
@@ -357,7 +348,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     }
     private fun clearGroup() {
         groupName=null;connecting=false;invited=false;releasing=false;inStream=false
-        peerAddress=null;peer=null;interfaceName=null;localAddress=null;frequency=0;streamLost=null
+        peerAddress=null;peer=null;routeBinding=null;frequency=0;streamLost=null
     }
     private fun release() {
         if(releasing)return

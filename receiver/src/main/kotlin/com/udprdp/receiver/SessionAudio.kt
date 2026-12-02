@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 
 /** Audio is session-scoped, not decoder-scoped. The RX worker only receives
  * and copies PCM; the renderer is the sole owner of AudioTrack. */
-class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
+class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,private val route:P2pRoute?=null) {
     @Volatile var fecEnabled=false
     @Volatile var opusEnabled=false
     @Volatile private var opusFailed=false
@@ -73,7 +73,7 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
         var local:DatagramSocket?=null
         try {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
-            val s=Wire.socket(Wire.AUDIO).apply { soTimeout=20;receiveBufferSize=32*1024 }
+            val s=Wire.socket(Wire.AUDIO,route,host).apply { soTimeout=20;receiveBufferSize=32*1024 }
             local=s;socket=s
             if(!wanted || closed)return
             val queue=AudioJitterBuffer(AudioPlayoutBudget.MAX_FRAMES)

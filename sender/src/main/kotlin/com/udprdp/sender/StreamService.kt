@@ -59,11 +59,20 @@ class StreamService:Service() {
     @Volatile private var usbSession=false
     private var usbLease=0L
     private var usbConnectionId:String?=null
+    @Volatile private var directRoute:P2pRoute?=null
+    private var routeCheckedAt=0L
     private val sourceWatch=object:Runnable {
         override fun run() {
             if(!active.get())return
             if(usbSession && (usbConnectionId==null || UsbSenderBridge.connectionId()!=usbConnectionId)) { fail(IllegalStateException("ADB USB отключён"));return }
             val now=SystemClock.elapsedRealtime()
+            if(now-routeCheckedAt>=1000L) {
+                routeCheckedAt=now
+                val route=directRoute
+                if(route!=null && !route.valid(host ?: targetAddress?.let { InetAddress.getByName(it) })) {
+                    fail(IllegalStateException("Wi-Fi Direct: конфликт маршрутов или P2P потерян"));return
+                }
+            }
             val call=codecCallStartedMs
             val lifecycleCall=when(codecCallName) {"configure","createInputSurface","start","stop","release" -> true;else -> false}
             if(call>0 && now-call>=(if(lifecycleCall)5000L else 2500L)) {
@@ -228,7 +237,7 @@ class StreamService:Service() {
         available.forEach { modes.put(it.mode.json()) }
         val query=Wire.control("capabilities",session,org.json.JSONObject().put("wire",Wire.VERSION)
             .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("modes",modes))
-        Wire.socket().use { socket ->
+        Wire.socket(route=directRoute,peer=target).use { socket ->
             socket.soTimeout=120
             val buffer=ByteArray(2048)
             val deadline=SystemClock.elapsedRealtime()+(if(usbSession)2500 else 1200)
@@ -388,6 +397,10 @@ class StreamService:Service() {
                     WifiDirectLink.sender(this).cancelSender()
                     endReason="Wi-Fi Direct 5 ГГц недоступен";stopSelf();return START_NOT_STICKY
                 }
+                if(i.getBooleanExtra("wifiDirect",false)) {
+                    directRoute=WifiDirectLink.sender(this).routeFor(targetAddress)
+                    if(directRoute==null) { endReason="Wi-Fi Direct: маршрут недоступен";stopSelf();return START_NOT_STICKY }
+                }
                 startupStatus="Проверка возможностей устройств…"
                 running=true
                 if(i.getBooleanExtra("fitDisplayResolution",false)) {
@@ -430,8 +443,8 @@ class StreamService:Service() {
                     val metrics=resources.displayMetrics
                     val bounds=if(Build.VERSION.SDK_INT>=30) getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds else android.graphics.Rect(0,0,metrics.widthPixels,metrics.heightPixels)
                     host=InetAddress.getByName(i.getStringExtra("ip"))
-                    control=Wire.socket().apply { soTimeout=10 }
-                    if(i.getStringExtra("transport")=="legacy") video=Wire.socket().apply { sendBufferSize=512*1024 }
+                    control=Wire.socket(route=directRoute,peer=host).apply { soTimeout=10 }
+                    if(i.getStringExtra("transport")=="legacy") video=Wire.socket(route=directRoute,peer=host).apply { sendBufferSize=512*1024 }
                     if(active.get()) {
                         networkReady=true
                         val fitted=fitProfile
@@ -746,7 +759,7 @@ class StreamService:Service() {
             }
             var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
-                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true)
+                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,directRoute)
                 activeNativeTx=native
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
@@ -1400,6 +1413,10 @@ class StreamService:Service() {
                 val target=InetSocketAddress(requireNotNull(host),Wire.AUDIO)
                 val tx=java.nio.channels.DatagramChannel.open()
                 channel=tx;tx.configureBlocking(false)
+                directRoute?.let { route ->
+                    route.prepare(tx.socket(),target.address)
+                    tx.bind(InetSocketAddress(route.local,0))
+                }
                 runCatching { tx.setOption(java.net.StandardSocketOptions.IP_TOS,0xb8) }
                 runCatching { tx.setOption(java.net.StandardSocketOptions.SO_SNDBUF,16*1024) }
                 var filled=0

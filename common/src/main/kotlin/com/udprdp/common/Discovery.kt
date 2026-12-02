@@ -45,8 +45,8 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             }) }
         }
     }
-    fun start(lan:Boolean=true, directTarget:InetAddress?=null, directId:String="",directLocal:InetAddress?=null) {
-        if(!lan && directLocal==null)return
+    fun start(lan:Boolean=true, directTarget:InetAddress?=null, directId:String="",directRoute:P2pRoute?=null) {
+        if(!lan && directRoute==null)return
         if (!active.compareAndSet(false,true)) return
         val generation=epoch.incrementAndGet()
         if(lan)runCatching { multicast?.setReferenceCounted(false); multicast?.acquire() }
@@ -62,14 +62,8 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
         thread(name="discovery") {
             var local:DatagramSocket?=null
             try {
-                val s = (if(lan)Wire.socket(Wire.DISCOVERY) else DatagramSocket(null).apply {
-                    reuseAddress=true;bind(InetSocketAddress(directLocal,Wire.DISCOVERY))
-                }).apply { broadcast=lan;soTimeout=200 }
-                // Validate the default socket route used by the existing UDP
-                // engine. This performs no network I/O on the UI thread.
-                fun routedToPeer(peer:InetAddress):Boolean=lan || runCatching {
-                    DatagramSocket().use { probe -> probe.connect(peer,Wire.CONTROL);probe.localAddress==directLocal }
-                }.getOrDefault(false)
+                val s = Wire.socket(Wire.DISCOVERY,if(lan)null else directRoute,directTarget).apply { broadcast=lan;soTimeout=200 }
+                fun routedToPeer(peer:InetAddress):Boolean=lan || directRoute?.valid(peer)==true
                 local=s
                 if (!active.get() || epoch.get()!=generation) { s.close(); return@thread }
                 socket=s

@@ -1,6 +1,8 @@
 package com.udprdp.common
 
 import java.net.InetAddress
+import java.net.DatagramSocket
+import android.os.ParcelFileDescriptor
 import java.nio.ByteBuffer
 
 /** Each handle belongs exclusively to its network worker. No JNI call can race close(). */
@@ -9,7 +11,11 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     private val stats=LongArray(40)
     companion object {
         init { System.loadLibrary("udprdp_native") }
-        @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean): Long
+        @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?): Long
+        @JvmStatic private external fun pinNative(fd: Int, iface: String): Boolean
+        fun pinInterface(socket: DatagramSocket, iface: String): Boolean = runCatching {
+            ParcelFileDescriptor.fromDatagramSocket(socket).use { pinNative(it.fd,iface) }
+        }.getOrDefault(false)
         @JvmStatic private external fun sendNative(handle: Long, id: Int, flags: Int, ptsUs: Long, encodeUs: Int, data: ByteArray, bitrate: Int, fec: Int, adaptiveSmooth: Boolean): Boolean
         @JvmStatic private external fun sendDirectNative(handle:Long,id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean,budgetUs:Int):Boolean
         @JvmStatic private external fun receiveNative(handle: Long, metadata: LongArray): ByteArray?
@@ -19,8 +25,9 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun feedbackNative(handle:Long):Long
         @JvmStatic private external fun cancelNative(handle: Long)
         @JvmStatic private external fun closeNative(handle: Long)
-        fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false): NativeVideo {
-            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth")
+        fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false, route:P2pRoute?=null): NativeVideo {
+            check(route==null || route.valid(host)) { "Wi-Fi Direct: конфликт маршрутов или потеря P2P" }
+            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",route?.local?.address,route?.takeIf { it.pinned }?.interfaceName)
             check(h != 0L) { "Не удалось открыть видеотранспорт " + spec.transport }
             return NativeVideo(h)
         }

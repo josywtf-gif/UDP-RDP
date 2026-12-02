@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <limits>
 #include <atomic>
+#include <string>
 
 namespace {
 using Clock=std::chrono::steady_clock;
@@ -105,6 +106,9 @@ int nonblockSocket(int family,int type){
     if(type==SOCK_STREAM){int one=1;setsockopt(fd,IPPROTO_TCP,TCP_NODELAY,&one,sizeof(one));}
     return fd;
 }
+bool pinInterface(int fd,const char* iface){
+    return iface && *iface && setsockopt(fd,SOL_SOCKET,SO_BINDTODEVICE,iface,strlen(iface)+1)==0;
+}
 void closeFd(int& fd){if(fd>=0){close(fd);fd=-1;}}
 bool sameHost(const sockaddr_storage& a,const sockaddr_storage& b){
     if(a.ss_family!=b.ss_family)return false;
@@ -171,6 +175,13 @@ struct Pending {
 struct Engine {
     std::atomic<bool> cancelled{false};
     sockaddr_storage peer{};socklen_t peerLen=0;
+    sockaddr_storage localRoute{};bool hasRoute=false;std::string routeInterface;
+    bool configureRoute(int socket,bool bindSource){
+        if(!routeInterface.empty() && !pinInterface(socket,routeInterface.c_str()))return false;
+        if(!hasRoute || !bindSource)return true;
+        auto source=localRoute;reinterpret_cast<sockaddr_in*>(&source)->sin_port=0;
+        return bind(socket,reinterpret_cast<sockaddr*>(&source),sizeof(sockaddr_in))==0;
+    }
     uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
     uint64_t previousTxPts=0;int64_t cadenceUs=16667;bool slowCadence=false;
     int fd=-1,client=-1;uint16_t seq=0;
@@ -303,9 +314,14 @@ struct Engine {
     Frame tcpFrame;uint32_t tcpCrc=0;Clock::time_point partial{};
     ~Engine(){closeFd(client);closeFd(fd);}
     bool init(){
-        if(tcp&&!receiver)return true;
+        if(tcp&&!receiver){
+            if(!hasRoute)return true;
+            int probe=nonblockSocket(peer.ss_family,SOCK_STREAM);if(probe<0)return false;
+            bool ok=configureRoute(probe,true);close(probe);return ok;
+        }
         fd=nonblockSocket(peer.ss_family,tcp?SOCK_STREAM:SOCK_DGRAM);
         if(fd<0)return false;
+        if(!configureRoute(fd,!receiver))return false;
         if(!receiver){
             // AF41: request the video access category where the Wi-Fi stack/AP honors DSCP.
             // Never require QoS support for streaming to work.
@@ -332,7 +348,7 @@ struct Engine {
 #endif
         }
         sockaddr_storage local=peer;
-        if(local.ss_family==AF_INET)reinterpret_cast<sockaddr_in*>(&local)->sin_addr.s_addr=INADDR_ANY;
+        if(local.ss_family==AF_INET)reinterpret_cast<sockaddr_in*>(&local)->sin_addr.s_addr=hasRoute?reinterpret_cast<sockaddr_in*>(&localRoute)->sin_addr.s_addr:INADDR_ANY;
         else {auto* a=reinterpret_cast<sockaddr_in6*>(&local);a->sin6_addr=in6addr_any;a->sin6_scope_id=0;}
         if(bind(fd,reinterpret_cast<sockaddr*>(&local),peerLen)<0)return false;
         return !tcp||listen(fd,2)==0;
@@ -340,6 +356,7 @@ struct Engine {
     bool connectTcp(){
         if(fd>=0)return true;
         fd=nonblockSocket(peer.ss_family,SOCK_STREAM);if(fd<0)return false;
+        if(!configureRoute(fd,true)){closeFd(fd);return false;}
         int r=connect(fd,reinterpret_cast<sockaddr*>(&peer),peerLen);
         if(r==0)return true;
         if(errno==EINPROGRESS){
@@ -765,16 +782,27 @@ struct Engine {
 };
 Engine* engine(jlong h){return reinterpret_cast<Engine*>(static_cast<intptr_t>(h));}
 }
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface){
     try{
         auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}
         else if(size==16){auto* a=reinterpret_cast<sockaddr_in6*>(&e->peer);a->sin6_family=AF_INET6;a->sin6_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,16,reinterpret_cast<jbyte*>(&a->sin6_addr));e->peerLen=sizeof(*a);}
         else return 0;
+        if(local){
+            if(size!=4 || env->GetArrayLength(local)!=4)return 0;
+            auto* a=reinterpret_cast<sockaddr_in*>(&e->localRoute);a->sin_family=AF_INET;
+            env->GetByteArrayRegion(local,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->hasRoute=true;
+        }
+        if(iface){const char* name=env->GetStringUTFChars(iface,nullptr);if(!name)return 0;e->routeInterface=name;env->ReleaseStringUTFChars(iface,name);}
         if(!e->init())return 0;
         return jlong(reinterpret_cast<intptr_t>(e.release()));
     }catch(...){return 0;}
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_pinNative(JNIEnv* env,jclass,jint fd,jstring iface){
+    if(fd<0 || !iface)return JNI_FALSE;
+    const char* name=env->GetStringUTFChars(iface,nullptr);if(!name)return JNI_FALSE;
+    bool ok=pinInterface(fd,name);env->ReleaseStringUTFChars(iface,name);return ok?JNI_TRUE:JNI_FALSE;
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jbyteArray bytes,jint bitrate,jint fec,jboolean adaptiveSmooth){
     auto* e=engine(handle);if(!e)return JNI_FALSE;

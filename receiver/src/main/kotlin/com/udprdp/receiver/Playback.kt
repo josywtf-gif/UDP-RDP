@@ -23,7 +23,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val reportLink:(VideoLinkFeedback)->Unit={},private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:P2pRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     private val renderLock=ReentrantLock()
     @Volatile var ready=false; private set
@@ -270,9 +270,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         }
         try {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
-            val s=if(legacy) Wire.socket(Wire.VIDEO).apply { soTimeout=2; receiveBufferSize=2*1024*1024 } else null
+            val s=if(legacy) Wire.socket(Wire.VIDEO,route,host).apply { soTimeout=2; receiveBufferSize=2*1024*1024 } else null
             video=s
-            if(!legacy) native=NativeVideo.open(host,spec,true)
+            if(!legacy) native=NativeVideo.open(host,spec,true,route=route)
             nativeHandle=native
             if(!active.get()) return
             val d=openDecoder();decoder=d

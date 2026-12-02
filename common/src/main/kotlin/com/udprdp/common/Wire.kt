@@ -20,10 +20,15 @@ object Wire {
     const val CONFIG = 2
     const val END = 4
     const val DISCONTINUITY = 16 // independent reference-chain start
-    fun socket(port: Int = 0): DatagramSocket = DatagramSocket(null).apply {
-        reuseAddress = true
-        bind(InetSocketAddress(port))
-        soTimeout = 500
+    fun socket(port: Int = 0, route: P2pRoute? = null, peer: InetAddress? = null): DatagramSocket {
+        val socket=DatagramSocket(null)
+        try {
+            socket.reuseAddress=true
+            route?.prepare(socket,peer)
+            socket.bind(if(route==null)InetSocketAddress(port) else InetSocketAddress(route.local,port))
+            socket.soTimeout=500
+            return socket
+        } catch(t:Throwable) { socket.close();throw t }
     }
     fun send(socket: DatagramSocket, host: InetAddress, port: Int, bytes: ByteArray) {
         socket.send(DatagramPacket(bytes, bytes.size, host, port))

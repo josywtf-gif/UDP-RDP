@@ -50,6 +50,10 @@ class MainActivity:Activity() {
     }
     private var receiverOptions=ReceiverOptions()
     @Volatile private var control:DatagramSocket?=null
+    private val controlLock=Any()
+    private var controlRequested=false
+    private var controlRoute:P2pRoute?=null
+    private var sessionRoute:P2pRoute?=null
     private val controlEpoch=java.util.concurrent.atomic.AtomicInteger()
     private val active=AtomicBoolean(false)
     @Volatile private var session:String?=null
@@ -203,7 +207,7 @@ class MainActivity:Activity() {
     }
     override fun onStart() {
         super.onStart()
-        active.set(true);usb.start();syncBeacons();startControl();handler.post(watchdog)
+        active.set(true);usb.start();syncBeacons();handler.post(watchdog)
         if(WifiDirectLink.supported(this)) {
             if(WifiDirectLink.permitted(this))direct.listenReceiver { syncBeacons() }
             else if(!directPermissionAsked && !getPreferences(MODE_PRIVATE).getBoolean("direct_permission_asked",false)) {
@@ -218,6 +222,8 @@ class MainActivity:Activity() {
             receiverError="Соединение Wi-Fi Direct потеряно";stopSession(false)
         }
         val idle=active.get() && session==null && !direct.reserved
+        val route=if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
+        syncControl(active.get() && (!direct.reserved || route!=null),route)
         usb.update(idle,active.get() && session!=null && sessionUsb)
         if(idle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null};start() }
         else if(!idle){discovery?.stop();discovery=null}
@@ -228,7 +234,7 @@ class MainActivity:Activity() {
     }
     override fun onStop() {
         active.set(false);stopSession(true)
-        handler.removeCallbacks(watchdog);controlEpoch.incrementAndGet();control?.close();control=null
+        handler.removeCallbacks(watchdog);syncControl(false,null)
         discovery?.stop();discovery=null;direct.closeReceiver();usb.stop()
         replyWorker.queue.clear();telemetryWorker.queue.clear()
         super.onStop()
@@ -329,15 +335,23 @@ class MainActivity:Activity() {
         updateBeaconPulse()
         update.requestFocus()
     }
-    private fun startControl() {
-        val token=controlEpoch.incrementAndGet()
+    private fun syncControl(enabled:Boolean,route:P2pRoute?) {
+        if(enabled==controlRequested && route===controlRoute)return
+        controlRequested=enabled;controlRoute=route
+        val token=synchronized(controlLock) { control?.close();control=null;controlEpoch.incrementAndGet() }
+        if(!enabled)return
+        startControl(token,route)
+    }
+    private fun startControl(token:Int,route:P2pRoute?) {
         thread(name="receiver-control") {
             var local:DatagramSocket?=null
             try {
-                val s=Wire.socket(Wire.CONTROL)
+                val s=Wire.socket(Wire.CONTROL,route)
                 local=s
-                if(!active.get() || controlEpoch.get()!=token)return@thread
-                control=s
+                synchronized(controlLock) {
+                    if(!active.get() || controlEpoch.get()!=token)return@thread
+                    control=s
+                }
                 val b=ByteArray(4096)
                 val decoders=runCatching { CodecNegotiation.hardware(false) }.getOrDefault(emptyList())
                 while(active.get() && controlEpoch.get()==token && !s.isClosed) {
@@ -350,7 +364,7 @@ class MainActivity:Activity() {
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
                         if(id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
-                            (session==null || (session==id && peer?.address==from.address))) {
+                            (session==null || (session==id && peer==from))) {
                             @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
                             val answer=CodecNegotiation.answer(j,decoders).put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
                             @Suppress("DEPRECATION") val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
@@ -409,12 +423,14 @@ class MainActivity:Activity() {
             sessionUsb=usb.isPeer(from)
             if(sessionUsb && next.transport!="tcp") { sessionUsb=false;return }
             sessionDirect=!sessionUsb && direct.reserved && directPeer==from.address.hostAddress
+            sessionRoute=if(sessionDirect)direct.routeFor(directPeer) else null
+            if(sessionDirect && (sessionRoute==null || sessionRoute!==controlRoute)) { sessionDirect=false;sessionRoute=null;return }
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
             direct.receiverBusy(true);syncBeacons()
             runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
             presentationRetryUsed=false;presentationMismatchSince=0L
-            sessionAudio=SessionAudio(from.address,id.hashCode())
+            sessionAudio=SessionAudio(from.address,id.hashCode(),sessionRoute)
             compatibilityAttempt=false;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0;rxLinkMbps=0
             if(!sessionUsb)runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
@@ -598,7 +614,7 @@ class MainActivity:Activity() {
                 }
             }
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
-            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,
+            displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,route=sessionRoute,
             reportLink={ f -> handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token)reply("linkFeedback",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation).put("decoderEpoch",token).put("sequence",f.sequence).put("packets",f.packets).put("repaired",f.repaired).put("missingShards",f.missingShards).put("expired",f.expired).put("socketDrops",f.socketDrops).put("fullBatches",f.fullBatches).put("pendingPeak",f.pendingPeak).put("lateFrames",f.lateFrames).put("decoderOverload",f.decoderOverload))
             } }) { e ->
@@ -638,7 +654,7 @@ class MainActivity:Activity() {
     private fun stopSession(notify:Boolean) {
         if(session==null) return
         resourceToken++;resourceResult.set(null);lastResourceRequest=SystemClock.elapsedRealtime()
-        val address=peer;val id=session
+        val address=peer;val id=session;val oldRoute=sessionRoute
         rejected=session;rejectedPeer=address
         val extra=attachTelemetry(org.json.JSONObject().put("wire",Wire.VERSION))
         val info=(decoderHistory+" "+playback?.decoderInfo.orEmpty()).trim()
@@ -652,7 +668,7 @@ class MainActivity:Activity() {
             // Use an independent socket: Activity.onStop may close the control
             // socket before the asynchronous stop message is transmitted.
             thread(name="stop-notify") {
-                runCatching { DatagramSocket().use { socket ->
+                runCatching { Wire.socket(route=oldRoute,peer=address.address).use { socket ->
                     repeat(3) { Wire.send(socket,address.address,address.port,bytes);if(it<2)Thread.sleep(40) }
                 } }
             }
@@ -664,7 +680,7 @@ class MainActivity:Activity() {
         dialog?.dismiss(); dialog=null
         val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
         playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null
-        sessionDirect=false;sessionUsb=false
+        sessionDirect=false;sessionUsb=false;sessionRoute=null
         // Stop notification is unicast before group teardown; restart both
         // discovery modes only after the P2P reservation has been released.
         handler.postDelayed({if(active.get() && session==null){direct.receiverBusy(false);syncBeacons()}},200)
