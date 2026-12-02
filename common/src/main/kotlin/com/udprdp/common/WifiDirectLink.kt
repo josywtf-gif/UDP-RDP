@@ -1,0 +1,412 @@
+package com.udprdp.common
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.location.LocationManager
+import android.net.wifi.WpsInfo
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceRequest
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import java.util.UUID
+
+/** Main-thread owner of connection setup only. No discovery, scans or new
+ * transport workers during playback. A group belongs to UDP-RDP, not Miracast. */
+@SuppressLint("MissingPermission")
+class WifiDirectLink private constructor(context:Context,private val receiver:Boolean) {
+    companion object {
+        private const val INSTANCE="UDP-RDP"
+        private const val TYPE="_udprdp._udp"
+        private const val TAG="UDP-RDP-Direct"
+        private const val GROUP_SUFFIX="-UDPRDP"
+        private var sender:WifiDirectLink?=null
+        fun sender(context:Context):WifiDirectLink=sender ?: WifiDirectLink(context,false).also { sender=it }
+        fun receiver(context:Context)=WifiDirectLink(context,true)
+        fun supported(context:Context)=context.packageManager.hasSystemFeature(PackageManager.FEATURE_WIFI_DIRECT)
+        private fun permission()=if(Build.VERSION.SDK_INT>=33)Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION
+        fun permissions()=if(Build.VERSION.SDK_INT>=33)arrayOf(permission())
+            else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION,Manifest.permission.ACCESS_COARSE_LOCATION)
+        fun permitted(context:Context)=context.checkSelfPermission(permission())==PackageManager.PERMISSION_GRANTED
+        fun locationEnabled(context:Context)=context.getSystemService(LocationManager::class.java)?.isLocationEnabled==true
+        fun releaseSender(address:String?) {
+            val link=sender ?: return
+            // A stale service cleanup must not remove a later connection.
+            if(address!=null && link.peerAddress==address && link.inStream)link.release()
+        }
+        fun isFiveGhz(frequency:Int)=frequency in 4900..5895
+        internal fun sameSubnet(a:ByteArray,b:ByteArray,bits:Int):Boolean {
+            if(a.size!=4 || b.size!=4 || bits !in 1..32)return false
+            for(i in 0 until bits)
+                if(((a[i/8].toInt() xor b[i/8].toInt()) and (128 shr (i%8)))!=0)return false
+            return true
+        }
+    }
+    private val app=context.applicationContext
+    private val manager=app.getSystemService(WifiP2pManager::class.java)
+    private val main=Handler(Looper.getMainLooper())
+    private var channel:WifiP2pManager.Channel?=null
+    private var registered=false
+    private var channelSerial=0
+    private var epoch=0
+    private var wanted=false
+    private var busy=false
+    private var advertising=false
+    private var browsing=false
+    private var scanAt=0L
+    private var groupName:String?=null
+    private var connecting=false
+    private var invited=false
+    private var releasing=false
+    private var deadline=0L
+    private var peer:Tv?=null
+    private var result:((String?,String?)->Unit)?=null
+    private var streamLost:(()->Unit)?=null
+    private var found:((Tv)->Unit)?=null
+    private var receiverChanged:(()->Unit)?=null
+    private var handshake:Discovery?=null
+    private var interfaceName:String?=null
+    private var localAddress:Inet4Address?=null
+    @Volatile var peerAddress:String?=null;private set
+    @Volatile var frequency=0;private set
+    var inStream=false;private set
+    val reserved:Boolean get()=groupName!=null || connecting || releasing
+    val pending:Boolean get()=connecting || releasing
+    private val serviceId=UUID.randomUUID().toString()
+    private val events=object:BroadcastReceiver() {
+        override fun onReceive(context:Context,intent:Intent) {
+            when(intent.action) {
+                WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> inspect()
+                WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
+                    if(intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE,0)==WifiP2pManager.WIFI_P2P_STATE_ENABLED)tick()
+                    else if(reserved)fail("Wi-Fi Direct отключён")
+                }
+            }
+        }
+    }
+    private fun action(ok:()->Unit={},bad:(Int)->Unit={}):WifiP2pManager.ActionListener =
+        object:WifiP2pManager.ActionListener {
+            override fun onSuccess()=ok()
+            override fun onFailure(reason:Int)=bad(reason)
+        }
+    private fun open():Boolean {
+        if(channel!=null)return true
+        if(!supported(app) || !permitted(app) || manager==null)return false
+        return runCatching {
+            val serial=++channelSerial
+            val ch=manager.initialize(app,main.looper) {
+                if(serial==channelSerial) {
+                    channel=null;advertising=false;browsing=false
+                    if(reserved)fail("Соединение Wi-Fi Direct потеряно")
+                    if(wanted)main.postDelayed({tick()},1000)
+                }
+            } ?: return false
+            channel=ch
+            if(!registered) {
+                val filter=IntentFilter().apply {
+                    addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION)
+                    addAction(WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION)
+                }
+                if(Build.VERSION.SDK_INT>=33)app.registerReceiver(events,filter,Context.RECEIVER_EXPORTED)
+                else @Suppress("DEPRECATION") app.registerReceiver(events,filter)
+                registered=true
+            }
+            true
+        }.onFailure { Log.w(TAG,"P2P initialization",it) }.getOrDefault(false)
+    }
+    private val timer=Runnable { tick() }
+    private fun tick() {
+        main.removeCallbacks(timer)
+        if(!wanted && !reserved)return
+        if(!open()) {
+            if(wanted)main.postDelayed(timer,3000)
+            return
+        }
+        val now=SystemClock.elapsedRealtime()
+        if(connecting && now>=deadline){fail("Не удалось установить Wi-Fi Direct 5 ГГц");return}
+        if(reserved && !busy && !inStream && !connecting && !releasing && now>=deadline){release();return}
+        if(reserved && !inStream && !busy)inspect()
+        if(!reserved && !busy && wanted && now>=scanAt) {
+            scanAt=now+12_000
+            if(receiver)advertise() else if(locationEnabled(app))browse()
+        }
+        if(!inStream && (!busy || reserved))main.postDelayed(timer,if(reserved)500 else 3000)
+    }
+    fun listenReceiver(changed:()->Unit) {
+        check(receiver)
+        receiverChanged=changed;wanted=true;busy=false;scanAt=0
+        if(open())inspect()
+        tick()
+    }
+    fun browseSender(callback:(Tv)->Unit) {
+        check(!receiver)
+        found=callback;wanted=true
+        if(!reserved && !busy && !browsing){scanAt=0;tick()}
+    }
+    fun stopBrowsing() {
+        found=null;wanted=false
+        if(!reserved) { stopDiscovery();closeChannel() }
+    }
+    private fun advertise() {
+        val ch=channel ?: return
+        val m=manager ?: return
+        if(!advertising) {
+            advertising=true
+            val gen=epoch
+            val service=WifiP2pDnsSdServiceInfo.newInstance(INSTANCE,TYPE,mapOf("id" to serviceId,"model" to Build.MODEL.take(80)))
+            runCatching { m.addLocalService(ch,service,action({
+                if(gen==epoch && wanted && !busy && !reserved && locationEnabled(app))runCatching { m.discoverPeers(ch,action()) }
+            },{
+                if(gen==epoch){advertising=false;Log.w(TAG,"Local service failed: $it")}
+            })) }.onFailure { advertising=false }
+        } else if(locationEnabled(app))runCatching { m.discoverPeers(ch,action()) }
+    }
+    private fun browse() {
+        val ch=channel ?: return
+        val m=manager ?: return
+        if(browsing){runCatching { m.discoverServices(ch,action()) };return}
+        val gen=epoch
+        browsing=true
+        runCatching {
+            m.setDnsSdResponseListeners(ch,{_,_,_-> },{domain,record,device->
+                if(gen==epoch && wanted && !reserved && !busy &&
+                    domain.trimEnd('.').equals("$INSTANCE.$TYPE.local",true)) {
+                    val id=record["id"].orEmpty()
+                    val mac=device.deviceAddress.orEmpty()
+                    if(id.isNotBlank() && mac.matches(Regex("(?i)[0-9a-f]{2}(:[0-9a-f]{2}){5}"))) {
+                        val model=record["model"].orEmpty().ifBlank { device.deviceName.orEmpty() }
+                        found?.invoke(Tv("UDP-RDP $model",model,"p2p:$mac",id))
+                    }
+                }
+            })
+            m.addServiceRequest(ch,WifiP2pDnsSdServiceRequest.newInstance(INSTANCE,TYPE),action({
+                if(gen==epoch && wanted && !reserved)runCatching { m.discoverServices(ch,action()) }
+            },{
+                if(gen==epoch){browsing=false;Log.w(TAG,"Service request failed: $it")}
+            }))
+        }.onFailure { browsing=false }
+    }
+    private fun stopDiscovery() {
+        val ch=channel ?: return
+        val m=manager ?: return
+        epoch++;advertising=false;browsing=false
+        runCatching { m.stopPeerDiscovery(ch,action()) }
+        if(receiver)runCatching { m.clearLocalServices(ch,action()) }
+        else runCatching { m.clearServiceRequests(ch,action()) }
+        main.removeCallbacks(timer)
+    }
+    fun connect(tv:Tv,complete:(String?,String?)->Unit) {
+        check(!receiver)
+        if(reserved || !tv.ip.startsWith("p2p:") || tv.directId.isBlank() || !open()){
+            complete(null,"Wi-Fi Direct недоступен");return
+        }
+        val ch=channel ?: return
+        val m=manager ?: return
+        val gen=++epoch
+        connecting=true;peer=tv;result=complete;deadline=SystemClock.elapsedRealtime()+45_000
+        // Never replace an unrelated existing P2P group.
+        runCatching { m.requestGroupInfo(ch) { existing ->
+            if(gen!=epoch || !connecting)return@requestGroupInfo
+            if(existing!=null){fail("Сначала отключите другое Wi-Fi Direct / Miracast соединение");return@requestGroupInfo}
+            stopDiscovery()
+            val attempt=epoch
+            val suffix=UUID.randomUUID().toString().replace("-","")
+            val name="DIRECT-"+suffix.take(2)+GROUP_SUFFIX
+            groupName=name
+            val config=WifiP2pConfig.Builder().setNetworkName(name).setPassphrase(suffix.take(20))
+                .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).enablePersistentMode(false).build()
+            runCatching { m.createGroup(ch,config,action({
+                if(epoch==attempt && connecting)inspect()
+            },{
+                if(epoch==attempt && connecting)fail("Не удалось создать группу Wi-Fi Direct 5 ГГц ($it)")
+            })) }.onFailure { fail("Создание Wi-Fi Direct не поддерживается") }
+            tick()
+        } }.onFailure { fail("Не удалось проверить Wi-Fi Direct") }
+        tick()
+    }
+    private fun route(group:WifiP2pGroup):Inet4Address? = runCatching {
+        NetworkInterface.getByName(group.getInterface())?.inetAddresses?.toList()
+            ?.filterIsInstance<Inet4Address>()?.firstOrNull { !it.isLoopbackAddress && !it.isLinkLocalAddress }
+    }.getOrNull()
+    private fun inspect() {
+        val ch=channel ?: return
+        val m=manager ?: return
+        if(releasing)return
+        val gen=epoch
+        runCatching { m.requestGroupInfo(ch) { group ->
+            if(gen!=epoch || releasing)return@requestGroupInfo
+            if(group==null) {
+                if(inStream || (receiver && groupName!=null) || (!receiver && invited))lost()
+                return@requestGroupInfo
+            }
+            val name=group.networkName.orEmpty()
+            if(receiver) {
+                if(!wanted || (busy && groupName==null) || group.isGroupOwner || !name.endsWith(GROUP_SUFFIX))return@requestGroupInfo
+                if(groupName==null) {
+                    groupName=name;deadline=SystemClock.elapsedRealtime()+60_000
+                    stopDiscovery();receiverChanged?.invoke();tick()
+                    return@requestGroupInfo
+                }
+                if(groupName!=name)return@requestGroupInfo
+            } else if(groupName!=name)return@requestGroupInfo
+            if(!isFiveGhz(group.frequency)){
+                if(receiver && busy)lost() else fail("Wi-Fi Direct: группа не на 5 ГГц")
+                return@requestGroupInfo
+            }
+            frequency=group.frequency
+            val address=route(group) ?: return@requestGroupInfo
+            localAddress=address;interfaceName=group.getInterface()
+            if(!receiver) {
+                if(!group.isGroupOwner){fail("Wi-Fi Direct: неверная роль группы");return@requestGroupInfo}
+                if(connecting && !invited) {
+                    val selected=peer ?: return@requestGroupInfo
+                    invited=true
+                    val config=WifiP2pConfig().apply { deviceAddress=selected.ip.removePrefix("p2p:");wps.setup=WpsInfo.PBC }
+                    handshake=Discovery(app,false){tv->main.post { acceptBeacon(tv) }}.also { it.start(lan=false,directLocal=address) }
+                    runCatching { m.connect(ch,config,action({},{
+                        if(connecting && gen==epoch)fail("Телевизор не принял Wi-Fi Direct ($it)")
+                    })) }.onFailure { fail("Ошибка приглашения Wi-Fi Direct") }
+                }
+            } else if(!busy && handshake==null) {
+                m.requestConnectionInfo(ch) { info ->
+                    if(gen!=epoch || busy || handshake!=null || !info.groupFormed || info.isGroupOwner || groupName!=name)return@requestConnectionInfo
+                    val owner=info.groupOwnerAddress?.hostAddress ?: return@requestConnectionInfo
+                    if(!validRoute(owner))return@requestConnectionInfo
+                    peerAddress=owner
+                    handshake=Discovery(app,true).also { it.start(lan=false,directTarget=info.groupOwnerAddress,directId=serviceId,directLocal=address) }
+                    receiverChanged?.invoke()
+                }
+            }
+        } }.onFailure { Log.w(TAG,"Group inspection",it) }
+    }
+    /** Check the actual P2P interface, never a guessed 192.168.49.x address.
+     * Discovery verifies the kernel-selected route on its socket worker. */
+    fun validRoute(address:String):Boolean {
+        val local=localAddress ?: return false
+        val iface=interfaceName ?: return false
+        return runCatching {
+            val target=InetAddress.getByName(address) as? Inet4Address ?: return false
+            if(target==local)return false
+            val nic=NetworkInterface.getByName(iface) ?: return false
+            if(!nic.isUp || nic.inetAddresses.toList().none{it==local})return false
+            val subnet=nic.interfaceAddresses.firstOrNull { it.address==local } ?: return false
+            sameSubnet(local.address,target.address,subnet.networkPrefixLength.toInt())
+        }.getOrDefault(false)
+    }
+    private fun acceptBeacon(tv:Tv) {
+        if(!connecting || !invited || tv.directId!=peer?.directId || !validRoute(tv.ip))return
+        connecting=false;peerAddress=tv.ip
+        handshake?.stop();handshake=null
+        val callback=result;result=null;found=null
+        // The user still needs to grant MediaProjection consent.
+        deadline=SystemClock.elapsedRealtime()+60_000
+        main.removeCallbacks(timer);main.postDelayed(timer,500)
+        callback?.invoke(tv.ip,null)
+    }
+    fun takeSender(address:String,onLost:()->Unit):Boolean {
+        if(receiver || peerAddress!=address || !isFiveGhz(frequency) || !validRoute(address))return false
+        inStream=true;wanted=false;found=null;streamLost=onLost;main.removeCallbacks(timer)
+        return true
+    }
+    fun receiverBusy(active:Boolean) {
+        check(receiver)
+        busy=active
+        if(active) {
+            stopDiscovery();handshake?.stop();handshake=null
+        } else {
+            if(reserved)release() else {scanAt=0;tick()}
+        }
+    }
+    fun closeReceiver() {
+        wanted=false;receiverChanged=null;busy=false
+        release()
+    }
+    fun cancelSender() {
+        if(!receiver && !inStream)release()
+    }
+    private fun lost() {
+        if(receiver) {
+            handshake?.stop();handshake=null
+            clearGroup();receiverChanged?.invoke()
+            if(!busy && wanted){scanAt=0;tick()}
+        } else if(inStream) {
+            // Do not let an overlapping router route replace the P2P session.
+            frequency=0;localAddress=null
+            val callback=streamLost;streamLost=null;callback?.invoke()
+        } else fail("Wi-Fi Direct потерян")
+    }
+    private fun fail(message:String) {
+        Log.w(TAG,message)
+        if(inStream) { lost();return }
+        val callback=result;result=null
+        release()
+        callback?.invoke(null,message)
+    }
+    private fun clearGroup() {
+        groupName=null;connecting=false;invited=false;releasing=false;inStream=false
+        peerAddress=null;peer=null;interfaceName=null;localAddress=null;frequency=0;streamLost=null
+    }
+    private fun release() {
+        if(releasing)return
+        val owned=groupName
+        val ch=channel
+        stopDiscovery();handshake?.stop();handshake=null
+        result=null;found=null
+        if(!receiver)wanted=false
+        if(owned==null || ch==null || manager==null) {
+            clearGroup();receiverChanged?.invoke()
+            if(wanted && !busy){scanAt=0;tick()}else closeChannel()
+            return
+        }
+        releasing=true
+        val gen=epoch
+        fun done() {
+            if(gen!=epoch || !releasing)return
+            clearGroup();receiverChanged?.invoke()
+            if(wanted && !busy){scanAt=0;tick()}else closeChannel()
+        }
+        // Only remove the exact app-owned group. Never tear down Miracast or
+        // an unrelated P2P connection. Cancel a pending formation as well.
+        // removeGroup success acknowledges the request, not the disconnection.
+        // Wait for the framework to report that our exact group is gone.
+        var attempts=0
+        fun verify() {
+            if(gen!=epoch || !releasing)return
+            if(++attempts>12){Log.w(TAG,"Group teardown not confirmed: $owned");done();return}
+            runCatching {
+                manager.requestGroupInfo(ch) { current ->
+                    if(gen!=epoch || !releasing)return@requestGroupInfo
+                    if(current?.networkName==owned) {
+                        runCatching { manager.removeGroup(ch,action()) }
+                        main.postDelayed({verify()},500)
+                    } else {
+                        if(current==null && !receiver && attempts==1) {
+                            runCatching { manager.cancelConnect(ch,action()) }
+                            main.postDelayed({verify()},500)
+                        } else done()
+                    }
+                }
+            }.onFailure { main.postDelayed({verify()},500) }
+        }
+        verify()
+        main.postDelayed({done()},7000)
+    }
+    private fun closeChannel() {
+        main.removeCallbacks(timer)
+        channelSerial++;runCatching { channel?.close() };channel=null
+        if(registered){runCatching { app.unregisterReceiver(events) };registered=false}
+    }
+}

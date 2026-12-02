@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
-data class Tv(val name: String, val model: String, val ip: String)
+data class Tv(val name: String, val model: String, val ip: String, val directId:String="")
 class Discovery(private val context: Context, private val receiver: Boolean, private val found: (Tv)->Unit = {}) {
     private val active = AtomicBoolean(false)
     // Existing sessions use unicast; no app discovery broadcasts or replies during playback.
@@ -45,11 +45,12 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             }) }
         }
     }
-    fun start() {
+    fun start(lan:Boolean=true, directTarget:InetAddress?=null, directId:String="",directLocal:InetAddress?=null) {
+        if(!lan && directLocal==null)return
         if (!active.compareAndSet(false,true)) return
         val generation=epoch.incrementAndGet()
-        runCatching { multicast?.setReferenceCounted(false); multicast?.acquire() }
-        runCatching {
+        if(lan)runCatching { multicast?.setReferenceCounted(false); multicast?.acquire() }
+        if(lan)runCatching {
             if (receiver) nsd.registerService(NsdServiceInfo().apply {
                 serviceName = "UDP-RDP " + Build.MODEL
                 serviceType = "_udprdp._udp."
@@ -61,11 +62,19 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
         thread(name="discovery") {
             var local:DatagramSocket?=null
             try {
-                val s = Wire.socket(Wire.DISCOVERY).apply { broadcast = true; soTimeout = 200 }
+                val s = (if(lan)Wire.socket(Wire.DISCOVERY) else DatagramSocket(null).apply {
+                    reuseAddress=true;bind(InetSocketAddress(directLocal,Wire.DISCOVERY))
+                }).apply { broadcast=lan;soTimeout=200 }
+                // Validate the default socket route used by the existing UDP
+                // engine. This performs no network I/O on the UI thread.
+                fun routedToPeer(peer:InetAddress):Boolean=lan || runCatching {
+                    DatagramSocket().use { probe -> probe.connect(peer,Wire.CONTROL);probe.localAddress==directLocal }
+                }.getOrDefault(false)
                 local=s
                 if (!active.get() || epoch.get()!=generation) { s.close(); return@thread }
                 socket=s
-                val msg = Wire.control(if (receiver) "beacon" else "discover", "", JSONObject().put("name","UDP-RDP " + Build.MODEL).put("model",Build.MODEL))
+                val msg = Wire.control(if(!lan) "directBeacon" else if(receiver) "beacon" else "discover", "",
+                    JSONObject().put("name","UDP-RDP " + Build.MODEL).put("model",Build.MODEL).put("directId",directId))
                 var last = 0L
                 val data = ByteArray(2048)
                 while (active.get() && epoch.get()==generation) {
@@ -73,9 +82,13 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     if (now - last >= 1000) {
                         last = now
                         if(!quietWhen()) {
-                            broadcasts().forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
-                            if(!receiver) candidates.values.distinct().take(16).forEach {
-                                runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) }
+                            if(!lan) {
+                                if(receiver && directTarget!=null && routedToPeer(directTarget))runCatching { Wire.send(s,directTarget,Wire.DISCOVERY,msg) }
+                            } else {
+                                broadcasts().forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
+                                if(!receiver) candidates.values.distinct().take(16).forEach {
+                                    runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) }
+                                }
                             }
                         }
                     }
@@ -83,14 +96,15 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     try { s.receive(p) } catch (_: SocketTimeoutException) { continue }
                     if(!active.get() || epoch.get()!=generation || quietWhen()) continue
                     val j = Wire.parse(data,p.length) ?: continue
-                    if (receiver && j.optString("type") == "discover") runCatching { Wire.send(s,p.address,Wire.DISCOVERY,msg) }
-                    if (!receiver && j.optString("type") == "beacon") found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue))
+                    if (lan && receiver && j.optString("type") == "discover") runCatching { Wire.send(s,p.address,Wire.DISCOVERY,msg) }
+                    if (!receiver && j.optString("type") == (if(lan)"beacon" else "directBeacon") && routedToPeer(p.address))
+                        found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue,j.optString("directId")))
                 }
             } catch (_: Exception) {} finally { local?.close() }
         }
     }
     fun stop() {
-        active.set(false); epoch.incrementAndGet(); socket?.close(); candidates.clear()
+        active.set(false); epoch.incrementAndGet(); socket?.close(); socket=null; candidates.clear()
         if (registered) runCatching { nsd.unregisterService(registration) }
         if (browsing) runCatching { nsd.stopServiceDiscovery(listener) }
         runCatching { if (multicast?.isHeld == true) multicast.release() }

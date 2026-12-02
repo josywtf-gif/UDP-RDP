@@ -371,6 +371,12 @@ class StreamService:Service() {
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
                 runCatching { cpuLock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"UDP-RDP:active-stream").apply { setReferenceCounted(false); acquire() } }
                 targetAddress=i.getStringExtra("ip")
+                if(i.getBooleanExtra("wifiDirect",false) && !WifiDirectLink.sender(this).takeSender(targetAddress.orEmpty()) {
+                    endReason="Соединение Wi-Fi Direct потеряно";stopSelf()
+                }) {
+                    WifiDirectLink.sender(this).cancelSender()
+                    endReason="Wi-Fi Direct 5 ГГц недоступен";stopSelf();return START_NOT_STICKY
+                }
                 startupStatus="Проверка возможностей устройств…"
                 running=true
                 if(i.getBooleanExtra("fitDisplayResolution",false)) {
@@ -403,6 +409,7 @@ class StreamService:Service() {
                         android.util.Log.e("UDP-RDP","Could not create session report",it)
                         main.post { if(!destroyed.get())android.widget.Toast.makeText(this,"Не удалось создать отчёт в Download",android.widget.Toast.LENGTH_LONG).show() }
                     }.getOrNull() else null
+                    if(i.getBooleanExtra("wifiDirect",false))sessionReport?.noteEncoder("Wi-Fi Direct frequencyMHz="+WifiDirectLink.sender(this).frequency,0)
                     runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:stream").apply { setReferenceCounted(false); acquire() } }
                     val permission=if(Build.VERSION.SDK_INT>=33) i.getParcelableExtra("permission",Intent::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra<Intent>("permission")
                     projection=getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("result",Activity.RESULT_OK),requireNotNull(permission))
@@ -1194,11 +1201,14 @@ class StreamService:Service() {
                         if(sessionReport!=null) {
                         @Suppress("DEPRECATION")
                         val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
-                        val txMbps=if(Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
+                        val directMode=options?.getBooleanExtra("wifiDirect",false)==true
+                        val txMbps=if(!directMode && Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
+                        val linkFrequency=if(directMode)WifiDirectLink.sender(this).frequency.takeIf { it>0 } else wifi?.frequency
+                        val linkRssi=if(directMode)null else wifi?.rssi
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         val callbackDrain=callbackDrainWindow.snapshot()
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{(SystemClock.elapsedRealtime()-it).coerceAtLeast(0L)} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} targetBitrate=$actualBitrate rxLinkMbps=$rxLinkMbps probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} copyMaxUs=${copyMaxUs.getAndSet(0)} drainToQueueMaxUs=${drainToQueueMaxUs.getAndSet(0)} nativeTx=[$nativeTxStats]")
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{(SystemClock.elapsedRealtime()-it).coerceAtLeast(0L)} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} targetBitrate=$actualBitrate rxLinkMbps=$rxLinkMbps probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=$linkRssi freq=$linkFrequency txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} copyMaxUs=${copyMaxUs.getAndSet(0)} drainToQueueMaxUs=${drainToQueueMaxUs.getAndSet(0)} nativeTx=[$nativeTxStats]")
                         if(now-lastResourceAt>=5000 || stats.optInt(3)>0 || stats.optDouble(4)>40.0 || stats.optDouble(5)>25.0){
                             sessionReport?.noteResources(current.generation)
                             lastResourceAt=now
@@ -1499,6 +1509,7 @@ class StreamService:Service() {
     }
     override fun onDestroy() {
         destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch)
+        val directAddress=targetAddress
         val fittedController=displayPower
         fittedController?.beginRestore()
         displayPower=null
@@ -1508,6 +1519,8 @@ class StreamService:Service() {
         controlThread?.join(750);controlThread=null
         runCatching { wifiLock?.release() };wifiLock=null
         runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
+        // Give the existing stop notification time to reach the receiver.
+        main.postDelayed({ WifiDirectLink.releaseSender(directAddress) },350)
         video?.close()
         pendingResize?.let { handler.removeCallbacks(it) }
         runCatching { display?.surface=null };activeNativeTx?.cancel()
