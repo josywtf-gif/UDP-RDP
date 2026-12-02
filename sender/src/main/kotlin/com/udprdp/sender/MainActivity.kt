@@ -482,16 +482,16 @@ class MainActivity: Activity() {
         return body
     }
 
+    // The top and bottom chrome share one translucent palette; only the fade direction changes.
+    private fun panelScrim(bottom:Boolean=false)=GradientDrawable().apply {
+        orientation=if(bottom)GradientDrawable.Orientation.BOTTOM_TOP else GradientDrawable.Orientation.TOP_BOTTOM
+        setColors(intArrayOf(0x90080B0A,0x80080B0A,0x60080B0A,0x00080B0A),
+            floatArrayOf(0f,0.42f,0.74f,1f))
+    }
     private fun header(parent:FrameLayout,body:LinearLayout,title:String,subtitle:String,buttonText:String,callback:()->Unit) {
         val scroll=body.parent as ElasticScrollView
         // One translucent scrim covers status icons, title and the fading lower edge.
-        val overlay=stack().apply {
-            background=GradientDrawable().apply {
-                orientation=GradientDrawable.Orientation.TOP_BOTTOM
-                setColors(intArrayOf(0x78080B0A,0x68080B0A,0x48080B0A,0x00080B0A),
-                    floatArrayOf(0f,0.42f,0.74f,1f))
-            }
-        }
+        val overlay=stack().apply { background=panelScrim() }
         val bar=line().apply {
             setPadding(dp(18),statusInset+dp(12),dp(18),dp(12))
         }
@@ -515,7 +515,7 @@ class MainActivity: Activity() {
         // Measure the actual header (including font scaling), never hide the first card.
         overlay.addOnLayoutChangeListener { _,_,top,_,bottom,_,_,_,_ ->
             val inset=bottom-top
-            if(scroll.paddingTop!=inset)scroll.setPadding(0,inset,0,0)
+            if(scroll.paddingTop!=inset)scroll.setPadding(0,inset,0,scroll.paddingBottom)
         }
     }
 
@@ -714,9 +714,20 @@ class MainActivity: Activity() {
         }
         if(fitDisplay.isChecked && !DisplayPowerController.authorized() && !StreamService.running)
             setFitPreference(false)
-        val footer=stack().apply { setPadding(dp(18),dp(8),dp(18),dp(16)) }
+        val footer=stack().apply {
+            background=panelScrim(bottom=true)
+            setPadding(dp(18),dp(32),dp(18),dp(16))
+        }
         footer.full(button("Проверить обновления",true) { updater.check() })
-        ((appOptions.parent as ScrollView).parent as LinearLayout).full(footer)
+        // Mirror the header: content can scroll beneath the translucent footer,
+        // but the last card can still be scrolled completely above the button.
+        val settingsScroll=appOptions.parent as ElasticScrollView
+        appSettings.addView(footer,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
+        footer.addOnLayoutChangeListener { _,_,top,_,bottom,_,_,_,_ ->
+            val inset=bottom-top
+            if(settingsScroll.paddingBottom!=inset)
+                settingsScroll.setPadding(0,settingsScroll.paddingTop,0,inset)
+        }
 
         val matching=selectedProfile()
         selectedPreset=if(prefs.getBoolean("custom_preset_selected",false) || matching<0)StreamQualityPreset.entries.size else matching
