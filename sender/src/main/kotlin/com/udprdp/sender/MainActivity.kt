@@ -38,6 +38,7 @@ class MainActivity: Activity() {
     private var lanBrowse=false
     private var directCaptureReady=false
     private lateinit var updater: Updater
+    private var aboutDialog: Dialog? = null
     private lateinit var codec: Spinner
     private lateinit var transport: Spinner
     private lateinit var resolution: Spinner
@@ -503,11 +504,11 @@ class MainActivity: Activity() {
         }
         val titles=stack().apply {
             full(label(title,25f,Color.WHITE,true))
-            space(3);full(label(subtitle,12f,mutedColor))
+            if(subtitle.isNotBlank()) { space(3);full(label(subtitle,12f,mutedColor)) }
         }
         bar.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
         if(buttonText=="⚙")bar.addView(
-            headerButton(com.udprdp.common.R.drawable.ui_settings,"Настройки приложения"),
+            headerButton(com.udprdp.common.R.drawable.ui_settings,"Настройки"),
             LinearLayout.LayoutParams(dp(48),dp(48)))
         overlay.full(bar)
         overlay.space(24)
@@ -516,6 +517,58 @@ class MainActivity: Activity() {
         overlay.addOnLayoutChangeListener { _,_,top,_,bottom,_,_,_,_ ->
             val inset=bottom-top
             if(scroll.paddingTop!=inset)scroll.setPadding(0,inset,0,scroll.paddingBottom)
+        }
+    }
+
+    private fun showAboutDialog() {
+        if(isFinishing || isDestroyed || aboutDialog?.isShowing==true)return
+        val dialog=Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        val content=stack().apply {
+            background=shape(Ui.panel,24,borderColor)
+            elevation=dp(18).toFloat()
+            setPadding(dp(20),dp(19),dp(20),dp(20))
+            full(label("О программе",22f,Color.WHITE,true))
+            space(12)
+            full(label("UDP-RDP",19f,brightAccent,true))
+            space(5)
+            full(label("Версия " + Ui.version(this),14f,mutedColor))
+            space(12)
+            full(label("Разработал josywtf",15f,Color.WHITE,true))
+            space(14)
+            full(label("Проект на GitHub",13f,mutedColor))
+            space(6)
+            full(button("josywtf-gif/UDP-RTP") {
+                val url=android.net.Uri.parse("https://github.com/josywtf-gif/UDP-RTP")
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW,url))
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(this@MainActivity,"Не найдено приложение для открытия GitHub",Toast.LENGTH_SHORT).show()
+                }
+            })
+            space(12)
+            full(button("Закрыть",true) { dialog.dismiss() })
+        }
+        // Keep space around the card for a soft elevation shadow, even on small displays.
+        val scroll=ScrollView(this).apply {
+            clipChildren=false
+            clipToPadding=false
+            isVerticalScrollBarEnabled=false
+            setPadding(dp(24),dp(24),dp(24),dp(24))
+            addView(content,FrameLayout.LayoutParams(-1,-2))
+        }
+        dialog.setContentView(scroll)
+        dialog.setCanceledOnTouchOutside(true)
+        dialog.setOnDismissListener { if(aboutDialog===dialog)aboutDialog=null }
+        aboutDialog=dialog
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.42f)
+            setLayout(minOf(dp(440),this@MainActivity.window.decorView.width.takeIf { it>0 }
+                ?: resources.displayMetrics.widthPixels),WindowManager.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.CENTER)
         }
     }
 
@@ -668,7 +721,7 @@ class MainActivity: Activity() {
                 .remove("audio").remove("tv_mute").apply()
         }
         appOptions = scrolling(appSettings)
-        header(appSettings,appOptions,"Настройки приложения","Версия " + Ui.version(this),"Назад") { showPage(0) }
+        header(appSettings,appOptions,"Настройки","","Назад") { showPage(0) }
         val playback=section(appOptions,"Трансляция","Звук, подключение и дисплей смартфона")
         wifiDirect=toggle(playback,"Wi-Fi Direct","wifi_direct",false)
         wifiDirect.setOnCheckedChangeListener { _,checked ->
@@ -718,6 +771,8 @@ class MainActivity: Activity() {
             background=panelScrim(bottom=true)
             setPadding(dp(18),dp(32),dp(18),dp(16))
         }
+        footer.full(button("О программе") { showAboutDialog() })
+        footer.space(8)
         footer.full(button("Проверить обновления",true) { updater.check() })
         // Mirror the header: content can scroll beneath the translucent footer,
         // but the last card can still be scrolled completely above the button.
@@ -929,6 +984,7 @@ class MainActivity: Activity() {
     override fun onStop() { discoveryStarted=false;handler.removeCallbacks(refreshTask);syncDiscovery();found.clear();super.onStop() }
     override fun onPause() { foregroundPage=false;ambient.setAnimating(false);save(); super.onPause() }
     override fun onDestroy() {
+        aboutDialog?.dismiss();aboutDialog=null
         presetMotion.finish();sectionMotions.values.forEach { it.finish() }
         home.animate().cancel();appSettings.animate().cancel()
         if(isFinishing && !StreamService.running && pendingUntil<=SystemClock.elapsedRealtime())direct.cancelSender()
