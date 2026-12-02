@@ -826,7 +826,7 @@ class StreamService:Service() {
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
                 if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey) &&
-                    (!guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),pendingKeyEpoch.get()==sendEpoch.get(),videoCongested)) &&
+                    (!guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),pendingKeyEpoch.get()==sendEpoch.get(),videoCongested,needsKey && !syncOutstanding)) &&
                     SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get(),pressure=videoCongested)) {
                     requestSync.getAndSet(false)
                     val lossRequest=confirmedLossSync.getAndSet(false)
@@ -1225,7 +1225,7 @@ class StreamService:Service() {
                                         if(j.optBoolean("networkLoss"))confirmedLossSync.set(true)
                                         else requestSync.set(true)
                                     }
-                                    if(j.optBoolean("networkLoss")) { fecPressure.set(true);link.loss(now) }
+                                    if(j.optBoolean("networkLoss")) link.loss(now)
                                     if(j.optBoolean("fecPressure")) fecPressure.set(true)
                                     // Decoder overload is recovered by the decoder/IDR path, not network pressure.
                                 }
@@ -1384,8 +1384,8 @@ class StreamService:Service() {
                             if(lastSendNs>0)maxGapUs=maxOf(maxGapUs,(sentAt-lastSendNs)/1000)
                             lastSendNs=sentAt;windowPackets++
                             if(sentAt-windowStart>=1_000_000_000L) {
-                                val stampOk=stampNs>0L
-                                val captureLagUs=if(stampOk) (sentAt-stampNs)/1000+(stampFrames-capturedFrames)*1_000_000L/48000 else -1L
+                                val stampOk=stampNs>0L && estimate in readAt-250_000_000L..readAt
+                                val captureLagUs=if(stampOk) (sentAt-estimate)/1000 else -1L
                                 sessionReport?.noteEncoder("AudioTX dtMs=${(sentAt-windowStart)/1_000_000}; packets=$windowPackets; errors=$windowErrors; maxGapUs=$maxGapUs; maxReadUs=$maxReadUs; maxCaptureGapUs=$maxCaptureGapUs; captureTimestampValid=$stampOk; captureLagUs=$captureLagUs; capturedFrames=$capturedFrames; fecSent=$paritySent; fecErrors=$parityErrors; audioCodec=${if(compressed)"opus" else "pcm"}; pcmPeak=$pcmPeak",spec?.generation ?: generation)
                                 windowStart=sentAt;windowPackets=0;windowErrors=0;maxGapUs=0;maxReadUs=0;maxCaptureGapUs=0;paritySent=0;parityErrors=0;pcmPeak=0
                             }

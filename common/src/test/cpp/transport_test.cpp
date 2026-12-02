@@ -287,11 +287,11 @@ static void adaptivePacingRoundTrip(){
     assert(tx.sendFrame(2,0,1016667,789,bytes.data(),bytes.size(),12000000,2,true));
     assert(tx.txBatchSize==4&&tx.txSmoothFrames==2&&tx.txFastFrames==0);
     assert(tx.sendFrame(3,0,1033334,789,bytes.data(),bytes.size(),12000000,2,false));
-    assert(tx.txBatchSize==8&&tx.txFastFrames==1&&tx.txSmoothFrames==2);
+    assert(tx.txBatchSize==4&&tx.txFastFrames==1&&tx.txSmoothFrames==2);
     assert(tx.txPacingRateMbps<=120);
     // Clean links retain the fast IDR path.
     assert(tx.sendFrame(4,KEY|CONFIG,1050001,789,bytes.data(),bytes.size(),12000000,3,false));
-    assert(tx.txBatchSize==8&&tx.txFastFrames==2&&tx.txSmoothFrames==2);
+    assert(tx.txBatchSize==4&&tx.txFastFrames==2&&tx.txSmoothFrames==2);
     // Four consecutive 30 fps intervals move the EWMA onto the film path.
     for(uint32_t id=5;id<=8;id++)
         assert(tx.sendFrame(id,0,1050001+(id-4)*33333,789,bytes.data(),bytes.size(),12000000,2,false));
@@ -459,7 +459,8 @@ int main(){
     assert(boundedPacingRate(160000000,3200000,4000000,true,true)<=36000000);
     // Preserve ordinary preset behavior, but a 50 Mbps source plus parity
     // must not be paced below its sustainable wire rate by a software cap.
-    assert(boundedPacingRate(120000000,270000,12000000,false,true)==36000000);
+    assert(boundedPacingRate(120000000,270000,12000000,false,true)==30000000);
+    assert(boundedPacingRate(120000000,270000,12000000,false,false)==36000000);
     assert(boundedPacingRate(120000000,1120000,25000000,false,true)==60000000);
     assert(boundedPacingRate(120000000,1120000,50000000,false,true)==100000000);
     assert(boundedPacingRate(160000000,12000000,50000000,true,true)==133333333);

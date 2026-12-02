@@ -57,7 +57,8 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
                                 std::max<int64_t>(60000000,base*2);
     const int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
                                 std::clamp<int64_t>(base*12/5,80000000,120000000);
-    const int64_t cap=std::clamp<int64_t>(base*(gentle?3:4),12000000,std::min(softLimit,hardLimit));
+    const int64_t burstRate=base<=16000000 ? base*(gentle?5:6)/2 : base*(gentle?3:4);
+    const int64_t cap=std::clamp<int64_t>(burstRate,12000000,std::min(softLimit,hardLimit));
     // Keep margin for FEC computation and system calls before the hard deadline.
     const int64_t deadlineFloor=wireBits*1000/(key?90:32);
     return std::max<int64_t>(1,std::min(hardLimit,
@@ -408,7 +409,7 @@ struct Engine {
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing rate/deadline/FEC, but interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
-        const size_t batchLimit=(gentle||n>=64*1024||Clock::now()<socketPressureUntil)?4:TX_BATCH;
+        const size_t batchLimit=(gentle||n>=64*1024||bitrate<=16000000)?4:TX_BATCH;
         if(gentle)txSmoothFrames++;else txFastFrames++;
         txPacingRateMbps=rate/1000000;txBatchSize=batchLimit;
         std::array<std::array<uint8_t,HEADER>,TX_BATCH> batch{};
@@ -434,6 +435,8 @@ struct Engine {
             if(begin>=deadline)return false;
             burstRate=Clock::now()<socketPressureUntil?std::min(rate,boundedPacingRate(rate,wireBits,bitrate,key,true)):rate;burstStarted=begin;
             size_t done=0;
+            auto progressAt=begin;
+            const auto stallLimit=key?30ms:18ms;
             while(done<used&&!cancelled.load(std::memory_order_relaxed)&&Clock::now()<deadline){
                 const size_t attempt=Clock::now()<socketPressureUntil?std::min<size_t>(4,used-done):used-done;
                 const int sent=sendmmsg(fd,messages.data()+done,unsigned(attempt),MSG_DONTWAIT|MSG_NOSIGNAL);
@@ -442,7 +445,7 @@ struct Engine {
                     if(size_t(sent)<attempt){txPartial++;socketPressureUntil=Clock::now()+500ms;}
                     const auto now=Clock::now();
                     if(lastTx!=Clock::time_point{})txMaxGapUs=std::max<int64_t>(txMaxGapUs,std::chrono::duration_cast<std::chrono::microseconds>(now-lastTx).count());
-                    lastTx=now;txDatagrams+=sent;
+                    lastTx=now;progressAt=now;txDatagrams+=sent;
                     for(int i=0;i<sent;i++){burstBytes+=vectors[done+i][0].iov_len+vectors[done+i][1].iov_len;burstPackets++;}
                     done+=size_t(sent);
                     // A partial batch is backpressure, not permission to rush
@@ -454,6 +457,8 @@ struct Engine {
                 if(sent<0&&errno==EINTR)continue;
                 if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==ENOBUFS)){
                     const int err=errno;txBlocked++;socketPressureUntil=Clock::now()+500ms;
+                    // A blocked socket must not monopolize the only TX worker.
+                    if(Clock::now()-progressAt>=stallLimit)break;
                     pollfd p{fd,POLLOUT,0};const int ready=poll(&p,1,1);
                     // ENOBUFS may report POLLOUT immediately despite driver pressure.
                     if(ready>0)std::this_thread::sleep_for(err==ENOBUFS?200us:100us);

@@ -5,8 +5,9 @@ package com.udprdp.common
 object SyncRequestPolicy {
     /** Native transport guard: one IDR in flight, then allow its arrival
      * and coalesce the requests already travelling in the opposite direction. */
-    fun transportReady(now:Long,lastRequest:Long,lastSent:Long,pending:Boolean,pressure:Boolean):Boolean {
+    fun transportReady(now:Long,lastRequest:Long,lastSent:Long,pending:Boolean,pressure:Boolean,localReset:Boolean=false):Boolean {
         if(pending)return false
+        if(localReset)return lastRequest<=0L || now-lastRequest>=(if(pressure)250L else 160L)
         if(lastRequest>0L && now-lastRequest<(if(pressure)750L else 450L))return false
         return lastSent<=0L || now-lastSent>=(if(pressure)450L else 250L)
     }
@@ -16,7 +17,7 @@ object SyncRequestPolicy {
         // pressure, coalesce both local and remote requests while the transport recovers.
         if(pressure && lastRequest>0L) {
             if(!needsKey && lastKeyOutput!=Long.MIN_VALUE && now-lastKeyOutput<600L)return false
-            return now-lastRequest >= if(outstanding)750L else if(needsKey)450L else 600L
+            return now-lastRequest >= if(outstanding)750L else if(needsKey)250L else 600L
         }
         if(confirmedLoss && !outstanding) {
             if(!needsKey && lastKeyOutput!=Long.MIN_VALUE && now-lastKeyOutput<350L)return false

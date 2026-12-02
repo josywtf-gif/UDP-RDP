@@ -17,6 +17,18 @@ class FramePacerTest {
         val now=4_000_000_000L
         assertEquals(now,p.target(now,3_990_000L,0,true,late=true,remainingNs=5_000_000L))
     }
+    @Test fun boundedGamingBudgetSmoothsSixMillisecondJitter(){
+        val p=FramePacer(60,59.94f,8_000_000L)
+        var previous=0L
+        repeat(120){i->
+            val pts=1_000_000L+i*16_667L
+            val now=pts*1000+12_000_000L+if(i%2==0)0L else 6_000_000L
+            val due=p.target(now,pts,0,true,remainingNs=8_000_000L)
+            assertTrue(due in now..now+8_000_000L)
+            if(i>60)assertTrue(kotlin.math.abs(due-previous-16_667_000L)<1_000_000L)
+            previous=due
+        }
+    }
     @Test fun cachedStatisticsResetOnDiscontinuity(){
         val p=FramePacer(60,60f)
         repeat(64){i-> val pts=1_000_000L+i*16_667L;val now=pts*1000+12_000_000L

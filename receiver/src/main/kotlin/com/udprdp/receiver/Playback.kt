@@ -289,7 +289,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
                 val gamingPace=spec.isNativeUdp && low && !balanced
-                val pacer=FramePacer(spec.fps,refreshRate,if(gamingPace)5_000_000L else 17_000_000L)
+                val pacer=FramePacer(spec.fps,refreshRate,if(gamingPace)8_000_000L else 17_000_000L)
 
                  val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1
@@ -342,12 +342,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val late=captureAge in 75_000L..2_000_000L || now-m.firstPacketNs>=35_000_000L
                                     renderTiming.ready(now)
                                     pacer.updateRefreshRate(currentRefreshRate)
-                                    // Use the existing PTS pacer with at most 5 ms
+                                    // Use the existing PTS pacer with at most 8 ms
                                     // extra wait for native low-latency gaming. No
                                     // extra VSync listener or software frame queue.
                                     val paced=(balanced || gamingPace) && !compatibility && !runtimeFallback
                                     val available=budget.pacingBudget(captureAge,now-m.firstPacketNs)
-                                    val remaining=if(gamingPace)minOf(available,5_000_000L) else available
+                                    val remaining=if(gamingPace)minOf(available,8_000_000L) else available
                                     wantsFilmPhase=balanced && paced && pacer.estimatedFps in 23f..31f
                                     val phase=if(wantsFilmPhase)DecoderRecoveryPolicy.filmPhase(pacer.estimatedFps,currentRefreshRate,filmVsyncNs) else 0L
                                     val proposed=pacer.target(now,sourcePts,phase,paced,late,remaining)
@@ -592,7 +592,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(ask || networkLoss || pressure) {
                     // Recovery and parity feedback are immediate. An isolated lost
                     // frame is not sufficient evidence of sustained congestion.
-                    requestKey(networkLoss,ask,pressure,networkLoss)
+                    requestKey(networkLoss,ask,pressure,false)
                     if(ask){firstRecovery=false;lastRequest=now;idrRequests++}
                     networkLoss=false;pressure=false
                 }
