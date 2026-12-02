@@ -53,7 +53,7 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         private var authThread: Thread? = null
         @Volatile private var device: UsbDevice? = null
         private var permissionRequested = false
-        private var authAttempted = false
+        @Volatile private var nextAuthAt = 0L
 
         fun start() {
             if (manager == null) return
@@ -65,7 +65,7 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                         val current = device
                         if (current != null && devices.none { it.deviceName == current.deviceName }) {
                             disconnect()
-                            device = null; permissionRequested = false; authAttempted = false
+                            device = null; permissionRequested = false; nextAuthAt = 0L
                             if (streaming && runner === this) lost()
                         }
                         if (device == null) device = devices.firstOrNull()
@@ -77,17 +77,20 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                                     val pi = PendingIntent.getBroadcast(app, selected.deviceId,
                                         Intent(app.packageName + ".USB_PERMISSION").setPackage(app.packageName),
                                         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-                                    runCatching { manager.requestPermission(selected, pi) }
+                                    runCatching { manager.requestPermission(selected, pi) }.onFailure {
+                                        permissionRequested = false
+                                        Log.w("UDP-RDP", "USB permission request failed", it)
+                                    }
                                 }
-                            } else if (host == null && !authAttempted && authThread?.isAlive != true) {
-                                authAttempted = true
+                            } else if (host == null && SystemClock.elapsedRealtime() >= nextAuthAt && authThread?.isAlive != true) {
+                                nextAuthAt = SystemClock.elapsedRealtime() + 5000L
                                 authenticate(selected)
                             }
                         }
                         val h = host
                         if (h != null && ready && !h.alive) {
                             disconnect()
-                            authAttempted = false
+                            nextAuthAt = 0L
                             if (streaming && runner === this) lost()
                         } else if (h != null && ready) {
                             maintain(h, UsbTunnel.CONTROL, advertise || streaming || state.keepControl, ::control)
@@ -117,6 +120,7 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                     if (!ready || host !== h || !active.get()) {
                         h?.close()
                         if (host === h) { host = null; ready = false }
+                        nextAuthAt = SystemClock.elapsedRealtime() + 5000L
                     }
                 }
             }

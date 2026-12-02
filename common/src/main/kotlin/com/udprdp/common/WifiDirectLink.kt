@@ -72,6 +72,8 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     private var groupName:String?=null
     private var connecting=false
     private var invited=false
+    private var inviteAttempts=0
+    private var nextInviteAt=0L
     private var releasing=false
     private var deadline=0L
     private var peer:Tv?=null
@@ -279,13 +281,19 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             if(!binding.valid()) { fail("Wi-Fi Direct: конфликт подсетей или P2P недоступен");return@requestGroupInfo }
             if(!receiver) {
                 if(!group.isGroupOwner){fail("Wi-Fi Direct: неверная роль группы");return@requestGroupInfo}
-                if(connecting && !invited) {
+                if(connecting && !invited && SystemClock.elapsedRealtime()>=nextInviteAt) {
                     val selected=peer ?: return@requestGroupInfo
-                    invited=true
+                    invited=true;inviteAttempts++
                     val config=WifiP2pConfig().apply { deviceAddress=selected.ip.removePrefix("p2p:");wps.setup=WpsInfo.PBC }
-                    handshake=Discovery(app,false){tv->main.post { acceptBeacon(tv) }}.also { it.start(lan=false,directRoute=binding) }
+                    if(handshake==null)handshake=Discovery(app,false){tv->main.post { acceptBeacon(tv) }}.also { it.start(lan=false,directRoute=binding) }
                     runCatching { m.connect(ch,config,action({},{
-                        if(connecting && gen==epoch)fail("Телевизор не принял Wi-Fi Direct ($it)")
+                        if(connecting && gen==epoch) {
+                            if((it==WifiP2pManager.ERROR || it==WifiP2pManager.BUSY) && inviteAttempts<3) {
+                                invited=false;nextInviteAt=SystemClock.elapsedRealtime()+1500L
+                                Log.w(TAG,"P2P invite retry $inviteAttempts: $it")
+                                runCatching { m.discoverPeers(ch,action()) }
+                            } else fail("Не удалось отправить приглашение Wi-Fi Direct ($it)")
+                        }
                     })) }.onFailure { fail("Ошибка приглашения Wi-Fi Direct") }
                 }
             } else if(!busy && handshake==null) {
@@ -354,7 +362,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         callback?.invoke(null,message)
     }
     private fun clearGroup() {
-        groupName=null;connecting=false;invited=false;releasing=false;inStream=false
+        groupName=null;connecting=false;invited=false;inviteAttempts=0;nextInviteAt=0L;releasing=false;inStream=false
         peerAddress=null;peer=null;routeBinding=null;frequency=0;streamLost=null
     }
     private fun release() {

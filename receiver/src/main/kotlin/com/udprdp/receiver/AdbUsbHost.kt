@@ -113,7 +113,7 @@ internal class AdbUsbHost(
         val cmd = b.int; val a = b.int; val id = b.int; val size = b.int; val crc = b.int; val magic = b.int
         if (magic != cmd.inv() || size !in 0..MAX) throw IOException("Invalid ADB header")
         val data = if (size == 0) ByteArray(0) else requireNotNull(readUsb(size, false))
-        if (version == 0x01000000 && cmd != CNXN && crc != checksum(data)) throw IOException("ADB checksum mismatch")
+        if (version == 0x01000000 && cmd != CNXN && !(cmd == AUTH && crc == 0 && VERSION >= 0x01000001) && crc != checksum(data)) throw IOException("ADB checksum mismatch")
         return Packet(cmd, a, id, data)
     }
 

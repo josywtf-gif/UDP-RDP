@@ -241,7 +241,7 @@ class MainActivity:Activity() {
             receiverError="Соединение Wi-Fi Direct потеряно";stopSession(false)
         }
         val draining=drainingSessions.get()>0
-        val idle=active.get() && !draining && session==null && !direct.reserved
+        val idle=active.get() && !draining && session==null && !direct.reserved && control?.isClosed==false && controlRoute==null
         val route=if(draining)null else if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
         syncControl(active.get() && !draining && (!direct.reserved || route!=null),route)
         usb.update(idle,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
@@ -386,11 +386,15 @@ class MainActivity:Activity() {
                         val id=j.optString("session")
                         if(drainingSessions.get()==0 && id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
                             (session==null || (session==id && peer==from))) {
-                            @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
-                            val answer=CodecNegotiation.answer(j,decoders).put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
+                            val answer=CodecNegotiation.answer(j,decoders)
+                            runCatching {
+                                @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
+                                answer.put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
+                            }
                             @Suppress("DEPRECATION") val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
                             if(!from.address.isLoopbackAddress && direct.peerAddress!=from.address.hostAddress && Build.VERSION.SDK_INT>=29 && wifi!=null && wifi.rxLinkSpeedMbps>0)answer.put("rxLinkMbps",wifi.rxLinkSpeedMbps)
                             runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
+                                .onFailure { android.util.Log.w("UDP-RDP","Capabilities reply failed",it) }
                         }
                         continue
                     }

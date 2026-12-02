@@ -241,11 +241,11 @@ class StreamService:Service() {
         Wire.socket(route=directRoute,peer=target).use { socket ->
             socket.soTimeout=120
             val buffer=ByteArray(2048)
-            val deadline=SystemClock.elapsedRealtime()+(if(usbSession)2500 else 1200)
+            val deadline=SystemClock.elapsedRealtime()+(if(usbSession)6000L else 4500L)
             var lastSend=0L
             while(active.get() && SystemClock.elapsedRealtime()<deadline) {
                 val now=SystemClock.elapsedRealtime()
-                if(now-lastSend>=250) { runCatching { Wire.send(socket,target,Wire.CONTROL,query) };lastSend=now }
+                if(now-lastSend>=250) { runCatching { Wire.send(socket,target,Wire.CONTROL,query) }.onFailure { android.util.Log.w("UDP-RDP","Capabilities request failed",it) };lastSend=now }
                 val packet=DatagramPacket(buffer,buffer.size)
                 try { socket.receive(packet) } catch(_:SocketTimeoutException) { continue } catch(_:java.io.IOException) { continue }
                 if(packet.address!=target || packet.port!=Wire.CONTROL)continue
@@ -272,7 +272,7 @@ class StreamService:Service() {
                 return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}")
             }
         }
-        error("Нет подтверждения совместимых видеорежимов от приёмника")
+        error("ТВ не ответил на запрос видеорежимов. Проверьте подключение и одинаковую версию UDP-RDP на обоих устройствах.")
     }
     private var pendingResize:Runnable?=null
     private fun debounceResize(w:Int,h:Int) {
