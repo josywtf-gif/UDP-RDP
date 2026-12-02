@@ -61,6 +61,7 @@ internal class AdbUsbHost(
     private val writeLock = Any()
     private val txHeader=ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
     private val emptyPayload=ByteArray(0)
+    private val rxHeader=ByteArray(24)
     private val streams = ConcurrentHashMap<Int, Stream>()
     private val nextId = AtomicInteger()
     @Volatile private var maxData = 4096
@@ -95,8 +96,8 @@ internal class AdbUsbHost(
         }
     }
 
-    private fun readUsb(size: Int, idle: Boolean): ByteArray? {
-        val data = ByteArray(size)
+    private fun readUsb(size: Int, idle: Boolean, data:ByteArray=ByteArray(size)): ByteArray? {
+        require(data.size==size)
         var offset = 0
         while (offset < size && alive) {
             val n = connection.bulkTransfer(input, data, offset, minOf(16384, size-offset), if (idle && offset == 0) 1000 else 2500)
@@ -111,11 +112,11 @@ internal class AdbUsbHost(
     }
 
     private fun receive(): Packet? {
-        val header = readUsb(24, true) ?: return null
+        val header = readUsb(24, true,rxHeader) ?: return null
         val b = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
         val cmd = b.int; val a = b.int; val id = b.int; val size = b.int; val crc = b.int; val magic = b.int
         if (magic != cmd.inv() || size !in 0..MAX) throw IOException("Invalid ADB header")
-        val data = if (size == 0) ByteArray(0) else requireNotNull(readUsb(size, false))
+        val data = if (size == 0) emptyPayload else requireNotNull(readUsb(size, false))
         if (version == 0x01000000 && cmd != CNXN && !(cmd == AUTH && crc == 0 && VERSION >= 0x01000001) && crc != checksum(data)) throw IOException("ADB checksum mismatch")
         return Packet(cmd, a, id, data)
     }

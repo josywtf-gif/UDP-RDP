@@ -229,6 +229,7 @@ class StreamService:Service() {
         }
         return result
     }
+    private fun connectionKind()=when { usbSession->"usb";directRoute!=null->"direct";else->"lan" }
     private fun negotiate(w:Int,h:Int):Negotiated {
         val available=offers(w,h)
         check(available.isNotEmpty()) { "Источник: ни один аппаратный AVC/HEVC кодер не поддерживает ${w}×${h} с выбранными FPS и битрейтом, включая совместимые размеры. Попробуйте меньший FPS." }
@@ -237,13 +238,13 @@ class StreamService:Service() {
         val modes=org.json.JSONArray()
         available.forEach { modes.put(it.mode.json()) }
         val query=Wire.control("capabilities",session,org.json.JSONObject().put("wire",Wire.VERSION)
-            .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("modes",modes))
+            .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("connection",connectionKind()).put("modes",modes))
         Wire.socket(route=directRoute,peer=target).use { socket ->
             socket.soTimeout=120
             val buffer=ByteArray(4096)
             val deadline=SystemClock.elapsedRealtime()+(if(usbSession)6000L else 4500L)
             var lastSend=0L
-            var requests=0;var received=0;var wrongEndpoint=0;var rejected=0;var sendErrors=0
+            var requests=0;var received=0;var wrongEndpoint=0;var rejected=0;var sendErrors=0;var busyReplies=0
             while(active.get() && SystemClock.elapsedRealtime()<deadline) {
                 val now=SystemClock.elapsedRealtime()
                 if(now-lastSend>=250) { requests++;runCatching { Wire.send(socket,target,Wire.CONTROL,query) }.onFailure { sendErrors++;android.util.Log.w("UDP-RDP","Capabilities request failed",it) };lastSend=now }
@@ -254,8 +255,14 @@ class StreamService:Service() {
                 val reply=Wire.parse(buffer,packet.length)
                 if(reply==null){rejected++;continue}
                 if(reply.optString("session")!=session || reply.optString("type")!="capabilitiesAck" ||
-                    reply.optString("nonce")!=nonce || reply.optInt("wire")!=Wire.VERSION ||
-                    reply.optInt("capSchema")!=CodecNegotiation.SCHEMA){rejected++;continue}
+                    reply.optString("nonce")!=nonce){rejected++;continue}
+                if(reply.optString("connection",connectionKind())!=connectionKind()){wrongEndpoint++;continue}
+                when(reply.optString("status")) {
+                    "busy"->{busyReplies++;continue}
+                    "incompatible"->error("Версии UDP-RDP несовместимы. Обновите оба приложения.")
+                    "wrongRoute"->error("Приёмник отклонил запрос: неверный способ подключения")
+                }
+                if(reply.optInt("wire")!=Wire.VERSION || reply.optInt("capSchema")!=CodecNegotiation.SCHEMA){rejected++;continue}
                 val accepted=reply.optJSONArray("accepted") ?: continue
                 val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
                 val acceptedIndices=available.indices.filter { it in indices }
@@ -274,7 +281,8 @@ class StreamService:Service() {
                 }
                 return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}")
             }
-            sessionReport?.noteEncoder("Capabilities timeout: target=$target:${Wire.CONTROL}; requests=$requests; received=$received; wrongEndpoint=$wrongEndpoint; rejected=$rejected; sendErrors=$sendErrors; bytes=${query.size}",generation)
+            sessionReport?.noteEncoder("Capabilities timeout: target=$target:${Wire.CONTROL}; requests=$requests; received=$received; wrongEndpoint=$wrongEndpoint; rejected=$rejected; sendErrors=$sendErrors; busy=$busyReplies; connection=${connectionKind()}; bytes=${query.size}",generation)
+            if(busyReplies>0)error("Телевизор занят предыдущей трансляцией. Завершите её и повторите подключение.")
         }
         error("ТВ не ответил на запрос видеорежимов. Проверьте подключение и одинаковую версию UDP-RDP на обоих устройствах.")
     }
@@ -1260,7 +1268,7 @@ class StreamService:Service() {
                         lastStats=now
                     }
                     if(now-lastStart>=250) {
-                        val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
+                        val msg=current.json().put("connection",connectionKind()).put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
                             .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",if(usbSession)0 else AudioPacketFec.VERSION).put("audioOpus",OpusPacket.VERSION)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }

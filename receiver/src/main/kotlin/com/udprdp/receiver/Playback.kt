@@ -288,7 +288,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val inputTimes=HashMap<Long,Long>()
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
-                val gamingPace=spec.isNativeUdp && low && !balanced
+                val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
                 val pacer=FramePacer(spec.fps,refreshRate)
 
                  val surfaceTimeline=SurfaceTimeline()
@@ -346,7 +346,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     // of headroom inside the shared age budget. No extra queue.
                                     val paced=(balanced || gamingPace) && !compatibility && !runtimeFallback
                                     val available=budget.pacingBudget(captureAge,now-m.firstPacketNs)
-                                    val gamePhase=spec.isNativeUdp && spec.fps>=50 &&
+                                    val gamePhase=(spec.isNativeUdp || spec.transport=="tcp") && spec.fps>=50 &&
                                         (pacer.estimatedFps==0f || pacer.estimatedFps>=50f) &&
                                         VideoPresentationPolicy.matchesRefresh(spec.fps,currentRefreshRate)
                                     wantsDisplayPhase=paced && (gamePhase || (balanced && pacer.estimatedFps in 23f..31f))
@@ -538,7 +538,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 synchronized(epoch) {
                     consumeInputReset()
                     if(!waitingKey)firstRecovery=true
-                    waitingKey=true;awaitingKey=true;pendingResync=true;networkLoss=true
+                    waitingKey=true;awaitingKey=true;pendingResync=true;networkLoss=spec.transport!="tcp"
                 }
             }
             var lastSourceDrops=sourceDrops
@@ -589,9 +589,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(recoveryRequested.getAndSet(false))recover()
                 synchronized(epoch) { consumeInputReset() }
                 val now=SystemClock.elapsedRealtime()
-                val retryMs=if(spec.isNativeUdp)600L else 300L
+                val retryMs=when { spec.transport=="tcp"->750L;spec.isNativeUdp->600L;else->300L }
                 val ask=waitingKey && (lastRequest==0L || now-lastRequest>=retryMs ||
-                    (firstRecovery && (!spec.isNativeUdp || now-lastRequest>=250L)))
+                    (firstRecovery && (spec.transport=="legacy" || now-lastRequest>=250L)))
                 if(ask || networkLoss || pressure) {
                     // Recovery and parity feedback are immediate. An isolated lost
                     // frame is not sufficient evidence of sustained congestion.

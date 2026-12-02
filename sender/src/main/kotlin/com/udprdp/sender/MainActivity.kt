@@ -348,7 +348,7 @@ class MainActivity: Activity() {
         prefs.edit().putInt("connection_method_v1",connectionMode).remove("wifi_direct").apply()
         renderConnectionMethods()
     }
-    private fun canChangeConnection() = !StreamService.running && !StreamService.cleaningUp && !captureRequested && !direct.reserved && pendingUntil<=SystemClock.elapsedRealtime()
+    private fun canChangeConnection() = !StreamService.running && !StreamService.cleaningUp && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
     private fun renderConnectionMethods(anchor:View?=null) {
         connectionCards.forEachIndexed { index,card ->
             val selected=index==connectionMode
@@ -1038,7 +1038,7 @@ class MainActivity: Activity() {
         // A USB selection alone opens the discovery listener. An explicitly
         // retained USB session survives projection consent and Activity.onStop.
         UsbSenderBridge.activity(idle && isUsb)
-        val lan=idle && !isDirect && !isUsb && !direct.reserved
+        val lan=idle && !isDirect && !isUsb
         if(lan!=lanBrowse) {
             lanBrowse=lan
             if(lan) {
@@ -1154,6 +1154,7 @@ class MainActivity: Activity() {
                 if(isDestroyed){direct.cancelSender();return@connect}
                 if(ip==null) {
                     captureRequested=false;pendingAddress=null
+                    android.util.Log.w("UDP-RDP","Wi-Fi Direct connection failed: $error")
                     Toast.makeText(this,error ?: "Wi-Fi Direct недоступен",Toast.LENGTH_LONG).show()
                     refreshConnection()
                 } else {

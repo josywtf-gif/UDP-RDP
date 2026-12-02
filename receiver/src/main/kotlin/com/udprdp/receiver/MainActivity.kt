@@ -247,7 +247,7 @@ class MainActivity:Activity() {
         val draining=drainingSessions.get()>0
         val idle=active.get() && !draining && session==null && control?.isClosed==false
         val route=if(draining || (session!=null && !sessionDirect))null else if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
-        syncControl(active.get() && !draining)
+        syncControl(active.get())
         syncDirectControl(active.get() && !draining && route!=null,route)
         usb.update(idle,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
         if(idle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null || drainingSessions.get()>0};start() }
@@ -397,11 +397,24 @@ class MainActivity:Activity() {
                     // The P2P socket is address-bound. Never classify LAN by remote IP alone;
                     // identical peer addresses can exist on separate interfaces.
                     val arrivedUs=System.nanoTime()/1000
+                    val kind=when { route!=null->"direct";usb.isPeer(from)->"usb";else->"lan" }
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
-                        if(drainingSessions.get()==0 && id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
-                            (session==null || (session==id && sessionControl===s && peer?.address==from.address))) {
-                            val answer=CodecNegotiation.answer(j,decoders)
+                        if(id.isBlank() || j.optString("nonce").isBlank())continue
+                        val status=when {
+                            j.optString("connection",kind)!=kind->"wrongRoute"
+                            j.optInt("wire")!=Wire.VERSION || j.optInt("capSchema")!=CodecNegotiation.SCHEMA->"incompatible"
+                            drainingSessions.get()!=0 || (session!=null && (session!=id || sessionControl!==s || peer?.address!=from.address))->"busy"
+                            else->"ok"
+                        }
+                        if(status!="ok"){
+                            val answer=org.json.JSONObject().put("nonce",j.optString("nonce")).put("status",status)
+                                .put("connection",j.optString("connection",kind)).put("wire",Wire.VERSION).put("capSchema",CodecNegotiation.SCHEMA)
+                            runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
+                            continue
+                        }
+                        run {
+                            val answer=CodecNegotiation.answer(j,decoders).put("status","ok").put("connection",kind)
                             runCatching {
                                 @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
                                 answer.put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
@@ -421,6 +434,7 @@ class MainActivity:Activity() {
                         }
                         continue
                     }
+                    if(j.optString("type")=="start" && j.optString("connection",kind)!=kind)continue
                     handler.post { if(active.get() && (if(route==null)control===s else directControl===s)) onControl(j,from,arrivedUs,s,route) }
                 }
             } catch(e:Exception) {

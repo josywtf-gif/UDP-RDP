@@ -75,6 +75,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     private var inviteAttempts=0
     private var nextInviteAt=0L
     private var inviteScanPending=false
+    private var inviteScanSerial=0
     private var releasing=false
     private var deadline=0L
     private var peer:Tv?=null
@@ -286,6 +287,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                     val selected=peer ?: return@requestGroupInfo
                     if(inviteScanPending)return@requestGroupInfo
                     inviteScanPending=true
+                    val scan=++inviteScanSerial
                     nextInviteAt=SystemClock.elapsedRealtime()+2000L
                     // Creating an autonomous group can invalidate supplicant's peer cache.
                     // Discover again on the formed group before attempting an invitation.
@@ -295,9 +297,9 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                         Log.d(TAG,"Peer refresh before invite: $it")
                     })) }
                     main.postDelayed({
-                        if(gen==epoch && connecting && !invited && channel===ch) {
+                        if(gen==epoch && scan==inviteScanSerial && connecting && !invited && channel===ch) {
                             runCatching { m.requestPeers(ch) { peers ->
-                                if(gen!=epoch || !connecting || invited || channel!==ch)return@requestPeers
+                                if(gen!=epoch || scan!=inviteScanSerial || !connecting || invited || channel!==ch)return@requestPeers
                                 inviteScanPending=false
                                 if(peers.deviceList.none { it.deviceAddress.equals(mac,true) }) {
                                     Log.d(TAG,"Selected TV not yet present in P2P peer cache")
@@ -315,7 +317,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                                 })) }.onFailure { fail("Ошибка приглашения Wi-Fi Direct") }
                             } }.onFailure { inviteScanPending=false }
                             // Do not wait forever for a vendor requestPeers callback.
-                            main.postDelayed({if(gen==epoch && connecting)inviteScanPending=false},1500)
+                            main.postDelayed({if(gen==epoch && scan==inviteScanSerial && connecting)inviteScanPending=false},1500)
                         }
                     },750)
                 }
@@ -388,7 +390,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         callback?.invoke(null,message)
     }
     private fun clearGroup() {
-        groupName=null;connecting=false;invited=false;inviteAttempts=0;nextInviteAt=0L;inviteScanPending=false;releasing=false;inStream=false
+        groupName=null;connecting=false;invited=false;inviteAttempts=0;nextInviteAt=0L;inviteScanPending=false;inviteScanSerial++;releasing=false;inStream=false
         peerAddress=null;peer=null;routeBinding=null;frequency=0;streamLost=null
     }
     private fun release() {

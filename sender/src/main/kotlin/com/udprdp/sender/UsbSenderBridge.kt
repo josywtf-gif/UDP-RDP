@@ -93,6 +93,7 @@ internal object UsbSenderBridge {
             val input = DataInputStream(remote.getInputStream())
             val output = DataOutputStream(remote.getOutputStream())
             val peer = java.util.concurrent.atomic.AtomicReference<InetSocketAddress?>()
+            val negotiation = java.util.concurrent.atomic.AtomicReference<Pair<String,InetSocketAddress>?>()
             val open = AtomicBoolean(true)
             val id=java.util.UUID.randomUUID().toString()
             controlId = id
@@ -109,8 +110,12 @@ internal object UsbSenderBridge {
                                 }
                             }
                             UsbTunnel.BUSY -> { tv = null; lastBeacon = 0L }
-                            UsbTunnel.DATAGRAM -> peer.get()?.takeIf { retainedConnection==id }?.let {
-                                if (m.bytes.isNotEmpty()) Wire.send(udp, it.address, it.port, m.bytes)
+                            UsbTunnel.DATAGRAM -> if(retainedConnection==id && m.bytes.isNotEmpty()) {
+                                val reply=Wire.parse(m.bytes,m.bytes.size)
+                                val destination=if(reply?.optString("type")=="capabilitiesAck")
+                                    negotiation.get()?.takeIf { it.first==reply.optString("nonce") }?.second
+                                else peer.get()
+                                destination?.let { Wire.send(udp,it.address,it.port,m.bytes) }
                             }
                         }
                     }
@@ -126,7 +131,9 @@ internal object UsbSenderBridge {
                     if (!p.address.isLoopbackAddress || retainedConnection!=id) continue
                     val j = Wire.parse(b, p.length) ?: continue
                     if (j.optString("type") !in listOf("capabilities","start","probe","stop")) continue
-                    peer.set(InetSocketAddress(p.address, p.port))
+                    val endpoint=InetSocketAddress(p.address,p.port)
+                    if(j.optString("type")=="capabilities")negotiation.set(j.optString("nonce") to endpoint)
+                    else peer.set(endpoint)
                     UsbTunnel.write(output, UsbTunnel.DATAGRAM, b, p.length)
                 }
             } finally {
@@ -171,7 +178,7 @@ internal object UsbSenderBridge {
                     UsbTunnel.prepare(local);local.soTimeout=250
                     val input = local.getInputStream()
                     val output = remote.getOutputStream()
-                    val buffer = ByteArray(16 * 1024)
+                    val buffer = ByteArray(64 * 1024)
                     while (alive.get() && !remote.isClosed) {
                         val n = try { input.read(buffer) } catch (_: SocketTimeoutException) { continue }
                         if (n < 0) break
