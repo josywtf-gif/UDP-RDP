@@ -60,7 +60,7 @@ class StreamService:Service() {
     @Volatile private var usbSession=false
     private var usbLease=0L
     private var usbConnectionId:String?=null
-    @Volatile private var lanRoute:P2pRoute?=null
+    @Volatile private var lanRoute:LocalRoute?=null
     private fun mediaRoute()=lanRoute
     private var routeCheckedAt=0L
     private val sourceWatch=object:Runnable {
@@ -434,7 +434,7 @@ class StreamService:Service() {
         }
         return START_NOT_STICKY
     }
-    private fun checkWirelessReady(target:InetAddress,route:P2pRoute) {
+    private fun checkWirelessReady(target:InetAddress,route:LocalRoute) {
         val id=UUID.randomUUID().toString()
         val kind=connectionKind()
         val query=Wire.control("ready",id,org.json.JSONObject().put("wire",Wire.VERSION).put("connection",kind))
@@ -1644,7 +1644,7 @@ class StreamService:Service() {
         // Restore the phone's size/DPI only after the capture has stopped.
         if(fittedController!=null)main.post { fittedController.close() }
         // A new connection must not inherit the previous encoder, audio
-        // capture, socket or delayed group release, even if a driver is slow.
+        // capture or socket, even if a driver is slow.
         thread(name="stream-final-cleanup",isDaemon=true) {
             oldThread?.join()
             oldAudioThread?.join()

@@ -12,7 +12,7 @@ import java.net.NetworkInterface
  * Older kernels may reject SO_BINDTODEVICE. In that case only a unique
  * subnet with a verified kernel route is allowed; overlapping routes fail
  * closed instead of silently sending through the router. */
-class P2pRoute(val local: Inet4Address, val interfaceName: String) {
+class LocalRoute(val local: Inet4Address, val interfaceName: String) {
     companion object {
         internal fun overlappingSubnets(a:ByteArray,aBits:Int,b:ByteArray,bBits:Int):Boolean =
             aBits in 1..32 && bBits in 1..32 && sameSubnet(a,b,minOf(aBits,bBits))
@@ -72,7 +72,7 @@ object LanRoute {
         Regex("(?i)(wlan|swlan|wifi|ap|softap|sap|eth|en)[a-z0-9_.-]*").matches(name) &&
             !name.contains("p2p",true)
 
-    fun candidates(context:Context,previous:P2pRoute?=null):List<P2pRoute> {
+    fun candidates(context:Context,previous:LocalRoute?=null):List<LocalRoute> {
         val addresses=linkedSetOf<Pair<Inet4Address,String>>()
         val excluded=mutableSetOf<String>()
         runCatching {
@@ -104,10 +104,10 @@ object LanRoute {
             }
         }
         return addresses.map { (ip,iface) ->
-            previous?.takeIf { it.local==ip && it.interfaceName==iface } ?: P2pRoute(ip,iface)
+            previous?.takeIf { it.local==ip && it.interfaceName==iface } ?: LocalRoute(ip,iface)
         }.filter { it.valid() }
     }
 
-    fun find(context:Context, peer:InetAddress?=null, previous:P2pRoute?=null):P2pRoute? =
+    fun find(context:Context, peer:InetAddress?=null, previous:LocalRoute?=null):LocalRoute? =
         candidates(context,previous).firstOrNull { it.valid(peer) }
 }

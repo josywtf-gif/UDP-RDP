@@ -23,7 +23,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:P2pRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},private val error:(Throwable)->Unit) {
     private val active=AtomicBoolean(false)
     private val renderLock=ReentrantLock()
     @Volatile var ready=false; private set

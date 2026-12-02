@@ -55,13 +55,13 @@ class MainActivity:Activity() {
         @Volatile var socket:DatagramSocket?=null
         val epoch=java.util.concurrent.atomic.AtomicInteger()
         var requested=false // main thread
-        var route:P2pRoute?=null // main thread
+        var route:LocalRoute?=null // main thread
     }
     private val lanControl=ControlSlot(ControlKind.LAN)
     private val usbControl=ControlSlot(ControlKind.USB)
     @Volatile private var sessionControl:DatagramSocket?=null
     private val controlLock=Any()
-    private var sessionRoute:P2pRoute?=null
+    private var sessionRoute:LocalRoute?=null
     private val controlDecoders by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         runCatching { CodecNegotiation.hardware(false) }.getOrDefault(emptyList())
     }
@@ -344,14 +344,14 @@ class MainActivity:Activity() {
         updateBeaconPulse()
         update.requestFocus()
     }
-    private fun syncControl(slot:ControlSlot,enabled:Boolean,route:P2pRoute?=null) {
+    private fun syncControl(slot:ControlSlot,enabled:Boolean,route:LocalRoute?=null) {
         if(enabled==slot.requested && route===slot.route)return
         if(slot.kind==ControlKind.LAN) { discovery?.stop();discovery=null }
         slot.requested=enabled;slot.route=route
         val token=synchronized(controlLock) { slot.socket?.close();slot.socket=null;slot.epoch.incrementAndGet() }
         if(enabled)startControl(slot,token,route)
     }
-    private fun startControl(slot:ControlSlot,token:Int,route:P2pRoute?) {
+    private fun startControl(slot:ControlSlot,token:Int,route:LocalRoute?) {
         val epoch=slot.epoch
         val kind=slot.kind.tag
         thread(name="receiver-control-$kind") {
@@ -476,7 +476,7 @@ class MainActivity:Activity() {
         val worker=if(kind=="telemetry"||kind=="videoDiag")telemetryWorker else replyWorker
         if(!worker.isShutdown)worker.execute { if(!s.isClosed && session==id && peer==p)runCatching { Wire.send(s,p.address,p.port,bytes) } }
     }
-    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:P2pRoute?,kind:ControlKind) {
+    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:LocalRoute?,kind:ControlKind) {
         val id=j.optString("session")
         if(id.isBlank()) return
         if(from.address.isLoopbackAddress && !usb.isPeer(from))return

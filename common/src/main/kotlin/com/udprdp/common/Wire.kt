@@ -20,7 +20,7 @@ object Wire {
     const val CONFIG = 2
     const val END = 4
     const val DISCONTINUITY = 16 // independent reference-chain start
-    fun socket(port: Int = 0, route: P2pRoute? = null, peer: InetAddress? = null,
+    fun socket(port: Int = 0, route: LocalRoute? = null, peer: InetAddress? = null,
                bindLocal:InetAddress?=null): DatagramSocket {
         require(route==null || bindLocal==null) { "A socket must have exactly one explicit route" }
         val socket=DatagramSocket(null)

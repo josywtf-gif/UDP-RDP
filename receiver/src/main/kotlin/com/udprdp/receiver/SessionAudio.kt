@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 
 /** Audio is session-scoped, not decoder-scoped. The RX worker only receives
  * and copies PCM; the renderer is the sole owner of AudioTrack. */
-class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,private val route:P2pRoute?=null) {
+class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,private val route:LocalRoute?=null) {
     @Volatile var fecEnabled=false
     @Volatile var opusEnabled=false
     @Volatile private var opusFailed=false

@@ -46,7 +46,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             }) }
         }
     }
-    fun start(lanBinding:P2pRoute?=null) {
+    fun start(lanBinding:LocalRoute?=null) {
         if (!active.compareAndSet(false,true)) return
         val generation=epoch.incrementAndGet()
         runCatching { multicast?.setReferenceCounted(false); multicast?.acquire() }
@@ -66,9 +66,9 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                 val s = Wire.socket(Wire.DISCOVERY).apply { broadcast=true;soTimeout=200 }
                 // Broadcast reception needs a wildcard bind on some Android stacks.
                 // All LAN transmissions use a separate source-bound socket.
-                fun lanRoutes():List<P2pRoute> = if(lanBinding!=null)listOf(lanBinding) else LanRoute.candidates(context)
+                fun lanRoutes():List<LocalRoute> = if(lanBinding!=null)listOf(lanBinding) else LanRoute.candidates(context)
                 fun routedToPeer(peer:InetAddress):Boolean=lanRoutes().any { it.valid(peer) }
-                fun sendLan(route:P2pRoute,target:InetAddress,msg:ByteArray) {
+                fun sendLan(route:LocalRoute,target:InetAddress,msg:ByteArray) {
                     runCatching { Wire.socket(route=route).use { tx ->
                         tx.broadcast=true;Wire.send(tx,target,Wire.DISCOVERY,msg)
                     } }.onFailure { Log.d("UDP-RDP","LAN discovery send ${route.interfaceName}: "+it.message) }
@@ -85,16 +85,16 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     if (now - last >= 1000) {
                         last = now
                         if(!quietWhen()) {
-                                val routes=lanRoutes()
-                                routes.forEach { route ->
-                                    val targets=runCatching {
-                                        NetworkInterface.getByName(route.interfaceName)?.interfaceAddresses.orEmpty()
-                                            .filter { it.address==route.local }.mapNotNull { it.broadcast }
-                                    }.getOrDefault(emptyList())
-                                    targets.forEach { sendLan(route,it,msg) }
-                                    if(!receiver)candidates.values.distinct().take(16).filter { route.valid(it) }
-                                        .forEach { sendLan(route,it,msg) }
-                                }
+                            val routes=lanRoutes()
+                            routes.forEach { route ->
+                                val targets=runCatching {
+                                    NetworkInterface.getByName(route.interfaceName)?.interfaceAddresses.orEmpty()
+                                        .filter { it.address==route.local }.mapNotNull { it.broadcast }
+                                }.getOrDefault(emptyList())
+                                targets.forEach { sendLan(route,it,msg) }
+                                if(!receiver)candidates.values.distinct().take(16).filter { route.valid(it) }
+                                    .forEach { sendLan(route,it,msg) }
+                            }
                         }
                     }
                     val p = DatagramPacket(data,data.size)
