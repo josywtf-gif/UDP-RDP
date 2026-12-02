@@ -55,6 +55,10 @@ class MainActivity:Activity() {
     }
     private var receiverOptions=ReceiverOptions()
     @Volatile private var control:DatagramSocket?=null
+    @Volatile private var directControl:DatagramSocket?=null
+    @Volatile private var sessionControl:DatagramSocket?=null
+    private val directEpoch=java.util.concurrent.atomic.AtomicInteger()
+    private var directRequested=false
     private val controlLock=Any()
     private var controlRequested=false
     private var controlRoute:P2pRoute?=null
@@ -241,9 +245,10 @@ class MainActivity:Activity() {
             receiverError="Соединение Wi-Fi Direct потеряно";stopSession(false)
         }
         val draining=drainingSessions.get()>0
-        val idle=active.get() && !draining && session==null && !direct.reserved && control?.isClosed==false && controlRoute==null
-        val route=if(draining)null else if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
-        syncControl(active.get() && !draining && (!direct.reserved || route!=null),route)
+        val idle=active.get() && !draining && session==null && control?.isClosed==false
+        val route=if(draining || (session!=null && !sessionDirect))null else if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
+        syncControl(active.get() && !draining,null)
+        syncDirectControl(active.get() && !draining && route!=null,route)
         usb.update(idle,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
         if(idle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null || drainingSessions.get()>0};start() }
         else if(!idle){discovery?.stop();discovery=null}
@@ -254,7 +259,7 @@ class MainActivity:Activity() {
     }
     override fun onStop() {
         active.set(false);stopSession(true)
-        handler.removeCallbacks(watchdog);syncControl(false,null)
+        handler.removeCallbacks(watchdog);syncControl(false,null);syncDirectControl(false,null)
         discovery?.stop();discovery=null
         if(!closingSession){direct.closeReceiver();directListening=false;usb.stop()}
         replyWorker.queue.clear();telemetryWorker.queue.clear()
@@ -357,35 +362,43 @@ class MainActivity:Activity() {
         update.requestFocus()
     }
     private fun syncControl(enabled:Boolean,route:P2pRoute?) {
-        if(enabled==controlRequested && route===controlRoute)return
-        controlRequested=enabled;controlRoute=route
+        if(enabled==controlRequested)return
+        controlRequested=enabled
         val token=synchronized(controlLock) { control?.close();control=null;controlEpoch.incrementAndGet() }
-        if(!enabled)return
-        startControl(token,route)
+        if(enabled)startControl(token,null)
+    }
+    private fun syncDirectControl(enabled:Boolean,route:P2pRoute?) {
+        if(enabled==directRequested && route===controlRoute)return
+        directRequested=enabled;controlRoute=route
+        val token=synchronized(controlLock) { directControl?.close();directControl=null;directEpoch.incrementAndGet() }
+        if(enabled && route!=null)startControl(token,route)
     }
     private fun startControl(token:Int,route:P2pRoute?) {
-        thread(name="receiver-control") {
+        val epoch=if(route==null)controlEpoch else directEpoch
+        thread(name=if(route==null)"receiver-control-lan" else "receiver-control-p2p") {
             var local:DatagramSocket?=null
             try {
                 val s=Wire.socket(Wire.CONTROL,route)
                 local=s
                 synchronized(controlLock) {
-                    if(!active.get() || controlEpoch.get()!=token)return@thread
-                    control=s
+                    if(!active.get() || epoch.get()!=token)return@thread
+                    if(route==null)control=s else directControl=s
                 }
                 val b=ByteArray(4096)
                 val decoders=runCatching { CodecNegotiation.hardware(false) }.getOrDefault(emptyList())
-                while(active.get() && controlEpoch.get()==token && !s.isClosed) {
+                while(active.get() && epoch.get()==token && !s.isClosed) {
                     val p=DatagramPacket(b,b.size)
                     try { s.receive(p) } catch(_:SocketTimeoutException) { continue } catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50);continue }
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
                     if(from.address.isLoopbackAddress && !usb.isPeer(from))continue
+                    if(route!=null && (from.address.hostAddress!=direct.peerAddress || !route.valid(from.address)))continue
+                    if(route==null && !from.address.isLoopbackAddress && direct.peerAddress==from.address.hostAddress && direct.validRoute(from.address.hostAddress ?: ""))continue
                     val arrivedUs=System.nanoTime()/1000
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
                         if(drainingSessions.get()==0 && id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
-                            (session==null || (session==id && peer?.address==from.address))) {
+                            (session==null || (session==id && sessionControl===s && peer?.address==from.address))) {
                             val answer=CodecNegotiation.answer(j,decoders)
                             runCatching {
                                 @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
@@ -400,20 +413,20 @@ class MainActivity:Activity() {
                     }
                     if(j.optString("type")=="probe") {
                         val id=session; val current=spec
-                        if(id!=null && peer==from && j.optString("session")==id && j.optInt("wire")==Wire.VERSION && current!=null && j.optInt("generation")==current.generation) {
+                        if(id!=null && sessionControl===s && peer==from && j.optString("session")==id && j.optInt("wire")==Wire.VERSION && current!=null && j.optInt("generation")==current.generation) {
                             val answer=Wire.control("probeAck",id,org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("id",j.optLong("id")).put("t0",j.optLong("t0")).put("t1",arrivedUs))
                             runCatching { Wire.send(s,from.address,from.port,answer) }
                         }
                         continue
                     }
-                    handler.post { if(active.get() && control===s) onControl(j,from,arrivedUs) }
+                    handler.post { if(active.get() && (if(route==null)control===s else directControl===s)) onControl(j,from,arrivedUs,s,route) }
                 }
             } catch(e:Exception) {
-                if(active.get() && controlEpoch.get()==token) android.util.Log.e("UDP-RDP","Control socket",e)
+                if(active.get() && epoch.get()==token) android.util.Log.e("UDP-RDP","Control socket",e)
             } finally {
                 local?.close()
                 handler.postDelayed({
-                    if(active.get() && controlEpoch.get()==token && controlRequested){controlRequested=false;syncBeacons()}
+                    if(active.get() && epoch.get()==token){if(route==null)controlRequested=false else directRequested=false;syncBeacons()}
                 },1000)
             }
         }
@@ -429,35 +442,35 @@ class MainActivity:Activity() {
         super.onDestroy()
     }
     private fun reply(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
-        val s=control ?: return; val p=peer ?: return; val id=session ?: return
+        val s=sessionControl ?: return; val p=peer ?: return; val id=session ?: return
         val bytes=Wire.control(kind,id,extra)
         val worker=if(kind=="telemetry"||kind=="videoDiag")telemetryWorker else replyWorker
         if(!worker.isShutdown)worker.execute { if(!s.isClosed && session==id && peer==p)runCatching { Wire.send(s,p.address,p.port,bytes) } }
     }
-    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long) {
+    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:P2pRoute?) {
         val id=j.optString("session")
         if(id.isBlank()) return
         if(from.address.isLoopbackAddress && !usb.isPeer(from))return
         if(id==rejected) {
-            if(from==rejectedPeer && j.optString("type")=="start") rejectedStop?.let { bytes -> control?.let { socket -> thread { runCatching { Wire.send(socket,from.address,from.port,bytes) } } } }
+            if(from==rejectedPeer && j.optString("type")=="start") rejectedStop?.let { bytes -> thread { runCatching { Wire.send(socket,from.address,from.port,bytes) } } }
             return
         }
         if(drainingSessions.get()>0)return
-        if(session!=null && (session!=id || peer!=from)) return
+        if(session!=null && (session!=id || peer!=from || sessionControl!==socket)) return
         if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
         if(j.optString("type")!="start") return
         val next=StreamSpec.from(j) ?: return
         val now=SystemClock.elapsedRealtime()
         if(session==null) {
             val directPeer=direct.peerAddress
-            if(direct.reserved && (directPeer==null || directPeer!=from.address.hostAddress || !direct.validRoute(directPeer)))return
-            sessionUsb=usb.isPeer(from)
+            if(route!=null && (directPeer==null || directPeer!=from.address.hostAddress || !route.valid(from.address)))return
+            sessionUsb=route==null && usb.isPeer(from)
             if(sessionUsb && next.transport!="tcp") { sessionUsb=false;return }
-            sessionDirect=!sessionUsb && direct.reserved && directPeer==from.address.hostAddress
-            sessionRoute=if(sessionDirect)direct.routeFor(directPeer) else null
+            sessionDirect=route!=null
+            sessionRoute=route
             if(sessionDirect && (sessionRoute==null || sessionRoute!==controlRoute)) { sessionDirect=false;sessionRoute=null;return }
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
-            session=id; peer=from; spec=next
+            session=id; peer=from; spec=next;sessionControl=socket
             direct.receiverBusy(true);syncBeacons()
             runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
             presentationRetryUsed=false;presentationMismatchSince=0L
@@ -710,7 +723,7 @@ class MainActivity:Activity() {
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
         val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
-        playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null
+        playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null;sessionControl=null
         sessionDirect=false;sessionUsb=false;sessionRoute=null
         syncBeacons()
         val pending=java.util.concurrent.atomic.AtomicInteger(3)
@@ -723,21 +736,22 @@ class MainActivity:Activity() {
         if(oldAudio!=null)oldAudio.close(done) else done()
         if(notification!=null)thread(name="stop-notify-join",isDaemon=true){notification.join();done()} else done()
     }
-    private fun finishSessionDrain(token:Long) {
-        if(!usb.mediaIdle()) { handler.postDelayed({finishSessionDrain(token)},50);return }
+    private fun finishSessionDrain(token:Long,started:Long=SystemClock.elapsedRealtime()) {
+        if(!usb.mediaIdle()) {
+            if(SystemClock.elapsedRealtime()-started>=3000L)usb.abortMedia()
+            handler.postDelayed({finishSessionDrain(token,started)},50);return
+        }
         closingUsb=false;usb.update(false,false)
         if(active.get())direct.receiverBusy(false) else {
             direct.closeReceiver();directListening=false;usb.stop()
         }
-        fun complete() {
-            if(direct.reserved){handler.postDelayed({complete()},100);return}
-            closingSession=false;drainingSessions.decrementAndGet()
-            if(active.get() && !isDestroyed) {
-                ensureDirectListening();syncBeacons()
-                if(session==null && playbackToken==token)showHome()
-            }
+        // P2P teardown remains quarantined in WifiDirectLink; it must not
+        // block unrelated LAN/USB after the actual media workers have drained.
+        closingSession=false;drainingSessions.decrementAndGet()
+        if(active.get() && !isDestroyed) {
+            ensureDirectListening();syncBeacons()
+            if(session==null && playbackToken==token)showHome()
         }
-        complete()
     }
     @Deprecated("Legacy Back callback for TV remotes")
     override fun onBackPressed() {

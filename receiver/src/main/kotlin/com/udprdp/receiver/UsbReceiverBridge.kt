@@ -32,6 +32,7 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         state=State(idle,usbSession,keepControl)
     }
     @Synchronized fun mediaIdle():Boolean = runner?.mediaIdle()!=false
+    @Synchronized fun abortMedia() { runner?.abortMedia() }
     @Synchronized fun stop() {
         state=State(false,false)
         val old = runner; runner = null
@@ -49,6 +50,12 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         private val channels = ConcurrentHashMap<Int, AdbUsbHost.Stream>()
         private val workers = ConcurrentHashMap<Int, Thread>()
         @Volatile private var videoLocal:Socket?=null
+        private val aborting=AtomicBoolean(false)
+        fun abortMedia() {
+            if(aborting.compareAndSet(false,true))thread(name="usb-media-abort",isDaemon=true) {
+                try { disconnect() } finally { aborting.set(false) }
+            }
+        }
         fun mediaIdle() = workers[UsbTunnel.AUDIO]?.isAlive!=true && workers[UsbTunnel.VIDEO]?.isAlive!=true
         private var authThread: Thread? = null
         @Volatile private var device: UsbDevice? = null

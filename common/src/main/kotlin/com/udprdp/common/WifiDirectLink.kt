@@ -240,7 +240,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             runCatching { m.createGroup(ch,config,action({
                 if(epoch==attempt && connecting)inspect()
             },{
-                if(epoch==attempt && connecting)fail("Не удалось создать группу Wi-Fi Direct 5 ГГц ($it)")
+                if(epoch==attempt && connecting)fail("Не удалось создать группу Wi-Fi Direct 5 ГГц ($it): системный отказ создания группы")
             })) }.onFailure { fail("Создание Wi-Fi Direct не поддерживается") }
             tick()
         } }.onFailure { fail("Не удалось проверить Wi-Fi Direct") }
@@ -415,7 +415,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         fun verify() {
             if(gen!=epoch || !releasing)return
             val attempt=++attempts
-            if(attempt==13)Log.w(TAG,"Group teardown not yet confirmed: $owned")
+            if(attempt==13)Log.w(TAG,"Group teardown not yet confirmed: $owned; LAN and USB remain independent")
             val currentChannel=channel ?: if(open())channel else null
             if(currentChannel!=null)runCatching {
                 manager.requestGroupInfo(currentChannel) { current ->

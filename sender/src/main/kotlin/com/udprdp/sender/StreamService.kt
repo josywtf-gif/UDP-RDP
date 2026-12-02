@@ -240,7 +240,7 @@ class StreamService:Service() {
             .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("modes",modes))
         Wire.socket(route=directRoute,peer=target).use { socket ->
             socket.soTimeout=120
-            val buffer=ByteArray(2048)
+            val buffer=ByteArray(4096)
             val deadline=SystemClock.elapsedRealtime()+(if(usbSession)6000L else 4500L)
             var lastSend=0L
             var requests=0;var received=0;var wrongEndpoint=0;var rejected=0;var sendErrors=0
@@ -538,7 +538,7 @@ class StreamService:Service() {
         val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false)
         val nativeLow=i.getStringExtra("transport") in listOf("native","native_smooth") &&
             i.getBooleanExtra("low",true) && i.getBooleanExtra("realtime",true)
-        val preferredRate=if(wantsHeadroom)fps*2 else if(nativeLow)fps*3/2 else fps
+        val preferredRate=if(wantsHeadroom)fps*2 else if(nativeLow || (usbSession && i.getBooleanExtra("low",true)))fps*3/2 else fps
         val requestedOperatingRate=if(preferredRate>fps &&
             runCatching { vc.areSizeAndRateSupported(width,height,preferredRate.toDouble()) }.getOrDefault(false)) preferredRate else fps
         var configuredOperatingRate=requestedOperatingRate
@@ -551,7 +551,7 @@ class StreamService:Service() {
             setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,fps.toFloat()+1f)
             // Native streaming does not need synthetic repeats of a static screen.
             // Avoid feeding potentially old timestamps back through the source age guard.
-            if(i.getStringExtra("transport") in listOf("tcp","legacy"))
+            if(i.getStringExtra("transport")=="legacy")
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
             setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,i.getFloatExtra("key",10f))
             val mode=if(i.getBooleanExtra("cbr",true)) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
@@ -571,7 +571,7 @@ class StreamService:Service() {
         // it. No vendor library, per-frame calls or extra processing stages.
         val vendorLatencyKey="vendor.qti-ext-enc-low-latency.enable"
         val tryVendorLatency=Build.VERSION.SDK_INT>=31 && i.getBooleanExtra("low",true) &&
-            i.getStringExtra("transport") in listOf("native","native_smooth") &&
+            (usbSession || i.getStringExtra("transport") in listOf("native","native_smooth")) &&
             (info.name.startsWith("c2.qti.") || info.name.startsWith("c2.qcom.") || info.name.startsWith("OMX.qcom."))
         var vendorLatencyConfigured=false
         fun configureAttempt(async:Boolean,allowVendor:Boolean):MediaCodec {
@@ -701,7 +701,7 @@ class StreamService:Service() {
             !captureVisible || videoCongested || health.severeWindows<SourceHealthMonitor.RECOVERY_WINDOWS) return
         val now=SystemClock.elapsedRealtime()
         if(attachedAtMs<=0L || now-attachedAtMs<3000L) return
-        if(sourceRecoveryCount>=2 || (lastSourceRecoveryMs>0L && now-lastSourceRecoveryMs<30_000L)) {
+        if(sourceRecoveryCount>=4 || (lastSourceRecoveryMs>0L && now-lastSourceRecoveryMs<6_000L)) {
             if(sourceRecoveryNoticeMs==0L || now-sourceRecoveryNoticeMs>=10_000L) {
                 sourceRecoveryNoticeMs=now
                 sessionReport?.noteEncoder("SourceRecovery suppressed: budget/cooldown; attempts=$sourceRecoveryCount",gen)
@@ -710,8 +710,10 @@ class StreamService:Service() {
         }
         sourceRecoveryCount++
         lastSourceRecoveryMs=now
-        // The log shows negligible callback delay during source degradation.
-        // Do not change the codec API based on timestamp age alone.
+        // First retry preserves the negotiated API; recurring stale output
+        // is a reason to try the other hardware codec API, not lower quality.
+        if(sourceRecoveryCount>=2)asyncRejected=true
+        if(sourceRecoveryCount>=3)vendorLatencyRejected=true
         sessionReport?.noteEncoder("SourceRecovery attempt=$sourceRecoveryCount; old=${health.old}/${health.valid}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; asyncNext=${!asyncRejected && options?.getBooleanExtra("asyncEncoder",true)==true}",gen)
         runCatching { reconfigure(sourceW,sourceH,"source_age_recovery") }.onFailure { fail(it) }
     }
@@ -734,7 +736,8 @@ class StreamService:Service() {
         var syncOutstanding=false
         val legacy=currentSpec.transport=="legacy"
         val budget=PipelineBudget(currentSpec.fps)
-        val guardEnabled=currentSpec.isNativeUdp || usbSession
+        val reliableTcp=currentSpec.transport=="tcp"
+        val guardEnabled=currentSpec.isNativeUdp || reliableTcp
         val sourceHealth=SourceHealthMonitor()
         var startupRecoveryCheckAt=0L
         val reportEnabled=sessionReport!=null
@@ -792,7 +795,7 @@ class StreamService:Service() {
                     if(unit.epoch!=workerEpoch) { workerEpoch=unit.epoch; workerNeedsKey=true }
                     val key=unit.flags and Wire.KEY!=0
                     if(workerNeedsKey && !key) { sourceDrops.incrementAndGet();waitingKeyDrops.incrementAndGet();continue }
-                    if(start-unit.queuedNs>budget.recoverySendAgeLimit(key,catchUp(start)) && !legacy) {
+                    if(start-unit.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(key,catchUp(start)) else budget.recoverySendAgeLimit(key,catchUp(start))) && !legacy) {
                         if(adaptive)rateFailure.set(true)
                         val discarded=1+recoverSend(unit.epoch)
                         sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
@@ -812,7 +815,7 @@ class StreamService:Service() {
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
                     val sent=try {
                         if(native!=null) {
-                            val remaining=if(guardEnabled)budget.nativeSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else 0
+                            val remaining=if(reliableTcp)budget.tcpSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else if(guardEnabled)budget.nativeSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else 0
                             (!guardEnabled || remaining>0) && native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,
                                 unit.payload.buffer,unit.payload.size,actualBitrate,fecLevel,videoCongested || smoothPackets,remaining)
                         }
@@ -926,7 +929,7 @@ class StreamService:Service() {
                     (!guardEnabled || firstSourceOutputGeneration==currentSpec.generation ||
                         (attachedAtMs>0 && now-attachedAtMs>=350)) &&
                     (!guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),pendingKeyEpoch.get()==sendEpoch.get(),videoCongested,needsKey && !syncOutstanding)) &&
-                    SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get(),pressure=videoCongested)) {
+                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get(),pressure=videoCongested))) {
                     requestSync.getAndSet(false)
                     val lossRequest=confirmedLossSync.getAndSet(false)
                     syncOutstanding=runCatching { codecCall("requestIDR") { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) } }.isSuccess
@@ -1050,7 +1053,7 @@ class StreamService:Service() {
                         }
                         val catchingUp=catchUp(enqueueNs)
                         val limit=if(catchingUp)budget.recoveryQueueCapacity else 3
-                        if((oldest!=null && enqueueNs-oldest.queuedNs>budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp)) ||
+                        if((oldest!=null && enqueueNs-oldest.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp) else budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp))) ||
                             sendQueue.size()>=limit || !sendQueue.offer(unit)) {
                             if(adaptive)rateFailure.set(true)
                             needsKey=true;syncOutstanding=false;requestSync.set(true)
@@ -1358,7 +1361,7 @@ class StreamService:Service() {
                                         if(j.optBoolean("networkLoss"))confirmedLossSync.set(true)
                                         else requestSync.set(true)
                                     }
-                                    if(j.optBoolean("networkLoss")) link.loss(now)
+                                    if(j.optBoolean("networkLoss") && current.isNativeUdp) link.loss(now)
                                     if(j.optBoolean("fecPressure")) fecPressure.set(true)
                                     // Decoder overload is recovered by the decoder/IDR path, not network pressure.
                                 }

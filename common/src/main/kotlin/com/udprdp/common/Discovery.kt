@@ -94,7 +94,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     if (!receiver && j.optString("type") == (if(lan)"beacon" else "directBeacon") && routedToPeer(p.address))
                         found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue,j.optString("directId")))
                 }
-            } catch (_: Exception) {} finally { local?.close() }
+            } catch (e: Exception) { if(active.get() && epoch.get()==generation)android.util.Log.w("UDP-RDP","Discovery socket failed",e) } finally { local?.close() }
         }
     }
     fun stop() {

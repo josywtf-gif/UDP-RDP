@@ -11,6 +11,11 @@ object SyncRequestPolicy {
         if(lastRequest>0L && now-lastRequest<(if(pressure)750L else 450L))return false
         return lastSent<=0L || now-lastSent>=(if(pressure)450L else 250L)
     }
+    /** Reliable transport has no packet-loss repair; coalesce decoder resets. */
+    fun reliableAllowed(now:Long,lastRequest:Long,lastKeyOutput:Long,needsKey:Boolean,outstanding:Boolean):Boolean {
+        if(lastRequest>0L && now-lastRequest<(if(outstanding)750L else if(needsKey)300L else 750L))return false
+        return needsKey || lastKeyOutput==Long.MIN_VALUE || now-lastKeyOutput>=500L
+    }
     fun allowed(now:Long,lastRequest:Long,lastKeyOutput:Long,needsKey:Boolean,outstanding:Boolean,nativeUdp:Boolean,confirmedLoss:Boolean=false,pressure:Boolean=false):Boolean {
         if(!nativeUdp)return now-lastRequest>=(if(outstanding)500L else 60L)
         // A new IDR can be the largest burst in the entire stream. During proven

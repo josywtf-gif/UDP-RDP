@@ -20,6 +20,14 @@ class PipelineBudget(fps:Int) {
         val native=if(key)120_000_000L else 45_000_000L
         return (minOf(native,total-ageNs.coerceAtLeast(0)).coerceAtLeast(0)/1000).toInt()
     }
+    // TCP cannot abandon part of an AU and continue the same byte stream.
+    // Give keyframes a separate bounded deadline, without enlarging UDP queues.
+    fun tcpQueueAgeLimit(key:Boolean,recovering:Boolean):Long =
+        if(key || recovering)120_000_000L else sendQueueNs
+    fun tcpSendBudgetUs(key:Boolean,recovering:Boolean,ageNs:Long):Int {
+        val total=if(key || recovering)180_000_000L else 75_000_000L
+        return (minOf(if(key)150_000_000L else 60_000_000L,total-ageNs.coerceAtLeast(0)).coerceAtLeast(0)/1000).toInt()
+    }
     // Optional work should not consume the remainder of an already old AU.
     fun canPrepare(key:Boolean,ageNs:Long):Boolean=ageNs in 0..sendAgeLimit(key)/2
     val decodeQueueNs=(period*3).coerceIn(25_000_000L,50_000_000L)
