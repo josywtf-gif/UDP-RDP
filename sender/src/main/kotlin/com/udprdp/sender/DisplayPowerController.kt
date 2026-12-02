@@ -32,7 +32,7 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
     private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"console-display") }
     private val token=Binder()
     private val args=Shizuku.UserServiceArgs(ComponentName(app,DisplayPowerService::class.java))
-        .daemon(true).processNameSuffix("display_power").version(4)
+        .daemon(true).processNameSuffix("display_power").version(5)
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false

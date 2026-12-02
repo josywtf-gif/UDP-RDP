@@ -10,7 +10,7 @@ import kotlin.system.exitProcess
 /** Privileged Shizuku service. Only fixed display commands are exposed.
  * Original overrides (including rotation mode) are retained until cleanup. */
 class DisplayPowerService : IDisplayPowerService.Stub() {
-    private data class Snapshot(val size:String,val density:String,val rotation:List<String>,val fixed:String)
+    private data class Snapshot(val size:String,val density:String,val rotation:List<String>,val fixed:String,val ignoreOrientation:String?)
     private var owner:IBinder?=null
     private var original:Snapshot?=null
     private data class Brightness(val level:String,val mode:String,val timeout:String)
@@ -110,22 +110,25 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         val rotationArgs=rotation.split(Regex("\\s+"))
         if(rotation!="free" && !(rotationArgs.size==2 && rotationArgs[0]=="lock" && (rotationArgs[1].toIntOrNull() ?: -1) in 0..3))return "Неподдерживаемый режим поворота"
         if(fixed !in setOf("default","disabled","enabled","enabled_if_no_auto_rotation"))return "Неподдерживаемая настройка ориентации"
+        val ignoreOrientation=wm("get-ignore-orientation-request")?.let { Regex("ignoreOrientationRequest (true|false)").find(it)?.groupValues?.get(1) }
         val originalBrightness=snapshotBrightness() ?: return "Не удалось прочитать настройки яркости"
         if(!acquire(token))return "Не удалось связать режим консоли с трансляцией"
         brightness=originalBrightness
-        original=Snapshot(overrideSize ?: "reset",overrideDpi ?: "reset",rotationArgs,fixed)
+        original=Snapshot(overrideSize ?: "reset",overrideDpi ?: "reset",rotationArgs,fixed,ignoreOrientation)
         val native=physical.split('x').map { it.toInt() }
         val portrait=native[0]<native[1]
         val size=if(portrait)"${profile.height}x${profile.width}" else "${profile.width}x${profile.height}"
         val angle=if(portrait)"1" else "0"
-        val ok=wm("size",size)!=null && wm("density",profile.density.toString())!=null &&
-            wm("user-rotation","lock",angle)!=null && wm("fixed-to-user-rotation","enabled")!=null
+        // Fix display rotation before geometry and HOME are changed, not afterwards.
+        val ok=(ignoreOrientation!="true" || wm("set-ignore-orientation-request","false")!=null) &&
+            wm("fixed-to-user-rotation","enabled")!=null && wm("user-rotation","lock",angle)!=null &&
+            wm("size",size)!=null && wm("density",profile.density.toString())!=null
         if(!ok) {
             if(restoreAll())clearOwner()
             return "Прошивка отклонила параметры консольного дисплея"
         }
         home=Home(user,previousHome,consolePackage)
-        if(!setHome(user,consolePackage)) {
+        if(!setHome(user,consolePackage) || wm("user-rotation","lock",angle)==null) {
             if(restoreAll())clearOwner()
             return "Android не разрешил назначить UDP-RDP домашним экраном"
         }
@@ -149,11 +152,12 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         // Do not short circuit: attempt each independent restoration.
         val sizeOk=wm("size",snapshot.size)!=null
         val dpiOk=wm("density",snapshot.density)!=null
+        val ignoreOk=snapshot.ignoreOrientation==null || wm("set-ignore-orientation-request",snapshot.ignoreOrientation)!=null
         val fixedOk=wm("fixed-to-user-rotation",snapshot.fixed)!=null
         val rotationOk=wm("user-rotation",*snapshot.rotation.toTypedArray())!=null
         val sizeRestored=wm("size")?.let { value(it,"Override size:") ?: "reset" }==snapshot.size
         val densityRestored=wm("density")?.let { value(it,"Override density:") ?: "reset" }==snapshot.density
-        if(sizeOk && dpiOk && fixedOk && rotationOk && sizeRestored && densityRestored)original=null
+        if(sizeOk && dpiOk && ignoreOk && fixedOk && rotationOk && sizeRestored && densityRestored)original=null
         else Log.e("UDP-RDP","Console display restoration incomplete")
         return homeOk && displayOk && original==null
     }

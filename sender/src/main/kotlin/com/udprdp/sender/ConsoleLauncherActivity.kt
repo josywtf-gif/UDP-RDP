@@ -7,6 +7,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.content.pm.ActivityInfo
+import android.view.animation.DecelerateInterpolator
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.Typeface
@@ -36,7 +38,24 @@ class ConsoleLauncherActivity:Activity() {
         fun openIntent(context:Context)=Intent(context,ConsoleLauncherActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
-    private enum class Page { HOME, PROFILE, LIBRARY, WALLPAPERS }
+    private enum class Page { HOME, LIBRARY, WALLPAPERS, AVATARS }
+    private enum class Drawer { PROFILE, APPEARANCE }
+    private data class Avatar(val id:String,val label:String,val icon:Int,val color:Int)
+    private val avatars=listOf(
+        Avatar("profile","Профиль",R.drawable.console_profile,0xFF79D7AE.toInt()),
+        Avatar("gamepad","Геймпад",R.drawable.console_gamepad,0xFF79D7AE.toInt()),
+        Avatar("bolt","Молния",R.drawable.console_avatar_bolt,0xFFE9C47A.toInt()),
+        Avatar("star","Звезда",R.drawable.console_avatar_star,0xFFA8BDF0.toInt()),
+        Avatar("shield","Щит",R.drawable.console_avatar_shield,0xFFB4A3E5.toInt())
+    )
+    private var avatarId="profile"
+    private var shell:FrameLayout?=null
+    private var content:LinearLayout?=null
+    private var drawer:Drawer?=null
+    private var drawerLayer:FrameLayout?=null
+    private var drawerPanel:LinearLayout?=null
+    private val drawerControls=mutableListOf<View>()
+    private var drawerReturnFocus:View?=null
     private data class App(val component:ComponentName,val title:String) {
         val pkg:String get()=component.packageName
     }
@@ -46,6 +65,7 @@ class ConsoleLauncherActivity:Activity() {
     private var seenSession=false
     private var inactiveSince=0L
     private var resumed=false
+    private var waitingForLandscape=false
     private var lastStick=0L
     private var stickDirection=0
     private var headerStatus:TextView?=null
@@ -74,6 +94,7 @@ class ConsoleLauncherActivity:Activity() {
                     leaveInactiveHome();return
                 }
             }
+            if(waitingForLandscape && (resources.configuration.orientation==Configuration.ORIENTATION_LANDSCAPE || StreamService.consoleReady))render(prefs.getString("last_tile_v1",null))
             updateStatus()
             main.postDelayed(this,1500L)
         }
@@ -81,21 +102,25 @@ class ConsoleLauncherActivity:Activity() {
 
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
+        requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         seenSession=sessionActive()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         theme=ConsoleTheme.fromId(prefs.getString("wallpaper_v1",null))
+        avatarId=prefs.getString("avatar_v1","profile") ?: "profile"
         pinned=readPinned()
         installed=apps()
         immersive();render(prefs.getString("last_tile_v1",null))
     }
     override fun onNewIntent(intent:Intent) {
         super.onNewIntent(intent);setIntent(intent)
+        requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         dialog?.dismiss();dialog=null
         installed=apps();pinned=readPinned()
         page=Page.HOME;render(prefs.getString("last_tile_v1",null))
     }
     override fun onResume() {
         super.onResume();resumed=true;immersive()
+        if(requestedOrientation!=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE)requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         if(seenSession && !sessionActive() && !holdsHome()){finish();return}
         main.removeCallbacks(refresh);main.post(refresh)
         updateAnimation()
@@ -111,10 +136,12 @@ class ConsoleLauncherActivity:Activity() {
     }
     override fun onConfigurationChanged(config:Configuration) {
         super.onConfigurationChanged(config)
-        val focus=currentFocus?.tag as? String
+        val oldDrawer=drawer
+        val focus=if(oldDrawer==null)currentFocus?.tag as? String else drawerReturnFocus?.tag as? String
         libraryOffset=libraryScroll?.scrollY ?: libraryOffset
         dialog?.dismiss();dialog=null
         render(focus);immersive()
+        if(oldDrawer!=null && !waitingForLandscape)showDrawer(oldDrawer,false)
     }
     override fun onWindowFocusChanged(hasFocus:Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -190,26 +217,29 @@ class ConsoleLauncherActivity:Activity() {
         if(savePinned(items)){libraryOffset=offset;render(app.pkg)}
     }
     private fun tileBackground(fill:Int=theme.tileColor,selected:Boolean=false)=StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed),Ui.shape(this@ConsoleLauncherActivity,theme.focusColor,8,Ui.mint))
-        addState(intArrayOf(android.R.attr.state_focused),Ui.shape(this@ConsoleLauncherActivity,fill,8,Ui.mint).apply { setStroke(dp(3),Ui.mint) })
-        addState(intArrayOf(),Ui.shape(this@ConsoleLauncherActivity,fill,8,if(selected)Ui.mint else null))
+        addState(intArrayOf(android.R.attr.state_pressed),Ui.shape(this@ConsoleLauncherActivity,theme.focusColor,16,Ui.mint))
+        addState(intArrayOf(android.R.attr.state_focused),Ui.shape(this@ConsoleLauncherActivity,fill,16,Ui.mint).apply { setStroke(dp(3),Ui.mint) })
+        addState(intArrayOf(),Ui.shape(this@ConsoleLauncherActivity,fill,16,if(selected)Ui.mint else Ui.outline))
+        setExitFadeDuration(120)
     }
-    private fun register(view:View,key:String,onClick:()->Unit) {
+    private fun register(view:View,key:String,inDrawer:Boolean=false,onClick:()->Unit) {
         view.id=View.generateViewId();view.tag=key
         view.isClickable=true;view.isFocusable=true;view.isFocusableInTouchMode=true
         view.setOnClickListener { onClick() }
         view.setOnFocusChangeListener { v,focused ->
             if(focused) {
                 preferredFocus=v
-                if(page==Page.HOME && appTag.containsKey(v))prefs.edit().putString("last_tile_v1",key).apply()
+                if(!inDrawer && page==Page.HOME && appTag.containsKey(v))prefs.edit().putString("last_tile_v1",key).apply()
             }
         }
-        controls.add(view)
+        (if(inDrawer)drawerControls else controls).add(view)
     }
+    private fun activeControls()=if(drawer!=null)drawerControls else controls
     private fun ensureFocus():View? {
-        currentFocus?.takeIf { it.isEnabled && it in controls }?.let { return it }
-        val target=preferredFocus?.takeIf { it.isAttachedToWindow && it.isEnabled && it.isShown }
-            ?: controls.firstOrNull { it.isAttachedToWindow && it.isEnabled && it.isShown }
+        val active=activeControls()
+        currentFocus?.takeIf { it.isEnabled && it in active }?.let { return it }
+        val target=preferredFocus?.takeIf { it in active && it.isAttachedToWindow && it.isEnabled && it.isShown }
+            ?: active.firstOrNull { it.isAttachedToWindow && it.isEnabled && it.isShown }
         return target?.takeIf { it.requestFocus() }
     }
     private fun moveFocus(direction:Int) {
@@ -222,22 +252,119 @@ class ConsoleLauncherActivity:Activity() {
             else -> View.NO_ID
         }
         val target=if(explicit!=View.NO_ID)findViewById<View>(explicit) else from.focusSearch(direction)
-        target?.takeIf { it in controls && it.isEnabled && it.isShown }?.let {
+        target?.takeIf { it in activeControls() && it.isEnabled && it.isShown }?.let {
             if(it.requestFocus())it.requestRectangleOnScreen(Rect(0,0,it.width,it.height),false)
         }
     }
-    private fun profile():View=LinearLayout(this).apply {
-        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
-        setPadding(dp(8),dp(4),dp(12),dp(4))
+    private fun avatar()=avatars.firstOrNull { it.id==avatarId } ?: avatars.first()
+    private fun avatarView(option:Avatar,size:Int)=ImageView(this).apply {
+        setImageResource(option.icon);scaleType=ImageView.ScaleType.FIT_CENTER
+        if(option.id!="profile" && option.id!="gamepad")setColorFilter(option.color)
+        background=Ui.shape(this@ConsoleLauncherActivity,Ui.field,100,Ui.outline)
+        setPadding(dp(size/5),dp(size/5),dp(size/5),dp(size/5))
+        importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+    private fun profile():View=FrameLayout(this).apply {
+        setPadding(dp(4),dp(4),dp(4),dp(4))
         descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        background=tileBackground(Color.TRANSPARENT)
-        addView(ImageView(this@ConsoleLauncherActivity).apply {
-            setImageResource(R.drawable.console_profile);scaleType=ImageView.ScaleType.FIT_CENTER
-            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        },LinearLayout.LayoutParams(dp(42),dp(42)))
-        addView(text("Профиль",16f,Color.WHITE,true),LinearLayout.LayoutParams(-2,-2).apply { leftMargin=dp(10) })
+        background=Ui.pressOverlay(this@ConsoleLauncherActivity,26)
+        addView(avatarView(avatar(),44),FrameLayout.LayoutParams(dp(44),dp(44),Gravity.CENTER))
         contentDescription="Профиль пользователя"
-        register(this,"profile") { navigate(if(page==Page.PROFILE)Page.HOME else Page.PROFILE) }
+        register(this,"profile") { showDrawer(Drawer.PROFILE) }
+    }
+    private fun drawerItem(key:String,label:String,action:()->Unit):View=TextView(this).apply {
+        text=label;textSize=17f;setTextColor(Color.WHITE)
+        gravity=Gravity.CENTER_VERTICAL;setPadding(dp(18),0,dp(14),0)
+        typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+        background=Ui.itemBackground(this@ConsoleLauncherActivity)
+        register(this,key,true,action)
+    }
+    private fun showDrawer(next:Drawer,animate:Boolean=true) {
+        val host=shell ?: return
+        val wasOpen=drawer!=null
+        if(!wasOpen)drawerReturnFocus=currentFocus?.takeIf { it in controls } ?: profileButton
+        drawerPanel?.animate()?.cancel()
+        drawerLayer?.let { it.animate().cancel();host.removeView(it) }
+        drawerControls.clear();drawer=next;stickDirection=0
+        content?.descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        val layer=FrameLayout(this)
+        drawerLayer=layer
+        val scrim=View(this).apply {
+            setBackgroundColor(0x70000000);setOnClickListener { closeDrawer() }
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        layer.addView(scrim,FrameLayout.LayoutParams(-1,-1))
+        val panel=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(dp(16),dp(16),dp(16),dp(14))
+            background=Ui.shape(this@ConsoleLauncherActivity,Ui.panel,22,Ui.outline)
+            isClickable=true
+            descendantFocusability=ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        drawerPanel=panel
+        val header=LinearLayout(this).apply {
+            orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+            addView(avatarView(avatar(),48),LinearLayout.LayoutParams(dp(48),dp(48)))
+            addView(text(if(next==Drawer.PROFILE)"Профиль" else "Оформление",22f,Color.WHITE,true),
+                LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(12) })
+        }
+        panel.addView(header,LinearLayout.LayoutParams(-1,dp(52)))
+        val items=if(next==Drawer.PROFILE)listOf(
+            drawerItem("library","Библиотека") { navigate(Page.LIBRARY) },
+            drawerItem("appearance","Оформление") { showDrawer(Drawer.APPEARANCE) },
+            drawerItem("stop","Завершить трансляцию") { confirmStop() }
+        ) else listOf(
+            drawerItem("wallpapers","Обои") { navigate(Page.WALLPAPERS) },
+            drawerItem("avatars","Иконка пользователя") { navigate(Page.AVATARS) },
+            drawerItem("back","Назад") { showDrawer(Drawer.PROFILE) }
+        )
+        val list=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        items.forEachIndexed { index,item ->
+            list.addView(item,LinearLayout.LayoutParams(-1,dp(48)).apply { topMargin=dp(4) })
+            item.nextFocusUpId=items.getOrNull(index-1)?.id ?: item.id
+            item.nextFocusDownId=items.getOrNull(index+1)?.id ?: item.id
+            item.nextFocusLeftId=item.id;item.nextFocusRightId=item.id
+        }
+        val scroll=ScrollView(this).apply {
+            isVerticalScrollBarEnabled=false;isFillViewport=false
+            descendantFocusability=ViewGroup.FOCUS_AFTER_DESCENDANTS
+            addView(list,FrameLayout.LayoutParams(-1,-2))
+        }
+        panel.addView(scroll,LinearLayout.LayoutParams(-1,0,1f).apply { topMargin=dp(8) })
+        panel.addView(text("A  Выбрать     B  Назад",12f,Ui.muted))
+        val width=minOf(dp(310),(host.width.takeIf { it>0 } ?: resources.displayMetrics.widthPixels)*3/4)
+        layer.addView(panel,FrameLayout.LayoutParams(width,-1,Gravity.START).apply {
+            topMargin=dp(10);bottomMargin=dp(10);leftMargin=dp(10)
+        })
+        host.addView(layer,FrameLayout.LayoutParams(-1,-1))
+        preferredFocus=items.firstOrNull()
+        preferredFocus?.requestFocus()
+        panel.post { if(drawerPanel===panel)ensureFocus() }
+        if(animate && ValueAnimator.areAnimatorsEnabled()) {
+            scrim.alpha=0f
+            scrim.animate().alpha(1f).setDuration(200).start()
+            panel.alpha=0f
+            panel.translationX=if(wasOpen)-dp(12).toFloat() else -width.toFloat()
+            panel.animate().translationX(0f).alpha(1f).setDuration(240)
+                .setInterpolator(DecelerateInterpolator()).start()
+        }
+    }
+    private fun closeDrawer(animate:Boolean=true) {
+        val host=shell ?: return
+        val layer=drawerLayer ?: return
+        val panel=drawerPanel
+        val restore=drawerReturnFocus
+        drawer=null;drawerLayer=null;drawerPanel=null;drawerReturnFocus=null
+        drawerControls.clear();stickDirection=0
+        content?.descendantFocusability=ViewGroup.FOCUS_AFTER_DESCENDANTS
+        preferredFocus=restore?.takeIf { it in controls } ?: profileButton
+        preferredFocus?.requestFocus()
+        if(animate && ValueAnimator.areAnimatorsEnabled() && panel!=null) {
+            layer.getChildAt(0)?.setOnClickListener(null)
+            panel.animate().cancel()
+            panel.animate().translationX(-panel.width.toFloat()).setDuration(180).start()
+            layer.animate().alpha(0f).setDuration(180).withEndAction { host.removeView(layer) }.start()
+        } else host.removeView(layer)
     }
     private fun glyphTile(key:String,title:String,glyph:String,action:()->Unit):View=LinearLayout(this).apply {
         orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
@@ -247,7 +374,7 @@ class ConsoleLauncherActivity:Activity() {
         addView(text(glyph,42f,Ui.mint).apply { gravity=Gravity.CENTER },LinearLayout.LayoutParams(-1,0,1f))
         addView(text(title,17f,Color.WHITE,true).apply { gravity=Gravity.CENTER;maxLines=2 },LinearLayout.LayoutParams(-1,dp(42)))
         contentDescription=title
-        register(this,key,action)
+        register(this,key,onClick=action)
     }
     private fun appTile(app:App,library:Boolean):View=LinearLayout(this).apply {
         orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
@@ -301,23 +428,36 @@ class ConsoleLauncherActivity:Activity() {
     }
     private fun navigate(next:Page) {
         if(next==Page.LIBRARY && page!=Page.LIBRARY){installed=apps();libraryOffset=0}
+        closeDrawer(false)
         page=next
-        render(if(next==Page.HOME)prefs.getString("last_tile_v1",null) else null)
+        render(if(next==Page.HOME)prefs.getString("last_tile_v1",null) else null,true)
     }
-    private fun render(focusKey:String?=null) {
+    private fun render(focusKey:String?=null,animate:Boolean=false) {
+        closeDrawer(false)
         wallpaper?.setAnimating(false)
         controls.clear();appTag.clear();preferredFocus=null;profileButton=null;libraryScroll=null
+        waitingForLandscape=resources.configuration.orientation!=Configuration.ORIENTATION_LANDSCAPE && !StreamService.consoleReady
+        if(waitingForLandscape) {
+            headerStatus=null;content=null;wallpaper=null
+            val loading=FrameLayout(this).apply {
+                setBackgroundColor(Ui.ink)
+                addView(text("Подготовка консоли…",18f,Ui.muted),FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
+            }
+            shell=loading;setContentView(loading);return
+        }
         val root=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL
             setPadding(dp(28),dp(18),dp(28),dp(18))
             descendantFocusability=ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
         wallpaper=ConsoleWallpaper(theme)
-        root.background=wallpaper
+        val host=FrameLayout(this).apply { background=wallpaper }
+        shell=host;content=root
+        host.addView(root,FrameLayout.LayoutParams(-1,-1))
         val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
         val profile=profile()
         profileButton=profile
-        header.addView(profile,LinearLayout.LayoutParams(-2,dp(52)))
+        header.addView(profile,LinearLayout.LayoutParams(dp(52),dp(52)))
         header.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
         headerStatus=text("",13f,0xFFC9D2CD.toInt())
         header.addView(headerStatus,LinearLayout.LayoutParams(-2,-2))
@@ -334,23 +474,20 @@ class ConsoleLauncherActivity:Activity() {
                 root.addView(View(this),LinearLayout.LayoutParams(-1,0,0.12f))
                 root.addView(text("A  Выбрать     X  Убрать     ↑  Профиль     B  Завершить",13f,0xFFC9D2CD.toInt()))
             }
-            Page.PROFILE -> {
-                title(root,"Профиль")
-                horizontalTiles(root,listOf(
-                    glyphTile("library","Библиотека","▦") { navigate(Page.LIBRARY) },
-                    glyphTile("wallpapers","Обои","◈") { navigate(Page.WALLPAPERS) },
-                    glyphTile("stop","Завершить","⏻") { confirmStop() }
-                ),192,176)
-                root.addView(text("A  Выбрать     B  Назад",13f,0xFFC9D2CD.toInt()))
-            }
             Page.LIBRARY -> renderLibrary(root)
             Page.WALLPAPERS -> renderWallpapers(root)
+            Page.AVATARS -> renderAvatars(root)
         }
-        setContentView(root)
+        setContentView(host)
+        if(animate && ValueAnimator.areAnimatorsEnabled()) {
+            root.alpha=0.25f;root.translationX=dp(12).toFloat()
+            root.animate().alpha(1f).translationX(0f).setDuration(190).setInterpolator(DecelerateInterpolator()).start()
+        }
         val desired=controls.firstOrNull { it.tag==focusKey }
             ?: when(page) {
                 Page.HOME -> controls.firstOrNull { it!=profile }
                 Page.WALLPAPERS -> controls.firstOrNull { it.tag==theme.id }
+                Page.AVATARS -> controls.firstOrNull { it.tag==avatarId }
                 else -> controls.firstOrNull { it!=profile }
             } ?: profile
         preferredFocus=desired
@@ -417,6 +554,28 @@ class ConsoleLauncherActivity:Activity() {
         }
         horizontalTiles(root,tiles,184,158)
         root.addView(text("A  Применить     B  Назад",13f,0xFFC9D2CD.toInt()))
+    }
+    private fun renderAvatars(root:LinearLayout) {
+        title(root,"Иконка пользователя")
+        val tiles=avatars.map { option ->
+            LinearLayout(this).apply {
+                orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
+                setPadding(dp(8),dp(8),dp(8),dp(8))
+                descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                background=tileBackground(selected=avatarId==option.id)
+                addView(avatarView(option,80),LinearLayout.LayoutParams(dp(80),dp(80)))
+                addView(text(option.label,15f,Color.WHITE,true).apply { gravity=Gravity.CENTER },
+                    LinearLayout.LayoutParams(-1,dp(42)))
+                contentDescription=option.label+if(avatarId==option.id)", выбрано" else ""
+                register(this,option.id) {
+                    if(prefs.edit().putString("avatar_v1",option.id).commit()) {
+                        avatarId=option.id;render(option.id)
+                    } else Toast.makeText(this@ConsoleLauncherActivity,"Не удалось сохранить иконку",Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        horizontalTiles(root,tiles,142,146)
+        root.addView(text("A  Применить     B  Назад",13f,Ui.muted))
     }
     private fun showConfirmation(title:String,message:String,positive:String,action:()->Unit) {
         if(dialog?.isShowing==true)return
@@ -519,7 +678,6 @@ class ConsoleLauncherActivity:Activity() {
                         }
                     } else when(key) {
                         KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER -> ensureFocus()?.performClick()
-                        KeyEvent.KEYCODE_BUTTON_START -> sendMenu("open")
                         KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BACK -> onBackPressed()
                         KeyEvent.KEYCODE_BUTTON_X -> {
                             val app=ensureFocus()?.let { appTag[it] }
@@ -559,9 +717,13 @@ class ConsoleLauncherActivity:Activity() {
     }
     @Deprecated("Gamepad Back")
     override fun onBackPressed() {
+        if(drawer!=null) {
+            if(drawer==Drawer.APPEARANCE)showDrawer(Drawer.PROFILE) else closeDrawer()
+            return
+        }
         when(page) {
-            Page.LIBRARY,Page.WALLPAPERS -> navigate(Page.PROFILE)
-            Page.PROFILE -> navigate(Page.HOME)
+            Page.LIBRARY -> { navigate(Page.HOME);showDrawer(Drawer.PROFILE,false) }
+            Page.WALLPAPERS,Page.AVATARS -> { navigate(Page.HOME);showDrawer(Drawer.APPEARANCE,false) }
             Page.HOME -> if(sessionActive())confirmStop() else leaveInactiveHome()
         }
     }
