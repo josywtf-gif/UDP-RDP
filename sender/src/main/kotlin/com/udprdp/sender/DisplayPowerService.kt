@@ -1,6 +1,7 @@
 package com.udprdp.sender
 
 import android.os.IBinder
+import android.content.ComponentName
 import android.util.Log
 import com.udprdp.common.ConsoleDisplayProfile
 import java.util.concurrent.TimeUnit
@@ -15,6 +16,8 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
     private data class Brightness(val level:String,val mode:String,val timeout:String)
     private var brightness:Brightness?=null
     private var dimmed=false
+    private data class Home(val user:Int,val previous:String,val console:String)
+    private var home:Home?=null
     private val death=IBinder.DeathRecipient {
         synchronized(this) {
             if(!restoreAll())restoreAll()
@@ -51,6 +54,28 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         return Brightness(level,mode,timeout)
     }
 
+    private fun currentHome(user:Int):String? {
+        val result=command("/system/bin/cmd","package","resolve-activity","--brief","--user",user.toString(),
+            "-a","android.intent.action.MAIN","-c","android.intent.category.HOME") ?: return null
+        return result.lineSequence().mapNotNull { ComponentName.unflattenFromString(it.trim()) }
+            .lastOrNull()?.packageName?.takeUnless { it=="android" }
+    }
+    private fun setHome(user:Int,pkg:String):Boolean {
+        // Flag 1 keeps the affected app alive while changing the HOME role.
+        command("/system/bin/cmd","role","add-role-holder","--user",user.toString(),"android.app.role.HOME",pkg,"1")
+        return currentHome(user)==pkg
+    }
+    private fun restoreHome():Boolean {
+        val saved=home ?: return true
+        val current=currentHome(saved.user)
+        val restored=when {
+            current==saved.previous -> true
+            current!=null && current!=saved.console -> true // user chose another launcher
+            else -> setHome(saved.user,saved.previous)
+        }
+        if(restored)home=null else Log.e("UDP-RDP","Unable to restore previous home launcher")
+        return restored
+    }
     private fun acquire(token:IBinder):Boolean {
         if(owner!=null)return owner==token
         return try { token.linkToDeath(death,0);owner=token;true } catch(_:Exception){false}
@@ -62,8 +87,10 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
     private fun value(output:String,prefix:String):String? =
         output.lineSequence().firstOrNull { it.trim().startsWith(prefix) }?.substringAfter(':')?.trim()
 
-    @Synchronized override fun prepareConsole(token:IBinder,shortEdge:Int):String {
-        if(original!=null || owner!=null)return "Уже существует активный режим консоли"
+    @Synchronized override fun prepareConsole(token:IBinder,shortEdge:Int,user:Int,consolePackage:String):String {
+        if(original!=null || owner!=null || home!=null)return "Уже существует активный режим консоли"
+        val previousHome=currentHome(user) ?: return "Сначала выберите обычный домашний экран Android"
+        if(previousHome==consolePackage)return "Сначала восстановите обычный лаунчер в настройках Android"
         val profile=runCatching { ConsoleDisplayProfile.fromShortEdge(shortEdge) }.getOrNull()
             ?:return "Неизвестный профиль консоли"
         // Validate every snapshot before making any system changes.
@@ -97,6 +124,11 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
             if(restoreAll())clearOwner()
             return "Прошивка отклонила параметры консольного дисплея"
         }
+        home=Home(user,previousHome,consolePackage)
+        if(!setHome(user,consolePackage)) {
+            if(restoreAll())clearOwner()
+            return "Android не разрешил назначить UDP-RDP домашним экраном"
+        }
         return ""
     }
 
@@ -111,8 +143,9 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         return ok
     }
     private fun restoreAll():Boolean {
+        val homeOk=restoreHome()
         val displayOk=restoreBrightness()
-        val snapshot=original ?: return displayOk
+        val snapshot=original ?: return homeOk && displayOk
         // Do not short circuit: attempt each independent restoration.
         val sizeOk=wm("size",snapshot.size)!=null
         val dpiOk=wm("density",snapshot.density)!=null
@@ -122,7 +155,7 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         val densityRestored=wm("density")?.let { value(it,"Override density:") ?: "reset" }==snapshot.density
         if(sizeOk && dpiOk && fixedOk && rotationOk && sizeRestored && densityRestored)original=null
         else Log.e("UDP-RDP","Console display restoration incomplete")
-        return displayOk && original==null
+        return homeOk && displayOk && original==null
     }
 
     @Synchronized override fun setDimmed(token:IBinder,enabled:Boolean):Boolean {

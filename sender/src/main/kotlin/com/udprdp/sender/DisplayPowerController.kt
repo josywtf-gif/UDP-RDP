@@ -32,7 +32,7 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
     private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"console-display") }
     private val token=Binder()
     private val args=Shizuku.UserServiceArgs(ComponentName(app,DisplayPowerService::class.java))
-        .daemon(true).processNameSuffix("display_power").version(3)
+        .daemon(true).processNameSuffix("display_power").version(4)
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false
@@ -71,7 +71,7 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
             remote=service
             val short=requestedShort
             worker.execute {
-                val error=runCatching { service.prepareConsole(token,short) }.getOrElse { "Не удалось применить режим консоли через Shizuku" }
+                val error=runCatching { service.prepareConsole(token,short,android.os.Process.myUserHandle().hashCode(),app.packageName) }.getOrElse { "Не удалось применить режим консоли через Shizuku" }
                 main.post {
                     if(!closed) {
                         if(error.isNotEmpty())fail(error)

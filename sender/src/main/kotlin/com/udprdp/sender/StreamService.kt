@@ -124,7 +124,6 @@ class StreamService:Service() {
         restoringConsole=true
         closeConsoleMenu()
         screenDimmedWanted=false
-        GamepadHomeService.sessionChanged(false)
         startupStatus="Восстановление дисплея…"
         handler.post {
             pendingResize?.let { handler.removeCallbacks(it) };pendingResize=null
@@ -472,7 +471,6 @@ class StreamService:Service() {
                 running=true
                 if(screenControlEnabled) {
                     startupStatus="Подготовка режима консоли…"
-                    GamepadHomeService.sessionChanged(true)
                     val controller=DisplayPowerController(this, onApplied={ off ->
                         sessionReport?.noteEncoder("Console display dimmed=$off",generation)
                     }, onError={ message -> if(active.get())fail(IllegalStateException(message)) })
@@ -1489,7 +1487,6 @@ class StreamService:Service() {
         destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
         closeConsoleMenu();restoringConsole=false
         screenControlEnabled=false;screenDimmedWanted=false;consoleReady=false;consoleProfile=null
-        GamepadHomeService.sessionChanged(false)
         displayPower?.close();displayPower=null
         handler.post {
         encoderToken++;stopAudioCapture()

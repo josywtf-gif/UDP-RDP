@@ -33,7 +33,6 @@ import kotlin.math.abs
 /** Local console UI. Game input and the capture/transport pipeline stay independent. */
 class ConsoleLauncherActivity:Activity() {
     companion object {
-        @Volatile var foreground=false; private set
         fun openIntent(context:Context)=Intent(context,ConsoleLauncherActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
@@ -45,7 +44,7 @@ class ConsoleLauncherActivity:Activity() {
     private val main=Handler(Looper.getMainLooper())
     private var page=Page.HOME
     private var seenSession=false
-    private var startedAt=0L
+    private var inactiveSince=0L
     private var resumed=false
     private var lastStick=0L
     private var stickDirection=0
@@ -66,8 +65,15 @@ class ConsoleLauncherActivity:Activity() {
     private val refresh=object:Runnable {
         override fun run() {
             if(isFinishing||isDestroyed||!resumed)return
-            if(sessionActive())seenSession=true
-            else if(seenSession || SystemClock.elapsedRealtime()-startedAt>8000L) { finish();return }
+            if(sessionActive()){seenSession=true;inactiveSince=0L}
+            else {
+                val now=SystemClock.elapsedRealtime()
+                if(inactiveSince==0L)inactiveSince=now
+                // Give the Shizuku cleanup a chance to restore HOME before opening Settings.
+                if(seenSession && !holdsHome() || now-inactiveSince>=8000L) {
+                    leaveInactiveHome();return
+                }
+            }
             updateStatus()
             main.postDelayed(this,1500L)
         }
@@ -75,7 +81,6 @@ class ConsoleLauncherActivity:Activity() {
 
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
-        startedAt=SystemClock.elapsedRealtime()
         seenSession=sessionActive()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         theme=ConsoleTheme.fromId(prefs.getString("wallpaper_v1",null))
@@ -90,13 +95,13 @@ class ConsoleLauncherActivity:Activity() {
         page=Page.HOME;render(prefs.getString("last_tile_v1",null))
     }
     override fun onResume() {
-        super.onResume();resumed=true;foreground=true;immersive()
-        if(seenSession && !sessionActive()){finish();return}
+        super.onResume();resumed=true;immersive()
+        if(seenSession && !sessionActive() && !holdsHome()){finish();return}
         main.removeCallbacks(refresh);main.post(refresh)
         updateAnimation()
     }
     override fun onPause() {
-        resumed=false;foreground=false;stickDirection=0
+        resumed=false;stickDirection=0
         main.removeCallbacks(refresh);updateAnimation()
         super.onPause()
     }
@@ -116,6 +121,18 @@ class ConsoleLauncherActivity:Activity() {
         if(hasFocus){immersive();ensureFocus()}
         else { stickDirection=0 }
         updateAnimation()
+    }
+    private fun holdsHome()=runCatching {
+        getSystemService(android.app.role.RoleManager::class.java).isRoleHeld(android.app.role.RoleManager.ROLE_HOME)
+    }.getOrDefault(false)
+    private fun leaveInactiveHome() {
+        // A reboot or loss of the privileged service can leave the HOME role assigned.
+        // Never keep the user trapped in an inactive console.
+        if(holdsHome()) {
+            runCatching { startActivity(Intent(android.provider.Settings.ACTION_HOME_SETTINGS)) }
+                .onFailure { startActivity(Intent(android.provider.Settings.ACTION_SETTINGS)) }
+        }
+        finish()
     }
     private fun updateAnimation() {
         wallpaper?.setAnimating(resumed && hasWindowFocus() && theme.dynamic && ValueAnimator.areAnimatorsEnabled())
@@ -545,7 +562,7 @@ class ConsoleLauncherActivity:Activity() {
         when(page) {
             Page.LIBRARY,Page.WALLPAPERS -> navigate(Page.PROFILE)
             Page.PROFILE -> navigate(Page.HOME)
-            Page.HOME -> if(sessionActive())confirmStop() else finish()
+            Page.HOME -> if(sessionActive())confirmStop() else leaveInactiveHome()
         }
     }
 }
