@@ -794,7 +794,7 @@ class MainActivity: Activity() {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
             fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
         }
-        ambient.setAnimating(foregroundPage && !running && ValueAnimator.areAnimatorsEnabled())
+        ambient.setAnimating(foregroundPage && !running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime() && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
         if(running) { pendingUntil=0L;pendingAddress=null }
         if(!running) stoppingUntil=0L
@@ -968,6 +968,7 @@ class MainActivity: Activity() {
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
             .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
+        ambient.setAnimating(false)
         startForegroundService(i); refreshConnection()
     }
 }
