@@ -21,7 +21,7 @@ import java.util.concurrent.Executors
 internal class DisplayPowerController(context:Context, private val onError:(String)->Unit) {
     companion object {
         @Volatile var restoring=false; private set
-        fun authorized():Boolean = Build.VERSION.SDK_INT>=35 && runCatching {
+        fun authorized():Boolean = runCatching {
             Shizuku.pingBinder() && !Shizuku.isPreV11() &&
                 Shizuku.checkSelfPermission()==PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
@@ -32,30 +32,35 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
     private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"display-fit") }
     private val token=Binder()
     private val args=Shizuku.UserServiceArgs(ComponentName(app,DisplayPowerService::class.java))
-        .daemon(true).processNameSuffix("display_power").version(6)
+        .daemon(true).processNameSuffix("display_power").version(7)
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false
     private var failed=false
     private var requestedShort=0
+    private var requestedRefresh=0f
+    var appliedRefresh=0f; private set
     private var profile:DisplayFitProfile?=null
-    private var prepared:((DisplayFitProfile)->Unit)?=null
+    private var prepared:((DisplayFitProfile?)->Unit)?=null
     private var stableSamples=0
     private var verifyUntil=0L
-    private val timeout=Runnable { if(!closed && remote==null)fail("Shizuku не подключился. Подгонка разрешения отменена.") }
+    private val timeout=Runnable { if(!closed && remote==null)fail("Shizuku не подключился. Настройка дисплея отменена.") }
     private val verify=object:Runnable {
         override fun run() {
             if(closed || failed)return
-            val p=profile ?: return
+            val p=profile
+            val display=manager.getDisplay(Display.DEFAULT_DISPLAY)
             val metrics=DisplayMetrics()
             @Suppress("DEPRECATION")
-            manager.getDisplay(Display.DEFAULT_DISPLAY)?.getRealMetrics(metrics)
-            if(p.matches(metrics.widthPixels,metrics.heightPixels,metrics.densityDpi))stableSamples++ else stableSamples=0
+            display?.getRealMetrics(metrics)
+            appliedRefresh=display?.refreshRate ?: 0f
+            val geometryOk=p==null || p.matches(metrics.widthPixels,metrics.heightPixels,metrics.densityDpi)
+            if(geometryOk && kotlin.math.abs(appliedRefresh-requestedRefresh)<1f)stableSamples++ else stableSamples=0
             if(stableSamples>=2) {
                 val callback=prepared;prepared=null
                 callback?.invoke(p)
             } else if(SystemClock.elapsedRealtime()<verifyUntil)main.postDelayed(this,150L)
-            else fail("Смартфон не применил выбранные разрешение или DPI.")
+            else fail("Смартфон не применил частоту ${requestedRefresh} Гц или параметры разрешения.")
         }
     }
     private val connection=object:ServiceConnection {
@@ -65,8 +70,9 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
             val service=IDisplayPowerService.Stub.asInterface(binder)
             remote=service
             val short=requestedShort
+            val refresh=requestedRefresh
             worker.execute {
-                val error=runCatching { service.prepareDisplay(token,short) }.getOrElse { "Не удалось подогнать разрешение через Shizuku" }
+                val error=runCatching { service.prepareDisplay(token,short,refresh) }.getOrElse { "Не удалось настроить дисплей через Shizuku" }
                 main.post {
                     if(!closed && !failed) {
                         if(error.isNotEmpty())fail(error)
@@ -79,12 +85,20 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
             if(!closed)fail("Связь с Shizuku потеряна.")
         }
     }
-    fun prepare(shortEdge:Int,onReady:(DisplayFitProfile)->Unit) {
+    fun prepare(shortEdge:Int,fps:Int,onReady:(DisplayFitProfile?)->Unit) {
         if(closed || bound)return
-        if(restoring){fail("Дождитесь восстановления исходного разрешения");return}
-        if(!authorized()){fail("Для подгонки разрешения запустите Shizuku и предоставьте доступ.");return}
-        profile=runCatching { DisplayFitProfile.fromShortEdge(shortEdge) }.getOrNull()
-        if(profile==null){fail("Неизвестное разрешение дисплея");return}
+        if(restoring){fail("Дождитесь восстановления исходных настроек дисплея");return}
+        if(!authorized()){fail("Для трансляции запустите Shizuku и предоставьте доступ.");return}
+        profile=if(shortEdge==0)null else runCatching { DisplayFitProfile.fromShortEdge(shortEdge) }.getOrNull()
+        if(shortEdge!=0 && profile==null){fail("Неизвестное разрешение дисплея");return}
+        val display=manager.getDisplay(Display.DEFAULT_DISPLAY)
+        val mode=display?.mode
+        val rates=display?.supportedModes.orEmpty().filter {
+            mode!=null && it.physicalWidth==mode.physicalWidth && it.physicalHeight==mode.physicalHeight
+        }.map { it.refreshRate }.filter { it.isFinite() && it>0f }.distinct().sorted()
+        requestedRefresh=rates.firstOrNull { kotlin.math.abs(it-fps)<1f }
+            ?: rates.firstOrNull { it>=fps && kotlin.math.abs(it/fps-kotlin.math.round(it/fps))<0.02f }
+            ?: run { fail("Дисплей не поддерживает частоту, кратную $fps FPS");return }
         requestedShort=shortEdge;prepared=onReady
         try {
             bound=true

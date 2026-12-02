@@ -421,18 +421,17 @@ class StreamService:Service() {
                 }
                 startupStatus="Проверка возможностей устройств…"
                 running=true
-                if(i.getBooleanExtra("fitDisplayResolution",false)) {
-                    startupStatus="Подгонка разрешения дисплея…"
-                    val controller=DisplayPowerController(this) { message -> if(active.get())fail(IllegalStateException(message)) }
-                    displayPower=controller
-                    controller.prepare(i.getIntExtra("shortEdge",1080)) { profile ->
-                        if(active.get() && displayPower===controller) {
-                            fitProfile=profile
-                            startupStatus="Проверка возможностей устройств…"
-                            startCapture(i)
-                        }
+                startupStatus="Настройка частоты дисплея…"
+                val controller=DisplayPowerController(this) { message -> if(active.get())fail(IllegalStateException(message)) }
+                displayPower=controller
+                val short=if(i.getBooleanExtra("fitDisplayResolution",false))i.getIntExtra("shortEdge",1080) else 0
+                controller.prepare(short,i.getIntExtra("fps",60)) { profile ->
+                    if(active.get() && displayPower===controller) {
+                        fitProfile=profile
+                        startupStatus="Проверка возможностей устройств…"
+                        startCapture(i)
                     }
-                } else startCapture(i)
+                }
             }
         }
         return START_NOT_STICKY
@@ -451,6 +450,7 @@ class StreamService:Service() {
                         android.util.Log.e("UDP-RDP","Could not create session report",it)
                         main.post { if(!destroyed.get())android.widget.Toast.makeText(this,"Не удалось создать отчёт в Download",android.widget.Toast.LENGTH_LONG).show() }
                     }.getOrNull() else null
+                    sessionReport?.noteEncoder("Display refresh applied=${displayPower?.appliedRefresh} Hz; requestedFps=${i.getIntExtra("fps",60)}; fit=${fitProfile!=null}",0)
                     if(i.getBooleanExtra("wifiDirect",false))sessionReport?.noteEncoder("Wi-Fi Direct frequencyMHz="+WifiDirectLink.sender(this).frequency,0)
                     if(usbSession)sessionReport?.noteEncoder("Connection: ADB USB / TCP video / Opus without FEC",0)
                     else runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:stream").apply { setReferenceCounted(false); acquire() } }
