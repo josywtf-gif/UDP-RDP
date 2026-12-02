@@ -66,7 +66,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Начало: $date")
                 w.appendLine("Sender: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?"}")
                 w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; разрешение ${StreamResolution.fromShortEdge(options.getIntExtra("shortEdge",1080)).label}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
-                w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; битрейт пресета фиксирован; аварийное снижение только Native UDP; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
+                w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; целевой битрейт фиксирован на всю сессию; автоматическое снижение отключено; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
                 w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; Adaptive RTP pacing")
                 w.appendLine("Async encoder requested=${options.getBooleanExtra("asyncEncoder",false)}; callback mode uses event wait instead of dequeue wait.")
                 w.appendLine("Интервал IDR: ${options.getFloatExtra("key",10f)} с")

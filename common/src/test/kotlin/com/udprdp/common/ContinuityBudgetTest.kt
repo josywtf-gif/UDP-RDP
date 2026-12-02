@@ -45,18 +45,15 @@ class ContinuityBudgetTest {
         assertEquals(960,q.take(out,20_000_005,240))
         assertEquals(0,q.takeMissing())
     }
-    @Test fun emergencyRequiresEvidenceAndReturnsToPreset() {
-        val g=EmergencyRateGovernor(12000000,4000000)
-        assertEquals(12000000,g.update(0,true,0,false))
-        g.loss(100);g.loss(300)
-        assertEquals(8000000,g.update(300,true,0,false))
-        assertEquals(8000000,g.update(500,true,500,false))
-        assertEquals(5333333,g.update(1200,true,700,false))
-        g.update(3000,false,0,true)
-        assertEquals(7333333,g.update(6000,false,0,true))
-        assertEquals(9333333,g.update(8000,false,0,true))
-        assertEquals(11333333,g.update(10000,false,0,true))
-        assertEquals(12000000,g.update(12000,false,0,true))
+    @Test fun transportPressureExpiresAndDoesNotAccumulateAcrossQuietWindows() {
+        val p=LinkPressure()
+        p.observePressure(100,1)
+        p.observePressure(1500,1)
+        assertFalse(p.congested(1500))
+        p.observePressure(1700,1)
+        assertTrue(p.congested(1700))
+        assertTrue(p.congested(3199))
+        assertFalse(p.congested(3200))
     }
     @Test fun expandedJitterWindowRetainsNinePackets() {
         val q=AudioJitterBuffer(2160)

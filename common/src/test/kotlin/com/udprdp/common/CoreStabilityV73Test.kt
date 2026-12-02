@@ -6,14 +6,12 @@ import org.junit.Test
 
 class CoreStabilityV73Test {
     @Test fun localPressureNeedsRepeatedEvidenceAndBlocksExtraFec() {
-        val rate=EmergencyRateGovernor(12_000_000,4_000_000)
+        val rate=LinkPressure()
         val fec=FecPolicy()
         rate.observePressure(100,1)
         assertFalse(rate.congested(100))
-        assertEquals(12_000_000,rate.update(100,false,0,true))
         rate.observePressure(350,1)
         assertTrue(rate.congested(350))
-        assertEquals(8_000_000,rate.update(350,false,0,true))
         assertEquals(2,fec.update(350,true,rate.congested(350)))
         assertFalse(SyncRequestPolicy.allowed(600,350,400,true,false,true,pressure=true))
         assertTrue(SyncRequestPolicy.allowed(800,350,400,true,false,true,pressure=true))

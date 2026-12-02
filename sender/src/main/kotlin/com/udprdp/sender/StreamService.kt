@@ -109,8 +109,6 @@ class StreamService:Service() {
     private val confirmedLossSync=AtomicBoolean(false)
     private val sentPayloadBytes=AtomicLong()
     @Volatile private var actualBitrate=0
-    @Volatile private var emergencyBitrate=0
-    private val rateChanges=AtomicInteger()
     private val sourceDrops=AtomicInteger()
     private val encodedFrames=AtomicInteger()
     private val sentFrames=AtomicInteger()
@@ -478,12 +476,12 @@ class StreamService:Service() {
         encoder=null; surface=null
         val targetBitrate=requireNotNull(lockedProfile).bitrate
         require(targetBitrate in vc.bitrateRange.lower..vc.bitrateRange.upper) { "Зафиксированный битрейт не поддерживается кодером" }
-        val initialBitrate=emergencyBitrate.takeIf{it>0}?.coerceIn(vc.bitrateRange.lower,targetBitrate) ?: targetBitrate
+        val initialBitrate=targetBitrate
         smoothPackets=false;videoCongested=false;remoteDecoderEpoch=0L;localVideoPressure.set(0)
         actualBitrate=initialBitrate;sourceDrops.set(0);fecLevel=3;fecPressure.set(false)
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
-        sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; emergency adaptation=${i.getStringExtra("transport") in listOf("native","native_smooth")}",generation+1)
+        sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; fixed session bitrate=true",generation+1)
         // Default to the negotiated FPS on every transport. Only the explicit
         // experimental setting requests extra encoder operating-rate headroom.
         val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false)
@@ -656,8 +654,7 @@ class StreamService:Service() {
         var seenDecoderEpoch=remoteDecoderEpoch
         var lastSync=0L
         var lastKeyOutput=Long.MIN_VALUE
-        var bitrate=initialBitrate
-        var retryRateAt=0L
+        val bitrate=initialBitrate
         var needsKey=true
         var queuedKeyEpoch=-1
         var syncOutstanding=false
@@ -666,8 +663,6 @@ class StreamService:Service() {
         val guardEnabled=currentSpec.isNativeUdp
         val sourceHealth=SourceHealthMonitor()
         var startupRecoveryCheckAt=0L
-        val minCodecRate=codec.codecInfo.getCapabilitiesForType(currentSpec.codec).videoCapabilities.bitrateRange.lower
-        val presetRate=lockedProfile?.bitrate ?: initialBitrate
         val reportEnabled=sessionReport!=null
         // One bounded FIFO; native TX already prepares the AU synchronously.
         // Do not schedule a speculative preparation worker on the capture device.
@@ -779,15 +774,6 @@ class StreamService:Service() {
                 val now=SystemClock.elapsedRealtime()
                 // An isolated old PTS is not a codec failure. Require
                 // consecutive coherent stale windows before bounded recovery.
-                val wantedRate=(emergencyBitrate.takeIf{it>0} ?: presetRate).coerceIn(minCodecRate,presetRate)
-                if(guardEnabled && now>=retryRateAt && wantedRate!=bitrate) {
-                    val legalRate=wantedRate
-                    if(legalRate!=bitrate) {
-                        val changed=runCatching {codecCall("setBitrate") { codec.setParameters(Bundle().apply{putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,legalRate)}) }}.isSuccess
-                        if(changed){bitrate=legalRate;actualBitrate=legalRate;rateChanges.incrementAndGet();sessionReport?.noteEncoder("EmergencyRate applied=$legalRate; preset=${lockedProfile?.bitrate}",currentSpec.generation)}
-                        else {retryRateAt=now+5000;sessionReport?.noteEncoder("EmergencyRate rejected; retain=$bitrate; retryMs=5000",currentSpec.generation)}
-                    }
-                }
                 // The first complete encoder output, not the first successful
                 // network send, determines whether the source has started.
                 if(now>=startupRecoveryCheckAt && acknowledged && attachedGeneration==currentSpec.generation &&
@@ -813,7 +799,7 @@ class StreamService:Service() {
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
                 if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey) &&
-                    SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get(),emergencyBitrate>0 && emergencyBitrate<(lockedProfile?.bitrate ?: initialBitrate),videoCongested)) {
+                    SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get(),pressure=videoCongested)) {
                     requestSync.getAndSet(false)
                     val lossRequest=confirmedLossSync.getAndSet(false)
                     syncOutstanding=runCatching { codecCall("requestIDR") { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) } }.isSuccess
@@ -993,8 +979,7 @@ class StreamService:Service() {
                 var controlGeneration=-1
                 var highRttCount=0
                 var link=AdaptiveLink()
-                var emergency:EmergencyRateGovernor?=null
-                var previousRequest=0
+                var pressure=LinkPressure()
                 var fecPolicy=FecPolicy()
                 var lastFecTick=0L
                 var lastPressureTick=0L
@@ -1019,28 +1004,19 @@ class StreamService:Service() {
                         controlGeneration=current.generation;lastAck=now;lastStart=0L;highRttCount=0;remoteRecovering=false;link=AdaptiveLink();fecPolicy=FecPolicy();lastFecTick=0L;lastPressureTick=0L;receiverPressure=0;lastAckT0=-1L
                         pendingProbes.clear();lastAcceptedProbeMs=0L;clockBestAt=0L
                         feedbackEpoch=-1L;feedbackSequence=0L
-                        if(emergency==null) {
-                            val ceiling=lockedProfile?.bitrate ?: actualBitrate
-                            emergency=EmergencyRateGovernor(ceiling,2_000_000.coerceAtMost(ceiling))
-                        }
+                        pressure=LinkPressure()
                     }
                     if(now-lastPressureTick>=250){
-                        emergency?.observePressure(now,localVideoPressure.getAndSet(0).coerceAtMost(4)+receiverPressure.coerceAtMost(4))
+                        pressure.observePressure(now,localVideoPressure.getAndSet(0).coerceAtMost(4)+receiverPressure.coerceAtMost(4))
                         receiverPressure=0;lastPressureTick=now
                     }
-                    videoCongested=current.isNativeUdp && (emergency?.congested(now)==true || link.severe(now))
+                    videoCongested=current.isNativeUdp && (pressure.congested(now) || link.severe(now))
                     smoothPackets=videoCongested || link.smooth(now)
                     if(current.isNativeUdp && (now-lastFecTick>=250 || fecPressure.get())) {
                         fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false),videoCongested);lastFecTick=now
                     }
                     val silence=now-lastAck
                     val contactSilence=now-maxOf(lastAck,lastAcceptedProbeMs)
-                    if(current.isNativeUdp && (attachedGeneration==current.generation || emergencyBitrate>0)) {
-                        val ceiling=lockedProfile?.bitrate ?: actualBitrate
-                        val requested=emergency?.update(now,link.severe(now),contactSilence,lastAcceptedProbeMs>0 && now-lastAcceptedProbeMs<250 && !link.smooth(now)) ?: ceiling
-                        emergencyBitrate=if(requested<ceiling)requested else 0
-                        if(requested!=previousRequest){sessionReport?.noteEncoder("EmergencyRate requested=$requested; preset=$ceiling; ackSilenceMs=$silence; severe=${link.severe(now)}; localPressure=$videoCongested",current.generation);previousRequest=requested}
-                    }
                     if(silence>=RecoveryWatch.TIMEOUT_MS) {
                         handler.post { if(spec?.generation==current.generation)fail(IllegalStateException("Связь с приёмником не восстановлена за 15 секунд")) }
                         if(spec?.generation==current.generation)break else continue
@@ -1064,7 +1040,7 @@ class StreamService:Service() {
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         val callbackDrain=callbackDrainWindow.snapshot()
                         sessionReport?.noteNetwork(current.generation,
-                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{(SystemClock.elapsedRealtime()-it).coerceAtLeast(0L)} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=${rateChanges.getAndSet(0)} probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} copyMaxUs=${copyMaxUs.getAndSet(0)} drainToQueueMaxUs=${drainToQueueMaxUs.getAndSet(0)} nativeTx=[$nativeTxStats]")
+                            "dtMs=$dt stats=$stats payloadMbps=$payloadMbps waitingKeyDrops=${waitingKeyDrops.getAndSet(0)} queueDrops=${queueDrops.getAndSet(0)} sourceSeq=${sourceProgress.get()} lastEncoderOutputAgeMs=${lastEncoderOutputMs.takeIf{it>0}?.let{(SystemClock.elapsedRealtime()-it).coerceAtLeast(0L)} ?: -1} sourceBlockedMs=${sourceBlockedSince.get().takeIf{it>0}?.let{now-it} ?: 0} idrRx=${idrRx.getAndSet(0)} idrCodec=${idrCodec.getAndSet(0)} rateChanges=0 probeOnly=false wifiLock=${wifiLock?.isHeld==true} rssi=${wifi?.rssi} freq=${wifi?.frequency} txLinkMbps=$txMbps clockOffsetUs=$clockOffsetUs bestRttUs=$bestClockRttUs rttP95Us=${link.p95Us} rttP99Us=${link.p99Us} callbackDrainN=${callbackDrain.count} callbackDrainP95Us=${callbackDrain.p95Us ?: -1L} callbackDrainMaxUs=${callbackDrain.maxUs ?: -1L} copyMaxUs=${copyMaxUs.getAndSet(0)} drainToQueueMaxUs=${drainToQueueMaxUs.getAndSet(0)} nativeTx=[$nativeTxStats]")
                         if(now-lastResourceAt>=5000){
                             sessionReport?.noteResources(current.generation)
                             lastResourceAt=now
@@ -1171,10 +1147,9 @@ class StreamService:Service() {
                                         if(j.optBoolean("networkLoss"))confirmedLossSync.set(true)
                                         else requestSync.set(true)
                                     }
-                                    if(j.optBoolean("networkLoss")) { fecPressure.set(true);link.loss(now);emergency?.loss(now) }
+                                    if(j.optBoolean("networkLoss")) { fecPressure.set(true);link.loss(now) }
                                     if(j.optBoolean("fecPressure")) fecPressure.set(true)
-                                    // A single decoder overload is not enough to reduce bitrate.
-                                    // Repeated reports contribute to the existing temporary rate governor.
+                                    // Decoder overload influences transport pressure only, never encoder quality.
                                     if(j.optBoolean("overload"))receiverPressure=(receiverPressure+1).coerceAtMost(4)
                                 }
                             }
