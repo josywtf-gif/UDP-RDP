@@ -214,8 +214,8 @@ class MainActivity:Activity() {
             if(now-routeCheckedAt>=1000L) {
                 routeCheckedAt=now
                 val route=sessionRoute
-                if(sessionDirect && (route==null || !route.valid(peer?.address))) {
-                    receiverError="Wi-Fi Direct: конфликт маршрутов или P2P потерян";stopSession(false)
+                if(session!=null && !sessionUsb && (route==null || !route.valid(peer?.address))) {
+                    receiverError=if(sessionDirect)"Wi-Fi Direct: конфликт маршрутов или P2P потерян" else "Wi-Fi: локальный сетевой интерфейс потерян";stopSession(false)
                 }
                 ensureDirectListening();syncBeacons()
             }
@@ -253,12 +253,14 @@ class MainActivity:Activity() {
         val draining=drainingSessions.get()>0
         val idle=active.get() && !draining && session==null
         val route=if(draining || (session!=null && !sessionDirect))null else if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
-        syncControl(lanControl,active.get())
+        val lanRoute=if(session!=null && !sessionUsb && !sessionDirect)sessionRoute else
+            if(active.get())LanRoute.find(this,previous=lanControl.route) else null
+        syncControl(lanControl,active.get() && lanRoute!=null,lanRoute)
         syncControl(usbControl,active.get())
         syncControl(directControl,active.get() && !draining && route!=null,route)
         usb.update(idle && usbControl.socket?.isClosed==false,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
         val lanIdle=idle && lanControl.socket?.isClosed==false
-        if(lanIdle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null || drainingSessions.get()>0};start() }
+        if(lanIdle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null || drainingSessions.get()>0};start(lanBinding=lanRoute) }
         else if(!lanIdle){discovery?.stop();discovery=null}
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
@@ -371,6 +373,7 @@ class MainActivity:Activity() {
     }
     private fun syncControl(slot:ControlSlot,enabled:Boolean,route:P2pRoute?=null) {
         if(enabled==slot.requested && route===slot.route)return
+        if(slot.kind==ControlKind.LAN) { discovery?.stop();discovery=null }
         slot.requested=enabled;slot.route=route
         val token=synchronized(controlLock) { slot.socket?.close();slot.socket=null;slot.epoch.incrementAndGet() }
         if(enabled)startControl(slot,token,route)
@@ -405,6 +408,7 @@ class MainActivity:Activity() {
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
                         if(id.isBlank() || j.optString("nonce").isBlank())continue
+                        android.util.Log.i("UDP-RDP","Capabilities RX $kind: $from -> ${s.localSocketAddress}")
                         val status=when {
                             j.optString("connection",kind)!=kind->"wrongRoute"
                             j.optInt("wire")!=Wire.VERSION || j.optInt("capSchema")!=CodecNegotiation.SCHEMA->"incompatible"
@@ -426,6 +430,7 @@ class MainActivity:Activity() {
                             @Suppress("DEPRECATION") val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
                             if(slot.kind==ControlKind.LAN && Build.VERSION.SDK_INT>=29 && wifi!=null && wifi.rxLinkSpeedMbps>0)answer.put("rxLinkMbps",wifi.rxLinkSpeedMbps)
                             runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
+                                .onSuccess { android.util.Log.i("UDP-RDP","Capabilities ACK $kind: $from") }
                                 .onFailure { android.util.Log.w("UDP-RDP","Capabilities reply failed",it) }
                         }
                         continue
@@ -488,11 +493,12 @@ class MainActivity:Activity() {
         val now=SystemClock.elapsedRealtime()
         if(session==null) {
             val directPeer=direct.peerAddress
-            if(route!=null && (directPeer==null || directPeer!=from.address.hostAddress || !route.valid(from.address)))return
+            if(kind==ControlKind.DIRECT && (route==null || directPeer==null || directPeer!=from.address.hostAddress || !route.valid(from.address)))return
+            if(kind==ControlKind.LAN && (route==null || !route.valid(from.address)))return
             sessionUsb=kind==ControlKind.USB && usb.isPeer(from)
             if(kind==ControlKind.USB && !sessionUsb)return
             if(sessionUsb && next.transport!="tcp") { sessionUsb=false;return }
-            sessionDirect=route!=null
+            sessionDirect=kind==ControlKind.DIRECT
             sessionRoute=route
             if(sessionDirect && (sessionRoute==null || sessionRoute!==directControl.route)) { sessionDirect=false;sessionRoute=null;return }
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))

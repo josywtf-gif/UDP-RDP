@@ -61,6 +61,8 @@ class StreamService:Service() {
     private var usbLease=0L
     private var usbConnectionId:String?=null
     @Volatile private var directRoute:P2pRoute?=null
+    @Volatile private var lanRoute:P2pRoute?=null
+    private fun mediaRoute()=directRoute ?: lanRoute
     private var routeCheckedAt=0L
     private val sourceWatch=object:Runnable {
         override fun run() {
@@ -69,9 +71,9 @@ class StreamService:Service() {
             val now=SystemClock.elapsedRealtime()
             if(now-routeCheckedAt>=1000L) {
                 routeCheckedAt=now
-                val route=directRoute
+                val route=mediaRoute()
                 if(route!=null && !route.valid(host ?: targetAddress?.let { InetAddress.getByName(it) })) {
-                    fail(IllegalStateException("Wi-Fi Direct: конфликт маршрутов или P2P потерян"));return
+                    fail(IllegalStateException("Сетевой интерфейс потерян или конфликт маршрутов"));return
                 }
             }
             val call=codecCallStartedMs
@@ -239,7 +241,8 @@ class StreamService:Service() {
         available.forEach { modes.put(it.mode.json()) }
         val query=Wire.control("capabilities",session,org.json.JSONObject().put("wire",Wire.VERSION)
             .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("connection",connectionKind()).put("modes",modes))
-        Wire.socket(route=directRoute,peer=target).use { socket ->
+        Wire.socket(route=mediaRoute(),peer=target).use { socket ->
+            if(!usbSession)sessionReport?.noteEncoder("Capabilities socket: ${socket.localSocketAddress}; interface=${mediaRoute()?.interfaceName}",generation)
             socket.soTimeout=120
             val buffer=ByteArray(4096)
             val deadline=SystemClock.elapsedRealtime()+(if(usbSession)6000L else 4500L)
@@ -458,8 +461,12 @@ class StreamService:Service() {
                     val metrics=resources.displayMetrics
                     val bounds=if(Build.VERSION.SDK_INT>=30) getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds else android.graphics.Rect(0,0,metrics.widthPixels,metrics.heightPixels)
                     host=InetAddress.getByName(i.getStringExtra("ip"))
-                    control=Wire.socket(route=directRoute,peer=host).apply { soTimeout=10 }
-                    if(i.getStringExtra("transport")=="legacy") video=Wire.socket(route=directRoute,peer=host).apply { sendBufferSize=512*1024 }
+                    if(!usbSession && directRoute==null) {
+                        lanRoute=LanRoute.find(this,host) ?: error("Wi-Fi: не найден локальный маршрут к телевизору")
+                        sessionReport?.noteEncoder("LAN interface=${lanRoute?.interfaceName}; local=${lanRoute?.local}; target=$host",generation)
+                    }
+                    control=Wire.socket(route=mediaRoute(),peer=host).apply { soTimeout=10 }
+                    if(i.getStringExtra("transport")=="legacy") video=Wire.socket(route=mediaRoute(),peer=host).apply { sendBufferSize=512*1024 }
                     if(active.get()) {
                         networkReady=true
                         val fitted=fitProfile
@@ -788,7 +795,7 @@ class StreamService:Service() {
             }
             var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
-                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,directRoute)
+                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,mediaRoute())
                 activeNativeTx=native
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
@@ -1450,7 +1457,7 @@ class StreamService:Service() {
                 val target=InetSocketAddress(requireNotNull(host),Wire.AUDIO)
                 val tx=java.nio.channels.DatagramChannel.open()
                 channel=tx;tx.configureBlocking(false)
-                directRoute?.let { route ->
+                mediaRoute()?.let { route ->
                     route.prepare(tx.socket(),target.address)
                     tx.bind(InetSocketAddress(route.local,0))
                 }

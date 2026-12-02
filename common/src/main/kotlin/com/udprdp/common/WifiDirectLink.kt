@@ -58,6 +58,8 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         }
     }
     private val app=context.applicationContext
+    private val ownership=app.getSharedPreferences("udprdp_p2p_owner",Context.MODE_PRIVATE)
+    private val ownedKey="sender_group"
     private val manager=app.getSystemService(WifiP2pManager::class.java)
     private val main=Handler(Looper.getMainLooper())
     private var channel:WifiP2pManager.Channel?=null
@@ -228,15 +230,28 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         val m=manager ?: return
         val gen=++epoch
         connecting=true;peer=tv;result=complete;deadline=SystemClock.elapsedRealtime()+45_000
-        // Never replace an unrelated existing P2P group.
-        runCatching { m.requestGroupInfo(ch) { existing ->
-            if(gen!=epoch || !connecting)return@requestGroupInfo
-            if(existing!=null){fail("Сначала отключите другое Wi-Fi Direct / Miracast соединение");return@requestGroupInfo}
+        // Recover a recorded group left by a previous process, or an empty
+        // locally-owned legacy UDP-RDP group. Never remove an active foreign group.
+        fun prepareGroup() {
+            if(gen!=epoch || !connecting || channel!==ch)return
+            runCatching { m.requestGroupInfo(ch) { existing ->
+            if(gen!=epoch || !connecting || channel!==ch)return@requestGroupInfo
+            if(existing!=null) {
+                val name=existing.networkName.orEmpty()
+                val ours=existing.isGroupOwner && (name==ownership.getString(ownedKey,null) ||
+                    (existing.clientList.isEmpty() && name.matches(Regex("DIRECT-[0-9a-f]{2}-UDPRDP"))))
+                if(!ours){fail("Активна чужая группа Wi-Fi Direct / Miracast: "+name);return@requestGroupInfo}
+                Log.i(TAG,"Recovering previous UDP-RDP group: "+name)
+                runCatching { m.removeGroup(ch,action({}, { Log.w(TAG,"Group removal pending: "+it) })) }
+                main.postDelayed({prepareGroup()},1000)
+                return@requestGroupInfo
+            }
             stopDiscovery()
             val attempt=epoch
             val suffix=UUID.randomUUID().toString().replace("-","")
-            val name="DIRECT-"+suffix.take(2)+GROUP_SUFFIX
+            val name="DIRECT-"+suffix.take(2)+"-"+suffix.substring(2,10)+GROUP_SUFFIX
             groupName=name
+            ownership.edit().putString(ownedKey,name).apply()
             val config=WifiP2pConfig.Builder().setNetworkName(name).setPassphrase(suffix.take(20))
                 .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ).enablePersistentMode(false).build()
             runCatching { m.createGroup(ch,config,action({
@@ -246,6 +261,8 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             })) }.onFailure { fail("Создание Wi-Fi Direct не поддерживается") }
             tick()
         } }.onFailure { fail("Не удалось проверить Wi-Fi Direct") }
+        }
+        prepareGroup()
         tick()
     }
     private fun route(group:WifiP2pGroup):Inet4Address? = runCatching {
@@ -394,6 +411,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         callback?.invoke(null,message)
     }
     private fun clearGroup() {
+        if(!receiver && groupName!=null && groupName==ownership.getString(ownedKey,null))ownership.edit().remove(ownedKey).apply()
         groupName=null;connecting=false;invited=false;inviteAttempts=0;nextInviteAt=0L;inviteScanPending=false;inviteScanSerial++;peerRefreshes=0;releasing=false;inStream=false
         peerAddress=null;peer=null;routeBinding=null;frequency=0;streamLost=null
     }

@@ -45,7 +45,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             }) }
         }
     }
-    fun start(lan:Boolean=true, directTarget:InetAddress?=null, directId:String="",directRoute:P2pRoute?=null) {
+    fun start(lan:Boolean=true, directTarget:InetAddress?=null, directId:String="",directRoute:P2pRoute?=null,lanBinding:P2pRoute?=null) {
         if(!lan && directRoute==null)return
         if (!active.compareAndSet(false,true)) return
         val generation=epoch.incrementAndGet()
@@ -64,7 +64,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             var local:DatagramSocket?=null
             try {
                 val s = Wire.socket(Wire.DISCOVERY,if(lan)null else directRoute,directTarget).apply { broadcast=lan;soTimeout=200 }
-                fun routedToPeer(peer:InetAddress):Boolean=lan || directRoute?.valid(peer)==true
+                fun routedToPeer(peer:InetAddress):Boolean=if(lan) lanBinding==null || lanBinding.valid(peer) else directRoute?.valid(peer)==true
                 local=s
                 if (!active.get() || epoch.get()!=generation) { s.close(); return@thread }
                 socket=s
@@ -80,7 +80,11 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                             if(!lan) {
                                 if(receiver && directTarget!=null && routedToPeer(directTarget))runCatching { Wire.send(s,directTarget,Wire.DISCOVERY,msg) }
                             } else {
-                                broadcasts().forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
+                                val targets=if(lanBinding==null)broadcasts() else runCatching {
+                                    NetworkInterface.getByName(lanBinding.interfaceName)?.interfaceAddresses.orEmpty()
+                                        .filter { it.address==lanBinding.local }.mapNotNull { it.broadcast }.toSet()
+                                }.getOrDefault(emptySet())
+                                targets.forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
                                 if(!receiver) candidates.values.distinct().take(16).forEach {
                                     runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) }
                                 }
@@ -91,7 +95,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     try { s.receive(p) } catch (_: SocketTimeoutException) { continue }
                     if(!active.get() || epoch.get()!=generation || quietWhen()) continue
                     val j = Wire.parse(data,p.length) ?: continue
-                    if (lan && receiver && j.optString("type") == "discover") runCatching { Wire.send(s,p.address,Wire.DISCOVERY,msg) }
+                    if (lan && receiver && j.optString("type") == "discover" && routedToPeer(p.address)) runCatching { Wire.send(s,p.address,Wire.DISCOVERY,msg) }
                     if (!receiver && j.optString("type") == (if(lan)"beacon" else "directBeacon") && routedToPeer(p.address))
                         found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue,j.optString("directId")))
                 }
