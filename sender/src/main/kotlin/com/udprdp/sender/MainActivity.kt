@@ -454,7 +454,7 @@ class MainActivity: Activity() {
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
         "save_report" -> "Записывать диагностический отчёт в Download после сеанса." to "report"
-        "console_mode_v1" -> "Снижает яркость смартфона, подстраивает изображение под выбранное разрешение и временно назначает игровой лаунчер домашним экраном Android. Управление геймпадом, возврат прежних настроек после трансляции." to "screen"
+        "console_mode_v1" -> "Тестируется" to "screen"
         else -> "" to "chip"
     }
     // Each page has a normal scrolling column and a fixed, fading header above it.
