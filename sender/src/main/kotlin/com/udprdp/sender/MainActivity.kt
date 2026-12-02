@@ -348,7 +348,7 @@ class MainActivity: Activity() {
         prefs.edit().putInt("connection_method_v1",connectionMode).remove("wifi_direct").apply()
         renderConnectionMethods()
     }
-    private fun canChangeConnection() = !StreamService.running && !captureRequested && !direct.reserved && pendingUntil<=SystemClock.elapsedRealtime()
+    private fun canChangeConnection() = !StreamService.running && !StreamService.cleaningUp && !captureRequested && !direct.reserved && pendingUntil<=SystemClock.elapsedRealtime()
     private fun renderConnectionMethods(anchor:View?=null) {
         connectionCards.forEachIndexed { index,card ->
             val selected=index==connectionMode
@@ -904,6 +904,7 @@ class MainActivity: Activity() {
         deviceButtons.remove(address);deviceNames.remove(address);deviceDetails.remove(address)
     }
     private fun deviceAction(address: String) {
+        if(StreamService.cleaningUp)return
         if (StreamService.running) {
             if (address != StreamService.targetAddress || stoppingUntil>SystemClock.elapsedRealtime()) return
             stoppingUntil = SystemClock.elapsedRealtime() + 5000L
@@ -929,6 +930,7 @@ class MainActivity: Activity() {
     private fun refreshConnection() {
         if (!::devices.isInitialized || !::settingsNotice.isInitialized) return
         val running=StreamService.running
+        val draining=StreamService.cleaningUp
         syncDiscovery()
         connectionCards.forEach { card ->
             val enabled=canChangeConnection()
@@ -940,20 +942,20 @@ class MainActivity: Activity() {
         }
         ambient.setAnimating(foregroundPage && !running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime() && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
-        if(wasRunning&&!running)found.clear()
-        if(isUsb && !running && !captureRequested && pendingUntil<=now) {
+        if((wasRunning&&!running)||draining)found.clear()
+        if(isUsb && !running && !draining && !captureRequested && pendingUntil<=now) {
             val tv=if(discoveryStarted)UsbSenderBridge.availableTv() else null
             if(tv!=null)found[tv.ip]=Seen(tv,now) else found.remove(UsbTunnel.HOST)
             if(pendingAddress==UsbTunnel.HOST) { UsbSenderBridge.stream(false);usbLaunchConnection=null }
         }
         if(running) { pendingUntil=0L;pendingAddress=null }
         if(!running) stoppingUntil=0L
-        if(!running&&!captureRequested&&pendingUntil<=now) {
+        if(!running&&!draining&&!captureRequested&&pendingUntil<=now) {
             pendingAddress=null
             if(direct.peerAddress!=null && !direct.inStream)direct.cancelSender()
         }
         val pending=!running&&(captureRequested||pendingUntil>now)
-        val stopping=running&&stoppingUntil>now
+        val stopping=draining || (running&&stoppingUntil>now)
         val address=if(running) StreamService.targetAddress else pendingAddress
         wasRunning=running
         found.entries.removeAll { now-it.value.seenAt>(if(it.key.startsWith("p2p:"))30_000L else availableForMs) }
@@ -971,9 +973,10 @@ class MainActivity: Activity() {
             else -> "Выберите телевизор"
         }
         if(connectionTitle.text.toString()!=title) connectionTitle.text=title
-        searchProgress.visibility=if((found.isEmpty()&&!running&&!pending)||(running&&!StreamService.connected&&StreamService.startupStatus.isNotBlank())) View.VISIBLE else View.GONE
+        searchProgress.visibility=if((found.isEmpty()&&!running&&!pending&&!draining)||(running&&!StreamService.connected&&StreamService.startupStatus.isNotBlank())) View.VISIBLE else View.GONE
         val detail=when {
             running&&StreamService.lockedSummary.isNotBlank() -> StreamService.lockedSummary
+            draining -> "Освобождение ресурсов предыдущей трансляции…"
             running||pending -> "Управление трансляцией"
             found.isEmpty() && isUsb -> "Подключите USB-кабель, откройте UDP-RDP на телевизоре и подтвердите отладку USB на смартфоне."
             found.isEmpty() && isDirect && !WifiDirectLink.supported(this) -> "Wi-Fi Direct не поддерживается."
@@ -997,7 +1000,7 @@ class MainActivity: Activity() {
             if(button.text.toString()!=caption) {
                 button.text=caption;setButtonStyle(button,true,current&&running)
             }
-            button.isEnabled=if(running) current&&!stopping else !pending&&host in found
+            button.isEnabled=if(draining)false else if(running) current&&!stopping else !pending&&host in found
             button.alpha=if(button.isEnabled) 1f else 0.5f
             val name=found[host]?.tv?.name?.takeIf { it.isNotBlank() }
             if(name!=null&&deviceNames[host]?.text?.toString()!=name)deviceNames[host]?.text=name
@@ -1027,7 +1030,10 @@ class MainActivity: Activity() {
     }
     private fun syncDiscovery() {
         if(!connectionInitialized)return
-        val idle=discoveryStarted && !StreamService.running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
+        val idle=discoveryStarted && !StreamService.running && !StreamService.cleaningUp && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
+        // A USB selection alone opens the discovery listener. An explicitly
+        // retained USB session survives projection consent and Activity.onStop.
+        UsbSenderBridge.activity(idle && isUsb)
         val lan=idle && !isDirect && !isUsb && !direct.reserved
         if(lan!=lanBrowse) {
             lanBrowse=lan
@@ -1050,14 +1056,14 @@ class MainActivity: Activity() {
             } else direct.stopBrowsing()
         }
     }
-    override fun onStart() { super.onStart();UsbSenderBridge.activity(true);discoveryStarted=true;syncDiscovery();handler.post(refreshTask) }
+    override fun onStart() { super.onStart();discoveryStarted=true;syncDiscovery();handler.post(refreshTask) }
     override fun onStop() { discoveryStarted=false;UsbSenderBridge.activity(false);handler.removeCallbacks(refreshTask);syncDiscovery();found.clear();super.onStop() }
     override fun onPause() { foregroundPage=false;ambient.setAnimating(false);save(); super.onPause() }
     override fun onDestroy() {
         aboutDialog?.dismiss();aboutDialog=null
         presetMotion.finish();connectionMotion.finish();sectionMotions.values.forEach { it.finish() }
         home.animate().cancel();appSettings.animate().cancel()
-        if(isFinishing && !StreamService.running && pendingUntil<=SystemClock.elapsedRealtime()) {
+        if(isFinishing && !StreamService.running && !StreamService.cleaningUp && pendingUntil<=SystemClock.elapsedRealtime()) {
             direct.cancelSender();if(isUsb && captureRequested)UsbSenderBridge.stream(false)
         }
         Shizuku.removeRequestPermissionResultListener(screenPermissionListener);super.onDestroy()
@@ -1117,7 +1123,7 @@ class MainActivity: Activity() {
     }
     private fun begin(address:String) {
         if(DisplayPowerController.restoring) { Toast.makeText(this,"Восстановление исходного разрешения…",Toast.LENGTH_SHORT).show();return }
-        if(StreamService.running || captureRequested || pendingUntil > SystemClock.elapsedRealtime()) { Toast.makeText(this,"Сначала завершите текущее подключение",Toast.LENGTH_SHORT).show(); return }
+        if(StreamService.running || StreamService.cleaningUp || captureRequested || pendingUntil > SystemClock.elapsedRealtime()) { Toast.makeText(this,"Сначала завершите текущее подключение",Toast.LENGTH_SHORT).show(); return }
         val seen=found[address]
         if(seen==null||SystemClock.elapsedRealtime()-seen.seenAt>(if(address.startsWith("p2p:"))30_000L else availableForMs)) {
             refreshConnection()

@@ -25,6 +25,7 @@ class StreamService:Service() {
     companion object {
         const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"
         @Volatile var running=false; private set
+        @Volatile var cleaningUp=false; private set
         @Volatile var targetAddress: String? = null; private set
         @Volatile var connected=false; private set
         @Volatile var reconnecting=false; private set
@@ -379,9 +380,11 @@ class StreamService:Service() {
                 }
             }
             START -> if(!active.get()) {
+                if(cleaningUp || running){stopSelf();return START_NOT_STICKY}
                 foreground()
                 active.set(true)
                 usbSession=i.getBooleanExtra("adbUsb",false)
+                if(usbSession && i.getBooleanExtra("wifiDirect",false)){endReason="Конфликт способов подключения";stopSelf();return START_NOT_STICKY}
                 if(usbSession) {
                     val connection=i.getStringExtra("usbConnectionId")
                     if(connection==null || UsbSenderBridge.connectionId()!=connection || i.getStringExtra("ip")!=UsbTunnel.HOST) { endReason="ADB USB недоступен";stopSelf();return START_NOT_STICKY }
@@ -1537,7 +1540,9 @@ class StreamService:Service() {
         }
     }
     override fun onDestroy() {
-        destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch)
+        destroyed.set(true);main.removeCallbacks(sourceWatch)
+        if(!active.getAndSet(false)){owner.quitSafely();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();return}
+        cleaningUp=true
         val directAddress=targetAddress
         val fittedController=displayPower
         fittedController?.beginRestore()
@@ -1545,12 +1550,16 @@ class StreamService:Service() {
         running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
         handler.post {
         encoderToken++;stopAudioCapture()
-        controlThread?.join(750);controlThread=null
+        val oldAudioThread=audioThread
+        val oldControlThread=controlThread
+        oldControlThread?.join(750);controlThread=null
         runCatching { wifiLock?.release() };wifiLock=null
-        runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
-        // Give the existing stop notification time to reach the receiver.
-        main.postDelayed({ WifiDirectLink.releaseSender(directAddress) },350)
-        if(usbSession) { val lease=usbLease;main.postDelayed({ UsbSenderBridge.release(lease) },500) }
+        val stopSocket=control
+        val stopHost=host
+        val notification=stopSocket?.let { socket -> thread(name="stop-notify",isDaemon=true) {
+            try { if(stopHost!=null) { val msg=Wire.control("stop",session);repeat(3){runCatching { Wire.send(socket,stopHost,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } }
+            finally { socket.close() }
+        } }
         video?.close()
         pendingResize?.let { handler.removeCallbacks(it) }
         runCatching { display?.surface=null };activeNativeTx?.cancel()
@@ -1561,17 +1570,30 @@ class StreamService:Service() {
         fitProfile=null
         // Restore the phone's size/DPI only after the capture has stopped.
         if(fittedController!=null)main.post { fittedController.close() }
-        val releaseOld={ runCatching { oldCodec?.stop() };runCatching { oldCodec?.release() };runCatching { oldSurface?.release() };oldCallbacks?.close();Unit }
-        if(oldThread?.isAlive==true) thread(name="deferred-encoder-cleanup",isDaemon=true) { oldThread.join();releaseOld() } else releaseOld()
-        encoderOutput=null;encoder=null;surface=null
-        val report=sessionReport;sessionReport=null
-        if(report!=null) {
-            val app=applicationContext
-            report.finish(endReason) { saved ->
-                Handler(Looper.getMainLooper()).post {
-                    val message=if(saved!=null) "Отчёт сохранён: Download/$saved" else "Не удалось сохранить отчёт в Download"
-                    android.widget.Toast.makeText(app,message,android.widget.Toast.LENGTH_LONG).show()
+        // A new connection must not inherit the previous encoder, audio
+        // capture, socket or delayed group release, even if a driver is slow.
+        thread(name="stream-final-cleanup",isDaemon=true) {
+            oldThread?.join()
+            oldAudioThread?.join()
+            notification?.join()
+            oldControlThread?.join()
+            runCatching { oldCodec?.stop() };runCatching { oldCodec?.release() }
+            runCatching { oldSurface?.release() };runCatching { oldCallbacks?.close() }
+            encoderOutput=null;encoder=null;surface=null
+            val report=sessionReport;sessionReport=null
+            if(report!=null) {
+                val app=applicationContext
+                report.finish(endReason) { saved ->
+                    Handler(Looper.getMainLooper()).post {
+                        val message=if(saved!=null) "Отчёт сохранён: Download/$saved" else "Не удалось сохранить отчёт в Download"
+                        android.widget.Toast.makeText(app,message,android.widget.Toast.LENGTH_LONG).show()
+                    }
                 }
+            }
+            main.post {
+                WifiDirectLink.releaseSender(directAddress)
+                if(usbSession)UsbSenderBridge.release(usbLease)
+                cleaningUp=false
             }
         }
         owner.quitSafely()

@@ -20,17 +20,18 @@ import kotlin.concurrent.thread
 internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit) {
     private val app = context.applicationContext
     @Volatile private var runner: Runner? = null
-    private data class State(val advertise:Boolean,val streaming:Boolean)
+    private data class State(val advertise:Boolean,val streaming:Boolean,val keepControl:Boolean=false)
     @Volatile private var state=State(false,false)
     private val advertise get()=state.advertise
     private val streaming get()=state.streaming
 
     @Synchronized fun start() {
-        if (runner == null) runner = Runner().also { it.start() }
+        if (runner == null) { val next=Runner();runner=next;next.start() }
     }
-    fun update(idle: Boolean, usbSession: Boolean) {
-        state=State(idle,usbSession)
+    @Synchronized fun update(idle: Boolean, usbSession: Boolean, keepControl:Boolean=false) {
+        state=State(idle,usbSession,keepControl)
     }
+    @Synchronized fun mediaIdle():Boolean = runner?.mediaIdle()!=false
     @Synchronized fun stop() {
         state=State(false,false)
         val old = runner; runner = null
@@ -46,7 +47,9 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         @Volatile private var ready = false
         @Volatile var controlPort = -1
         private val channels = ConcurrentHashMap<Int, AdbUsbHost.Stream>()
-        private val workers = mutableMapOf<Int, Thread>()
+        private val workers = ConcurrentHashMap<Int, Thread>()
+        @Volatile private var videoLocal:Socket?=null
+        fun mediaIdle() = workers[UsbTunnel.AUDIO]?.isAlive!=true && workers[UsbTunnel.VIDEO]?.isAlive!=true
         private var authThread: Thread? = null
         @Volatile private var device: UsbDevice? = null
         private var permissionRequested = false
@@ -87,7 +90,7 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                             authAttempted = false
                             if (streaming && runner === this) lost()
                         } else if (h != null && ready) {
-                            maintain(h, UsbTunnel.CONTROL, advertise || streaming, ::control)
+                            maintain(h, UsbTunnel.CONTROL, advertise || streaming || state.keepControl, ::control)
                             maintain(h, UsbTunnel.AUDIO, streaming, ::audio)
                             maintain(h, UsbTunnel.VIDEO, streaming, ::video)
                         }
@@ -120,15 +123,17 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         }
         private fun wanted(port: Int):Boolean {
             val current=state
-            return active.get() && if(port==UsbTunnel.CONTROL)current.advertise || current.streaming else current.streaming
+            return active.get() && runner===this && if(port==UsbTunnel.CONTROL)current.advertise || current.streaming || current.keepControl else current.streaming
         }
         private fun maintain(h: AdbUsbHost, port: Int, enabled: Boolean, relay: (AdbUsbHost.Stream) -> Unit) {
-            if (!enabled) {
+            if (!enabled || !wanted(port)) {
+                if(port==UsbTunnel.VIDEO)runCatching { videoLocal?.close() }
                 channels.remove(port)?.close()
                 return
             }
-            if (workers[port]?.isAlive == true) return
-            workers[port] = thread(name = "usb-relay-$port", isDaemon = true) {
+            synchronized(this@UsbReceiverBridge) {
+                if(!wanted(port) || workers[port]?.isAlive==true)return
+                val worker=thread(name = "usb-relay-$port", isDaemon = true,start=false) {
                 while (wanted(port) && h.alive && host === h) {
                     var s: AdbUsbHost.Stream? = null
                     try {
@@ -143,6 +148,8 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                     }
                     if (wanted(port) && h.alive) Thread.sleep(250)
                 }
+                }
+                workers[port]=worker;worker.start()
             }
         }
 
@@ -202,19 +209,24 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
             // If the decoder generation has already changed, drop this
             // connection rather than carrying old frame bytes into a new one.
             Socket().use { local ->
-                UsbTunnel.prepare(local)
-                local.connect(InetSocketAddress(UsbTunnel.loopback, Wire.VIDEO), 500)
-                val out = local.getOutputStream()
-                out.write(b, 0, first)
-                while (s.alive && streaming) {
-                    val n = s.input.read(b)
-                    if (n < 0) break
-                    out.write(b, 0, n)
-                }
+                videoLocal=local
+                try {
+                    if(!wanted(UsbTunnel.VIDEO))return
+                    UsbTunnel.prepare(local)
+                    local.connect(InetSocketAddress(UsbTunnel.loopback, Wire.VIDEO), 500)
+                    val out = local.getOutputStream()
+                    out.write(b, 0, first)
+                    while (s.alive && wanted(UsbTunnel.VIDEO)) {
+                        val n = s.input.read(b)
+                        if (n < 0) break
+                        out.write(b, 0, n)
+                    }
+                } finally { if(videoLocal===local)videoLocal=null }
             }
         }
         private fun disconnect() {
             val h = host; host = null; ready = false; controlPort = -1
+            runCatching { videoLocal?.close() }
             h?.close()
             channels.values.toList().forEach { it.close() }
             channels.clear()

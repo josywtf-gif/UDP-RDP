@@ -19,6 +19,11 @@ import kotlin.concurrent.thread
 import kotlin.math.*
 
 class MainActivity:Activity() {
+    companion object { private val drainingSessions=java.util.concurrent.atomic.AtomicInteger() }
+    private var closingSession=false
+    private var closingUsb=false
+    private var directListening=false
+    private var routeCheckedAt=0L
     private var discovery:Discovery?=null
     private val direct by lazy { WifiDirectLink.receiver(this) }
     private var directPermissionAsked=false
@@ -195,6 +200,15 @@ class MainActivity:Activity() {
     private val handler=Handler(Looper.getMainLooper())
     private val watchdog=object:Runnable {
         override fun run() {
+            val now=SystemClock.elapsedRealtime()
+            if(now-routeCheckedAt>=1000L) {
+                routeCheckedAt=now
+                val route=sessionRoute
+                if(sessionDirect && (route==null || !route.valid(peer?.address))) {
+                    receiverError="Wi-Fi Direct: конфликт маршрутов или P2P потерян";stopSession(false)
+                }
+                ensureDirectListening();syncBeacons()
+            }
             updateRecovery()
             handler.postDelayed(this,250)
         }
@@ -208,34 +222,41 @@ class MainActivity:Activity() {
     override fun onStart() {
         super.onStart()
         active.set(true);usb.start();syncBeacons();handler.post(watchdog)
-        if(WifiDirectLink.supported(this)) {
-            if(WifiDirectLink.permitted(this))direct.listenReceiver { syncBeacons() }
-            else if(!directPermissionAsked && !getPreferences(MODE_PRIVATE).getBoolean("direct_permission_asked",false)) {
+        ensureDirectListening()
+        if(WifiDirectLink.supported(this) && !WifiDirectLink.permitted(this)) {
+            if(!directPermissionAsked && !getPreferences(MODE_PRIVATE).getBoolean("direct_permission_asked",false)) {
                 directPermissionAsked=true
                 getPreferences(MODE_PRIVATE).edit().putBoolean("direct_permission_asked",true).apply()
                 requestPermissions(WifiDirectLink.permissions(),42)
             }
         }
     }
+    private fun ensureDirectListening() {
+        if(active.get() && drainingSessions.get()==0 && !directListening && WifiDirectLink.supported(this) && WifiDirectLink.permitted(this)) {
+            directListening=true;direct.listenReceiver { syncBeacons() }
+        }
+    }
     private fun syncBeacons() {
         if(active.get() && session!=null && sessionDirect && direct.peerAddress==null) {
             receiverError="Соединение Wi-Fi Direct потеряно";stopSession(false)
         }
-        val idle=active.get() && session==null && !direct.reserved
-        val route=if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
-        syncControl(active.get() && (!direct.reserved || route!=null),route)
-        usb.update(idle,active.get() && session!=null && sessionUsb)
-        if(idle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null};start() }
+        val draining=drainingSessions.get()>0
+        val idle=active.get() && !draining && session==null && !direct.reserved
+        val route=if(draining)null else if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
+        syncControl(active.get() && !draining && (!direct.reserved || route!=null),route)
+        usb.update(idle,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
+        if(idle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null || drainingSessions.get()>0};start() }
         else if(!idle){discovery?.stop();discovery=null}
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
         super.onRequestPermissionsResult(code,permissions,results)
-        if(code==42 && active.get() && WifiDirectLink.permitted(this))direct.listenReceiver { syncBeacons() }
+        if(code==42)ensureDirectListening()
     }
     override fun onStop() {
         active.set(false);stopSession(true)
         handler.removeCallbacks(watchdog);syncControl(false,null)
-        discovery?.stop();discovery=null;direct.closeReceiver();usb.stop()
+        discovery?.stop();discovery=null
+        if(!closingSession){direct.closeReceiver();directListening=false;usb.stop()}
         replyWorker.queue.clear();telemetryWorker.queue.clear()
         super.onStop()
     }
@@ -363,7 +384,7 @@ class MainActivity:Activity() {
                     val arrivedUs=System.nanoTime()/1000
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
-                        if(id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
+                        if(drainingSessions.get()==0 && id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
                             (session==null || (session==id && peer==from))) {
                             @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
                             val answer=CodecNegotiation.answer(j,decoders).put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
@@ -402,7 +423,7 @@ class MainActivity:Activity() {
         val s=control ?: return; val p=peer ?: return; val id=session ?: return
         val bytes=Wire.control(kind,id,extra)
         val worker=if(kind=="telemetry"||kind=="videoDiag")telemetryWorker else replyWorker
-        if(!worker.isShutdown)worker.execute { if(!s.isClosed)runCatching { Wire.send(s,p.address,p.port,bytes) } }
+        if(!worker.isShutdown)worker.execute { if(!s.isClosed && session==id && peer==p)runCatching { Wire.send(s,p.address,p.port,bytes) } }
     }
     private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long) {
         val id=j.optString("session")
@@ -412,6 +433,7 @@ class MainActivity:Activity() {
             if(from==rejectedPeer && j.optString("type")=="start") rejectedStop?.let { bytes -> control?.let { socket -> thread { runCatching { Wire.send(socket,from.address,from.port,bytes) } } } }
             return
         }
+        if(drainingSessions.get()>0)return
         if(session!=null && (session!=id || peer!=from)) return
         if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
         if(j.optString("type")!="start") return
@@ -652,7 +674,8 @@ class MainActivity:Activity() {
         }.also { it.start() }
     }
     private fun stopSession(notify:Boolean) {
-        if(session==null) return
+        if(session==null || closingSession) return
+        closingSession=true;closingUsb=sessionUsb;drainingSessions.incrementAndGet()
         resourceToken++;resourceResult.set(null);lastResourceRequest=SystemClock.elapsedRealtime()
         val address=peer;val id=session;val oldRoute=sessionRoute
         rejected=session;rejectedPeer=address
@@ -664,32 +687,48 @@ class MainActivity:Activity() {
         while(batch!=null && batch.length()>0 && extra.toString().toByteArray(Charsets.UTF_8).size>1100) batch.remove(0)
         rejectedStop=if(id!=null) Wire.control("stop",id,extra) else null
         playbackToken++
-        if(notify && address!=null) rejectedStop?.let { bytes ->
-            // Use an independent socket: Activity.onStop may close the control
-            // socket before the asynchronous stop message is transmitted.
-            thread(name="stop-notify") {
+        val notification=if(notify && address!=null) rejectedStop?.let { bytes ->
+            thread(name="stop-notify",isDaemon=true) {
                 runCatching { Wire.socket(route=oldRoute,peer=address.address).use { socket ->
                     repeat(3) { Wire.send(socket,address.address,address.port,bytes);if(it<2)Thread.sleep(40) }
                 } }
             }
-        }
+        } else null
         telemetry.clear()
+        replyWorker.queue.clear();telemetryWorker.queue.clear()
         requestDisplayCadence(0)
-        sessionAudio?.close();sessionAudio=null
+        val oldAudio=sessionAudio;sessionAudio=null
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
         val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
         playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null
         sessionDirect=false;sessionUsb=false;sessionRoute=null
-        // Stop notification is unicast before group teardown; restart both
-        // discovery modes only after the P2P reservation has been released.
-        handler.postDelayed({if(active.get() && session==null){direct.receiverBusy(false);syncBeacons()}},200)
+        syncBeacons()
+        val pending=java.util.concurrent.atomic.AtomicInteger(3)
         val done={
-            if(oldOwned)oldOutput?.release()
-            handler.post { if(!isDestroyed && session==null && playbackToken==token)showHome() }
+            if(pending.decrementAndGet()==0)handler.post { finishSessionDrain(token) }
             Unit
         }
-        if(oldPlayer!=null)oldPlayer.close(done) else Playback.afterLifecycle(done)
+        val videoDone={ if(oldOwned)oldOutput?.release();done() }
+        if(oldPlayer!=null)oldPlayer.close(videoDone) else Playback.afterLifecycle(videoDone)
+        if(oldAudio!=null)oldAudio.close(done) else done()
+        if(notification!=null)thread(name="stop-notify-join",isDaemon=true){notification.join();done()} else done()
+    }
+    private fun finishSessionDrain(token:Long) {
+        if(!usb.mediaIdle()) { handler.postDelayed({finishSessionDrain(token)},50);return }
+        closingUsb=false;usb.update(false,false)
+        if(active.get())direct.receiverBusy(false) else {
+            direct.closeReceiver();directListening=false;usb.stop()
+        }
+        fun complete() {
+            if(direct.reserved){handler.postDelayed({complete()},100);return}
+            closingSession=false;drainingSessions.decrementAndGet()
+            if(active.get() && !isDestroyed) {
+                ensureDirectListening();syncBeacons()
+                if(session==null && playbackToken==token)showHome()
+            }
+        }
+        complete()
     }
     @Deprecated("Legacy Back callback for TV remotes")
     override fun onBackPressed() {

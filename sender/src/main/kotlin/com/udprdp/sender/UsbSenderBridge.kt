@@ -140,6 +140,7 @@ internal object UsbSenderBridge {
         }
 
         private fun audio(remote: Socket) {
+            if(controlId==null || retainedConnection!=controlId)return
             val udp = track(UsbTunnel.udp(Wire.AUDIO))
             val watcher = watchRemote(remote, udp)
             try {
@@ -155,6 +156,7 @@ internal object UsbSenderBridge {
         }
 
         private fun video(remote: Socket) {
+            if(controlId==null || retainedConnection!=controlId)return
             // The existing native TCP encoder connects here. One native
             // connection per ADB stream; decoder generations never mix.
             val server = track(UsbTunnel.tcpListener(Wire.VIDEO))

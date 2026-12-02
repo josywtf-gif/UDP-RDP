@@ -62,7 +62,10 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,priva
             if(wanted && !closed && worker?.isAlive!=true)worker=thread(name="audio-render"){run()}
         }
     }
-    fun close(){closed=true;wanted=false;socket?.close();lifecycle.execute{worker?.join(750);if(worker?.isAlive!=true)worker=null}}
+    fun close(after:()->Unit={}) {
+        closed=true;wanted=false;socket?.close()
+        lifecycle.execute { worker?.join();worker=null;after() }
+    }
     private fun updatePeak(counter:AtomicInteger,q:Int) {
         while(true){val old=counter.get();if(q<=old||counter.compareAndSet(old,q))return}
     }
@@ -284,7 +287,7 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,priva
             }
         } catch(e:Exception) { if(wanted && !closed){retryAt=SystemClock.elapsedRealtime()+1000L;Log.w("UDP-RDP","Audio playback",e)} }
         finally {
-            playing=false;local?.close();receiver?.join(750)
+            playing=false;local?.close();receiver?.join()
             if(socket===local)socket=null
             audioRate.set(48000);audioTrackBuffer.set(0);audioTargetFrames.set(0);audioSoftRate.set(48000);audioBudgetFrames.set(0)
             runCatching{opus?.close()}

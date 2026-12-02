@@ -55,7 +55,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         IllegalStateException("$stage: "+describe(cause),cause)
     companion object {
         // One owner serializes decoder generations, including Activity recreation.
-        @Volatile private var lifecyclePoisoned=false
         private val lifecycle=java.util.concurrent.Executors.newSingleThreadExecutor { task -> Thread(task,"playback-lifecycle") }
         fun afterLifecycle(action:()->Unit){lifecycle.execute { action() }}
         private fun describe(e:Throwable):String =
@@ -184,7 +183,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         main.post(refreshTask)
         lifecycle.execute {
             if(!active.get())return@execute
-            if(lifecyclePoisoned){error(IllegalStateException("Предыдущий аппаратный декодер не завершился"));return@execute}
             vt=thread(name="video-decode") { videoLoop() }
         }
     }
@@ -202,11 +200,13 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         lifecycle.execute {
             // Joining is off the UI thread. The worker releases its own codec
             // only after input/output threads have exited.
-            vt?.join(1800);val old=vt;vt=null
+            val old=vt
+            old?.join(1800)
             if(old?.isAlive==true) {
-                lifecyclePoisoned=true
-                thread(name="deferred-decoder-cleanup",isDaemon=true) { old.join();lifecyclePoisoned=false;after() }
-            } else after()
+                android.util.Log.w("UDP-RDP","Waiting for previous decoder to release")
+                old.join()
+            }
+            vt=null;after()
         }
     }
     private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false,val firstPacketNs:Long=arrivalNs):AutoCloseable {
