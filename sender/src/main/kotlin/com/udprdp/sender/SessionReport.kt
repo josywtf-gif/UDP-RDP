@@ -67,7 +67,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Sender: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?"}")
                 w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; разрешение ${StreamResolution.fromShortEdge(options.getIntExtra("shortEdge",1080)).label}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
                 w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; выбранный битрейт — фиксированная цель кодера; UDP адаптирует FEC и pacing, но не целевой битрейт; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
-                w.appendLine("Connection: "+(when { options.getBooleanExtra("adbUsb",false)->"ADB USB"; options.getBooleanExtra("wifiDirect",false)->"Wi-Fi Direct 5 GHz"; else->"LAN" }))
+                w.appendLine("Connection: "+(when { options.getBooleanExtra("adbUsb",false)->"ADB USB"; else->"LAN" }))
                 w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; Adaptive RTP pacing")
                 w.appendLine("Async encoder requested=${options.getBooleanExtra("asyncEncoder",false)}; callback mode uses event wait instead of dequeue wait.")
                 w.appendLine("Audio: Opus 160 kbit/s, 5 ms (negotiated); PCM16 fallback; AudioTX pcmPeak is sampled before compression.")

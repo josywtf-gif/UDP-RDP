@@ -22,12 +22,8 @@ class MainActivity:Activity() {
     companion object { private val drainingSessions=java.util.concurrent.atomic.AtomicInteger() }
     private var closingSession=false
     private var closingUsb=false
-    private var directListening=false
     private var routeCheckedAt=0L
     private var discovery:Discovery?=null
-    private val direct by lazy { WifiDirectLink.receiver(this) }
-    private var directPermissionAsked=false
-    private var sessionDirect=false
     private var sessionUsb=false
     private val usb by lazy { UsbReceiverBridge(this) {
         handler.post {
@@ -54,7 +50,7 @@ class MainActivity:Activity() {
         }
     }
     private var receiverOptions=ReceiverOptions()
-    private enum class ControlKind(val tag:String) { LAN("lan"), USB("usb"), DIRECT("direct") }
+    private enum class ControlKind(val tag:String) { LAN("lan"), USB("usb") }
     private class ControlSlot(val kind:ControlKind) {
         @Volatile var socket:DatagramSocket?=null
         val epoch=java.util.concurrent.atomic.AtomicInteger()
@@ -63,7 +59,6 @@ class MainActivity:Activity() {
     }
     private val lanControl=ControlSlot(ControlKind.LAN)
     private val usbControl=ControlSlot(ControlKind.USB)
-    private val directControl=ControlSlot(ControlKind.DIRECT)
     @Volatile private var sessionControl:DatagramSocket?=null
     private val controlLock=Any()
     private var sessionRoute:P2pRoute?=null
@@ -215,9 +210,9 @@ class MainActivity:Activity() {
                 routeCheckedAt=now
                 val route=sessionRoute
                 if(session!=null && !sessionUsb && (route==null || !route.valid(peer?.address))) {
-                    receiverError=if(sessionDirect)"Wi-Fi Direct: конфликт маршрутов или P2P потерян" else "Wi-Fi: локальный сетевой интерфейс потерян";stopSession(false)
+                    receiverError="Wi-Fi: локальный сетевой интерфейс потерян";stopSession(false)
                 }
-                ensureDirectListening();syncBeacons()
+                syncBeacons()
             }
             updateRecovery()
             handler.postDelayed(this,250)
@@ -232,46 +227,24 @@ class MainActivity:Activity() {
     override fun onStart() {
         super.onStart()
         active.set(true);usb.start();syncBeacons();handler.post(watchdog)
-        ensureDirectListening()
-        if(WifiDirectLink.supported(this) && !WifiDirectLink.permitted(this)) {
-            if(!directPermissionAsked && !getPreferences(MODE_PRIVATE).getBoolean("direct_permission_asked",false)) {
-                directPermissionAsked=true
-                getPreferences(MODE_PRIVATE).edit().putBoolean("direct_permission_asked",true).apply()
-                requestPermissions(WifiDirectLink.permissions(),42)
-            }
-        }
-    }
-    private fun ensureDirectListening() {
-        if(active.get() && drainingSessions.get()==0 && !directListening && WifiDirectLink.supported(this) && WifiDirectLink.permitted(this)) {
-            directListening=true;direct.listenReceiver(ready={directControl.socket?.isClosed==false}) { syncBeacons() }
-        }
     }
     private fun syncBeacons() {
-        if(active.get() && session!=null && sessionDirect && direct.peerAddress==null) {
-            receiverError="Соединение Wi-Fi Direct потеряно";stopSession(false)
-        }
         val draining=drainingSessions.get()>0
         val idle=active.get() && !draining && session==null
-        val route=if(draining || (session!=null && !sessionDirect))null else if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
-        val lanRoute=if(session!=null && !sessionUsb && !sessionDirect)sessionRoute else
+        val lanRoute=if(session!=null && !sessionUsb)sessionRoute else
             if(active.get())LanRoute.find(this,previous=lanControl.route) else null
         syncControl(lanControl,active.get() && lanRoute!=null,lanRoute)
         syncControl(usbControl,active.get())
-        syncControl(directControl,active.get() && !draining && route!=null,route)
         usb.update(idle && usbControl.socket?.isClosed==false,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
         val lanIdle=idle && lanControl.socket?.isClosed==false
         if(lanIdle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null || drainingSessions.get()>0};start(lanBinding=lanRoute) }
         else if(!lanIdle){discovery?.stop();discovery=null}
     }
-    override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
-        super.onRequestPermissionsResult(code,permissions,results)
-        if(code==42)ensureDirectListening()
-    }
     override fun onStop() {
         active.set(false);stopSession(true)
-        handler.removeCallbacks(watchdog);syncControl(lanControl,false);syncControl(usbControl,false);syncControl(directControl,false)
+        handler.removeCallbacks(watchdog);syncControl(lanControl,false);syncControl(usbControl,false)
         discovery?.stop();discovery=null
-        if(!closingSession){direct.closeReceiver();directListening=false;usb.stop()}
+        if(!closingSession){usb.stop()}
         replyWorker.queue.clear();telemetryWorker.queue.clear()
         super.onStop()
     }
@@ -407,7 +380,6 @@ class MainActivity:Activity() {
                     when(slot.kind) {
                         ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from))continue
                         ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address)))continue
-                        ControlKind.DIRECT -> if(route==null || from.address.hostAddress!=direct.peerAddress || (!established && !route.valid(from.address)))continue
                     }
                     val arrivedUs=System.nanoTime()/1000
                     if(slot.kind!=ControlKind.USB && j.optString("type")=="ready") {
@@ -519,18 +491,14 @@ class MainActivity:Activity() {
         val next=StreamSpec.from(j) ?: return
         val now=SystemClock.elapsedRealtime()
         if(session==null) {
-            val directPeer=direct.peerAddress
-            if(kind==ControlKind.DIRECT && (route==null || directPeer==null || directPeer!=from.address.hostAddress || !route.valid(from.address)))return
             if(kind==ControlKind.LAN && (route==null || !route.valid(from.address)))return
             sessionUsb=kind==ControlKind.USB && usb.isPeer(from)
             if(kind==ControlKind.USB && !sessionUsb)return
             if(sessionUsb && next.transport!="tcp") { sessionUsb=false;return }
-            sessionDirect=kind==ControlKind.DIRECT
             sessionRoute=route
-            if(sessionDirect && (sessionRoute==null || sessionRoute!==directControl.route)) { sessionDirect=false;sessionRoute=null;return }
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next;sessionControl=socket
-            direct.receiverBusy(true);syncBeacons()
+            syncBeacons()
             runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
             presentationRetryUsed=false;presentationMismatchSince=0L
             sessionAudio=SessionAudio(from.address,id.hashCode(),sessionRoute)
@@ -703,12 +671,11 @@ class MainActivity:Activity() {
                         .put(interval).put(s.generation)
                     @Suppress("DEPRECATION")
                     val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
-                    // WifiInfo here describes the STA/router, not necessarily P2P.
-                    rxLinkMbps=if(!sessionDirect && !sessionUsb && Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.coerceAtLeast(0) ?: 0 else 0
+                    rxLinkMbps=if(!sessionUsb && Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.coerceAtLeast(0) ?: 0 else 0
                     val wifiValues=listOf(
                         if(wifiLock?.isHeld==true)1.0 else 0.0,
-                        if(sessionDirect || sessionUsb)null else wifi?.rssi?.takeIf { it in -126..-1 }?.let { -it.toDouble() },
-                        if(sessionUsb)null else if(sessionDirect)direct.frequency.takeIf { it>0 }?.toDouble() else wifi?.frequency?.takeIf { it>0 }?.toDouble(),
+                        if(sessionUsb)null else wifi?.rssi?.takeIf { it in -126..-1 }?.let { -it.toDouble() },
+                        if(sessionUsb)null else wifi?.frequency?.takeIf { it>0 }?.toDouble(),
                         rxLinkMbps.takeIf { it>0 }?.toDouble()
                     )
                     (values.take(54)+wifiValues+values.drop(54).dropLast(24)+resourceTelemetry(stamp)+values.takeLast(24)).forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
@@ -783,7 +750,7 @@ class MainActivity:Activity() {
         dialog?.dismiss(); dialog=null
         val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
         playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null;sessionControl=null
-        sessionDirect=false;sessionUsb=false;sessionRoute=null
+        sessionUsb=false;sessionRoute=null
         syncBeacons()
         val pending=java.util.concurrent.atomic.AtomicInteger(3)
         val done={
@@ -801,14 +768,10 @@ class MainActivity:Activity() {
             handler.postDelayed({finishSessionDrain(token,started)},50);return
         }
         closingUsb=false;usb.update(false,false)
-        if(active.get())direct.receiverBusy(false) else {
-            direct.closeReceiver();directListening=false;usb.stop()
-        }
-        // P2P teardown remains quarantined in WifiDirectLink; it must not
-        // block unrelated LAN/USB after the actual media workers have drained.
+        if(!active.get())usb.stop()
         closingSession=false;drainingSessions.decrementAndGet()
         if(active.get() && !isDestroyed) {
-            ensureDirectListening();syncBeacons()
+            syncBeacons()
             if(session==null && playbackToken==token)showHome()
         }
     }

@@ -8,11 +8,21 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import java.net.NetworkInterface
 
-/** Immutable per-interface route, shared by LAN and P2P. Never bind the whole Android process.
+/** Immutable per-interface route, used by LAN. Never bind the whole Android process.
  * Older kernels may reject SO_BINDTODEVICE. In that case only a unique
  * subnet with a verified kernel route is allowed; overlapping routes fail
  * closed instead of silently sending through the router. */
 class P2pRoute(val local: Inet4Address, val interfaceName: String) {
+    companion object {
+        internal fun overlappingSubnets(a:ByteArray,aBits:Int,b:ByteArray,bBits:Int):Boolean =
+            aBits in 1..32 && bBits in 1..32 && sameSubnet(a,b,minOf(aBits,bBits))
+        internal fun sameSubnet(a:ByteArray,b:ByteArray,bits:Int):Boolean {
+            if(a.size!=4 || b.size!=4 || bits !in 1..32)return false
+            for(i in 0 until bits)
+                if(((a[i/8].toInt() xor b[i/8].toInt()) and (128 shr (i%8)))!=0)return false
+            return true
+        }
+    }
     val pinned: Boolean by lazy {
         runCatching { DatagramSocket().use { NativeVideo.pinInterface(it, interfaceName) } }.getOrDefault(false)
     }
@@ -25,7 +35,7 @@ class P2pRoute(val local: Inet4Address, val interfaceName: String) {
         val bits = subnet.networkPrefixLength.toInt()
         if (bits !in 1..32) return false
         if (peer != null && (peer !is Inet4Address || peer == local ||
-                !WifiDirectLink.sameSubnet(local.address, peer.address, bits))) return false
+                !sameSubnet(local.address, peer.address, bits))) return false
         if (pinned) return true
         // Both directions of prefix containment are covered by min(prefix).
         val overlap = NetworkInterface.getNetworkInterfaces().toList().any { other ->
@@ -34,7 +44,7 @@ class P2pRoute(val local: Inet4Address, val interfaceName: String) {
                     val ip = candidate.address as? Inet4Address
                     val prefix = candidate.networkPrefixLength.toInt()
                     ip != null && prefix in 1..32 &&
-                        WifiDirectLink.overlappingSubnets(local.address,bits,ip.address,prefix)
+                        overlappingSubnets(local.address,bits,ip.address,prefix)
                 }
         }
         if (overlap) return false

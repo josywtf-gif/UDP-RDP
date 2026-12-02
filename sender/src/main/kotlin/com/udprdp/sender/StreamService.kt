@@ -60,9 +60,8 @@ class StreamService:Service() {
     @Volatile private var usbSession=false
     private var usbLease=0L
     private var usbConnectionId:String?=null
-    @Volatile private var directRoute:P2pRoute?=null
     @Volatile private var lanRoute:P2pRoute?=null
-    private fun mediaRoute()=directRoute ?: lanRoute
+    private fun mediaRoute()=lanRoute
     private var routeCheckedAt=0L
     private val sourceWatch=object:Runnable {
         override fun run() {
@@ -231,7 +230,7 @@ class StreamService:Service() {
         }
         return result
     }
-    private fun connectionKind()=when { usbSession->"usb";directRoute!=null->"direct";else->"lan" }
+    private fun connectionKind()=if(usbSession)"usb" else "lan"
     private fun negotiate(w:Int,h:Int):Negotiated {
         val available=offers(w,h)
         check(available.isNotEmpty()) { "Источник: ни один аппаратный AVC/HEVC кодер не поддерживает ${w}×${h} с выбранными FPS и битрейтом, включая совместимые размеры. Попробуйте меньший FPS." }
@@ -401,7 +400,6 @@ class StreamService:Service() {
                 foreground()
                 active.set(true)
                 usbSession=i.getBooleanExtra("adbUsb",false)
-                if(usbSession && i.getBooleanExtra("wifiDirect",false)){endReason="Конфликт способов подключения";stopSelf();return START_NOT_STICKY}
                 if(usbSession) {
                     val connection=i.getStringExtra("usbConnectionId")
                     if(connection!=null)usbLease=UsbSenderBridge.stream(true,connection)
@@ -411,16 +409,6 @@ class StreamService:Service() {
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
                 runCatching { cpuLock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"UDP-RDP:active-stream").apply { setReferenceCounted(false); acquire() } }
                 targetAddress=i.getStringExtra("ip")
-                if(i.getBooleanExtra("wifiDirect",false) && !WifiDirectLink.sender(this).takeSender(targetAddress.orEmpty()) {
-                    endReason="Соединение Wi-Fi Direct потеряно";stopSelf()
-                }) {
-                    WifiDirectLink.sender(this).cancelSender()
-                    endReason="Wi-Fi Direct 5 ГГц недоступен";stopSelf();return START_NOT_STICKY
-                }
-                if(i.getBooleanExtra("wifiDirect",false)) {
-                    directRoute=WifiDirectLink.sender(this).routeFor(targetAddress)
-                    if(directRoute==null) { endReason="Wi-Fi Direct: маршрут недоступен";stopSelf();return START_NOT_STICKY }
-                }
                 running=true
                 if(usbSession)prepareDisplay(i) else {
                     startupStatus="Проверка сетевого подключения…"
@@ -429,7 +417,7 @@ class StreamService:Service() {
                         try {
                             sessionReport=if(i.getBooleanExtra("saveReport",true))runCatching { SessionReport.open(this,i) }.getOrNull() else null
                             host=InetAddress.getByName(i.getStringExtra("ip"))
-                            if(directRoute==null)lanRoute=LanRoute.find(this,host)
+                            lanRoute=LanRoute.find(this,host)
                                 ?: error("Wi-Fi: не найден локальный маршрут к телевизору")
                             val route=requireNotNull(mediaRoute())
                             sessionReport?.noteEncoder("Wireless preflight: "+route.interfaceName+"; local="+route.local+"; target="+host,0)
@@ -498,7 +486,6 @@ class StreamService:Service() {
                         main.post { if(!destroyed.get())android.widget.Toast.makeText(this,"Не удалось создать отчёт в Download",android.widget.Toast.LENGTH_LONG).show() }
                     }.getOrNull() else null
                     sessionReport?.noteEncoder("Display refresh applied=${displayPower?.appliedRefresh} Hz; requestedFps=${i.getIntExtra("fps",60)}; fit=${fitProfile!=null}",0)
-                    if(i.getBooleanExtra("wifiDirect",false))sessionReport?.noteEncoder("Wi-Fi Direct frequencyMHz="+WifiDirectLink.sender(this).frequency,0)
                     if(usbSession)sessionReport?.noteEncoder("Connection: ADB USB / TCP video / Opus without FEC",0)
                     else runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:stream").apply { setReferenceCounted(false); acquire() } }
                     val permission=if(Build.VERSION.SDK_INT>=33) i.getParcelableExtra("permission",Intent::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra<Intent>("permission")
@@ -510,7 +497,7 @@ class StreamService:Service() {
                     host=InetAddress.getByName(i.getStringExtra("ip"))
                     if(!usbSession) {
                         check(mediaRoute()?.valid(host)==true) { "Проверенный сетевой маршрут потерян; подключитесь повторно" }
-                        if(directRoute==null)sessionReport?.noteEncoder("LAN interface=${lanRoute?.interfaceName}; local=${lanRoute?.local}; target=$host",generation)
+                        sessionReport?.noteEncoder("LAN interface=${lanRoute?.interfaceName}; local=${lanRoute?.local}; target=$host",generation)
                     }
                     control=Wire.socket(route=mediaRoute(),peer=host).apply { soTimeout=10 }
                     if(i.getStringExtra("transport")=="legacy") video=Wire.socket(route=mediaRoute(),peer=host).apply { sendBufferSize=512*1024 }
@@ -1316,10 +1303,9 @@ class StreamService:Service() {
                         if(sessionReport!=null) {
                         @Suppress("DEPRECATION")
                         val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
-                        val directMode=options?.getBooleanExtra("wifiDirect",false)==true
-                        val txMbps=if(!usbSession && !directMode && Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
-                        val linkFrequency=if(usbSession)null else if(directMode)WifiDirectLink.sender(this).frequency.takeIf { it>0 } else wifi?.frequency
-                        val linkRssi=if(directMode || usbSession)null else wifi?.rssi
+                        val txMbps=if(!usbSession && Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
+                        val linkFrequency=if(usbSession)null else wifi?.frequency
+                        val linkRssi=if(usbSession)null else wifi?.rssi
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         val callbackDrain=callbackDrainWindow.snapshot()
                         sessionReport?.noteNetwork(current.generation,
@@ -1631,7 +1617,6 @@ class StreamService:Service() {
         destroyed.set(true);main.removeCallbacks(sourceWatch)
         if(!active.getAndSet(false)){owner.quitSafely();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();return}
         cleaningUp=true
-        val directAddress=targetAddress
         val fittedController=displayPower
         fittedController?.beginRestore()
         displayPower=null
@@ -1679,7 +1664,6 @@ class StreamService:Service() {
                 }
             }
             main.post {
-                WifiDirectLink.releaseSender(directAddress)
                 if(usbSession)UsbSenderBridge.release(usbLease)
                 cleaningUp=false
             }

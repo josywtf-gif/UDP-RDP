@@ -11,7 +11,7 @@ import android.util.Log
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
-data class Tv(val name: String, val model: String, val ip: String, val directId:String="")
+data class Tv(val name: String, val model: String, val ip: String)
 class Discovery(private val context: Context, private val receiver: Boolean, private val found: (Tv)->Unit = {}) {
     private val active = AtomicBoolean(false)
     // Existing sessions use unicast; no app discovery broadcasts or replies during playback.
@@ -46,12 +46,11 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             }) }
         }
     }
-    fun start(lan:Boolean=true, directTarget:InetAddress?=null, directId:String="",directRoute:P2pRoute?=null,lanBinding:P2pRoute?=null) {
-        if(!lan && directRoute==null)return
+    fun start(lanBinding:P2pRoute?=null) {
         if (!active.compareAndSet(false,true)) return
         val generation=epoch.incrementAndGet()
-        if(lan)runCatching { multicast?.setReferenceCounted(false); multicast?.acquire() }
-        if(lan)runCatching {
+        runCatching { multicast?.setReferenceCounted(false); multicast?.acquire() }
+        runCatching {
             if (receiver) nsd.registerService(NsdServiceInfo().apply {
                 serviceName = "UDP-RDP " + Build.MODEL
                 serviceType = "_udprdp._udp."
@@ -64,11 +63,11 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
           while(active.get() && epoch.get()==generation) {
             var local:DatagramSocket?=null
             try {
-                val s = Wire.socket(Wire.DISCOVERY,if(lan)null else directRoute,directTarget).apply { broadcast=lan;soTimeout=200 }
+                val s = Wire.socket(Wire.DISCOVERY).apply { broadcast=true;soTimeout=200 }
                 // Broadcast reception needs a wildcard bind on some Android stacks.
                 // All LAN transmissions use a separate source-bound socket.
                 fun lanRoutes():List<P2pRoute> = if(lanBinding!=null)listOf(lanBinding) else LanRoute.candidates(context)
-                fun routedToPeer(peer:InetAddress):Boolean=if(lan)lanRoutes().any { it.valid(peer) } else directRoute?.valid(peer)==true
+                fun routedToPeer(peer:InetAddress):Boolean=lanRoutes().any { it.valid(peer) }
                 fun sendLan(route:P2pRoute,target:InetAddress,msg:ByteArray) {
                     runCatching { Wire.socket(route=route).use { tx ->
                         tx.broadcast=true;Wire.send(tx,target,Wire.DISCOVERY,msg)
@@ -77,8 +76,8 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                 local=s
                 if (!active.get() || epoch.get()!=generation) { s.close(); return@thread }
                 socket=s
-                val msg = Wire.control(if(!lan) "directBeacon" else if(receiver) "beacon" else "discover", "",
-                    JSONObject().put("name","UDP-RDP " + Build.MODEL).put("model",Build.MODEL).put("directId",directId))
+                val msg = Wire.control(if(receiver) "beacon" else "discover", "",
+                    JSONObject().put("name","UDP-RDP " + Build.MODEL).put("model",Build.MODEL))
                 var last = 0L
                 val data = ByteArray(2048)
                 while (active.get() && epoch.get()==generation) {
@@ -86,9 +85,6 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     if (now - last >= 1000) {
                         last = now
                         if(!quietWhen()) {
-                            if(!lan) {
-                                if(receiver && directTarget!=null && routedToPeer(directTarget))runCatching { Wire.send(s,directTarget,Wire.DISCOVERY,msg) }
-                            } else {
                                 val routes=lanRoutes()
                                 routes.forEach { route ->
                                     val targets=runCatching {
@@ -99,16 +95,15 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                                     if(!receiver)candidates.values.distinct().take(16).filter { route.valid(it) }
                                         .forEach { sendLan(route,it,msg) }
                                 }
-                            }
                         }
                     }
                     val p = DatagramPacket(data,data.size)
                     try { s.receive(p) } catch (_: SocketTimeoutException) { continue }
                     if(!active.get() || epoch.get()!=generation || quietWhen()) continue
                     val j = Wire.parse(data,p.length) ?: continue
-                    if (lan && receiver && j.optString("type") == "discover") lanRoutes().firstOrNull { it.valid(p.address) }?.let { sendLan(it,p.address,msg) }
-                    if (!receiver && j.optString("type") == (if(lan)"beacon" else "directBeacon") && routedToPeer(p.address))
-                        found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue,j.optString("directId")))
+                    if (receiver && j.optString("type") == "discover") lanRoutes().firstOrNull { it.valid(p.address) }?.let { sendLan(it,p.address,msg) }
+                    if (!receiver && j.optString("type") == "beacon" && routedToPeer(p.address))
+                        found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue))
                 }
             } catch (e: Exception) {
                 if(active.get() && epoch.get()==generation)android.util.Log.w("UDP-RDP","Discovery socket failed; retrying",e)

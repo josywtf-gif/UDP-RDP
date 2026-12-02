@@ -33,18 +33,14 @@ class MainActivity: Activity() {
     private var discovery:Discovery?=null
     private var connectionMode = 0
     private var connectionInitialized = false
-    private val isDirect get() = connectionMode == 1
-    private val isUsb get() = connectionMode == 2
+    private val isUsb get() = connectionMode == 1
     private val connectionCards = mutableListOf<LinearLayout>()
     private val connectionNames = mutableListOf<TextView>()
     private val connectionMarks = mutableListOf<TextView>()
     private val connectionBodies = mutableListOf<LinearLayout>()
     private val connectionMotion = AccordionMotion()
-    private val direct by lazy { WifiDirectLink.sender(this) }
     private var discoveryStarted=false
-    private var directBrowse=false
     private var lanBrowse=false
-    private var directCaptureReady=false
     private lateinit var updater: Updater
     private var aboutDialog: Dialog? = null
     private lateinit var codec: Spinner
@@ -334,12 +330,11 @@ class MainActivity: Activity() {
         presetMotion.show(presetBodies,presetBodies.getOrNull(selectedPreset),anchor)
     }
     private fun setupConnectionMethods(parent:LinearLayout) {
-        connectionMode=prefs.getInt("connection_method_v1",if(prefs.getBoolean("wifi_direct",false))1 else 0).coerceIn(0,2)
-        val titles=listOf("WI-FI","WI-FI Direct","ADB USB")
-        val kinds=listOf("lan","direct","usb")
+        connectionMode=prefs.getInt("connection_method_v2",if(prefs.getInt("connection_method_v1",0)==2)1 else 0).coerceIn(0,1)
+        val titles=listOf("WI-FI","ADB USB")
+        val kinds=listOf("lan","usb")
         val descriptions=listOf(
-            "Смартфон и телевизор подключаются к одной локальной сети. Используется обычный RTP / UDP.",
-            "Прямое беспроводное соединение с телевизором на частоте 5 ГГц без роутера.",
+            "Подключите смартфон и телевизор к одной сети Wi-Fi или телевизор к точке доступа смартфона. Используется RTP / UDP.",
             "Передача изображения и игрового звука по USB-кабелю. Включите отладку по USB на смартфоне и подтвердите запрос доверия телевизору. Wi-Fi для трансляции не требуется."
         )
         titles.forEachIndexed { index,title ->
@@ -361,7 +356,7 @@ class MainActivity: Activity() {
             parent.full(card);parent.space(8)
         }
         connectionInitialized=true
-        prefs.edit().putInt("connection_method_v1",connectionMode).remove("wifi_direct").apply()
+        prefs.edit().putInt("connection_method_v2",connectionMode).remove("connection_method_v1").remove("wifi_direct").apply()
         renderConnectionMethods()
     }
     private fun canChangeConnection() = !StreamService.running && !StreamService.cleaningUp && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
@@ -378,15 +373,14 @@ class MainActivity: Activity() {
     }
     private fun chooseConnection(index:Int,anchor:View?=null) {
         sectionMotions[appOptions]?.finish()
-        if(isUsb && index!=2 && !StreamService.running && !StreamService.cleaningUp) {
+        if(isUsb && index!=1 && !StreamService.running && !StreamService.cleaningUp) {
             UsbSenderBridge.stream(false);usbLaunchConnection=null
             if(pendingAddress==UsbTunnel.HOST)pendingAddress=null
         }
         connectionMode=index
-        prefs.edit().putInt("connection_method_v1",index).remove("wifi_direct").apply()
+        prefs.edit().putInt("connection_method_v2",index).remove("connection_method_v1").remove("wifi_direct").apply()
         found.clear()
         renderConnectionMethods(anchor)
-        if(isDirect && !WifiDirectLink.permitted(this) && WifiDirectLink.supported(this))requestPermissions(WifiDirectLink.permissions(),42)
         syncDiscovery();refreshConnection()
     }
     private fun section(parent: LinearLayout, title: String, description: String): LinearLayout {
@@ -506,12 +500,11 @@ class MainActivity: Activity() {
         clickableCard(item,16) { if(control.isEnabled)control.performClick() }
         mirrorControlPress(item,control)
         item.full(row)
-        if(id in setOf("fit_display_resolution_v1","transmit_audio","tv_overlay","save_report","wifi_direct")) {
+        if(id in setOf("fit_display_resolution_v1","transmit_audio","tv_overlay","save_report")) {
             divider(item);art(item,meta.second,86)
             val note=when(id) {
                 "fit_display_resolution_v1" -> "Исходное разрешение и DPI восстанавливаются после завершения трансляции. Ориентация и яркость не меняются."
                 "transmit_audio" -> "Игровой звук передаётся вместе с изображением. Громкость смартфона не изменяется автоматически."
-                "wifi_direct" -> "Смартфон соединяется с телевизором напрямую. При выключении используется обычная локальная сеть."
                 "tv_overlay" -> "Показатели помогают оценить стабильность потока."
                 else -> "Отчёт помогает найти причины задержек и сбоев."
             }
@@ -538,7 +531,6 @@ class MainActivity: Activity() {
         "tv_balanced" -> "Адаптивно выравнивает отображение кадров на ТВ." to "frames"
         "tv_wifi_high" -> "Режим Wi-Fi повышенной производительности на поддерживаемых ТВ." to "network"
         "transmit_audio" -> "Передавать внутренний звук игры на телевизор." to "audio"
-        "wifi_direct" -> "Прямое соединение 5 ГГц без роутера." to "direct"
         "transport_v4" -> "RTP / UDP — обычный режим; TCP — только для диагностики." to "network"
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
@@ -870,8 +862,8 @@ class MainActivity: Activity() {
         captureRequested=savedInstanceState?.getBoolean("captureRequested") ?: false
         usbLaunchConnection=savedInstanceState?.getString("usbLaunchConnection").takeIf { captureRequested && isUsb && pendingAddress==UsbTunnel.HOST }
         if(isUsb && captureRequested && usbLaunchConnection==null) { captureRequested=false;pendingAddress=null }
-        if(pendingAddress?.startsWith("p2p:")==true){direct.cancelSender();pendingAddress=null;captureRequested=false}
-        fitPermissionStage=(savedInstanceState?.getInt("fitPermissionStage",0) ?: 0).coerceIn(0,1)
+        if(pendingAddress?.startsWith("p2p:")==true){pendingAddress=null;captureRequested=false}
+        fitPermissionStage=(savedInstanceState?.getInt("fitPermissionStage",0) ?: 0).coerceIn(0,2)
         refreshSummary()
         refreshConnection()
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
@@ -974,13 +966,12 @@ class MainActivity: Activity() {
         if(!running) stoppingUntil=0L
         if(!running&&!draining&&!captureRequested&&pendingUntil<=now) {
             pendingAddress=null
-            if(direct.peerAddress!=null && !direct.inStream)direct.cancelSender()
         }
         val pending=!running&&(captureRequested||pendingUntil>now)
         val stopping=draining || (running&&stoppingUntil>now)
         val address=if(running) StreamService.targetAddress else pendingAddress
         wasRunning=running
-        found.entries.removeAll { now-it.value.seenAt>(if(it.key.startsWith("p2p:"))30_000L else availableForMs) }
+        found.entries.removeAll { now-it.value.seenAt>availableForMs }
         deviceRows.keys.toList().filter { it !in found && it!=address }.forEach { removeDeviceRow(it) }
         found.forEach { (host,seen) -> ensureDeviceRow(host,seen.tv.name.ifBlank { "UDP-RDP · "+seen.tv.model }) }
         if(address!=null) ensureDeviceRow(address,prefs.getString("last_tv_name","Телевизор") ?: "Телевизор")
@@ -1001,10 +992,6 @@ class MainActivity: Activity() {
             draining -> "Освобождение ресурсов предыдущей трансляции…"
             running||pending -> "Управление трансляцией"
             found.isEmpty() && isUsb -> "Подключите USB-кабель, откройте UDP-RDP на телевизоре и подтвердите отладку USB на смартфоне."
-            found.isEmpty() && isDirect && !WifiDirectLink.supported(this) -> "Wi-Fi Direct не поддерживается."
-            found.isEmpty() && isDirect && !WifiDirectLink.permitted(this) -> "Разрешите поиск ближайших устройств в настройках Android."
-            found.isEmpty() && isDirect && !WifiDirectLink.locationEnabled(this) -> "Включите системную геолокацию для поиска Wi-Fi Direct."
-            found.isEmpty() && isDirect -> "Откройте UDP-RDP на телевизоре. Поиск Wi-Fi Direct 5 ГГц."
             found.isEmpty() -> "Откройте UDP-RDP на телевизоре в той же сети."
             isUsb -> "ADB USB подключён. Нажмите «Запустить»."
             else -> "Доступно устройств: "+found.size
@@ -1056,26 +1043,17 @@ class MainActivity: Activity() {
         // A USB selection alone opens the discovery listener. An explicitly
         // retained USB session survives projection consent and Activity.onStop.
         UsbSenderBridge.activity(idle && isUsb)
-        val lan=idle && !isDirect && !isUsb
+        val lan=idle && !isUsb
         if(lan!=lanBrowse) {
             lanBrowse=lan
             if(lan) {
                 val next=Discovery(this,false) { tv -> runOnUiThread {
-                    if(!isDestroyed && lanBrowse && !isDirect && !isUsb && tv.ip.isNotBlank()){
+                    if(!isDestroyed && lanBrowse && !isUsb && tv.ip.isNotBlank()){
                         found[tv.ip]=Seen(tv,SystemClock.elapsedRealtime());refreshConnection()
                     }
                 } }
                 next.quietWhen={StreamService.running};discovery=next;next.start()
             } else {discovery?.stop();discovery=null}
-        }
-        val p2p=idle && isDirect && WifiDirectLink.supported(this) && WifiDirectLink.permitted(this) && !direct.reserved
-        if(p2p!=directBrowse) {
-            directBrowse=p2p
-            if(p2p)direct.browseSender { tv ->
-                if(!isDestroyed && directBrowse && isDirect) {
-                    found[tv.ip]=Seen(tv,SystemClock.elapsedRealtime());refreshConnection()
-                }
-            } else direct.stopBrowsing()
         }
     }
     override fun onStart() { super.onStart();discoveryStarted=true;syncDiscovery();handler.post(refreshTask) }
@@ -1086,17 +1064,12 @@ class MainActivity: Activity() {
         presetMotion.finish();connectionMotion.finish();sectionMotions.values.forEach { it.finish() }
         home.animate().cancel();appSettings.animate().cancel()
         if(isFinishing && !StreamService.running && !StreamService.cleaningUp && pendingUntil<=SystemClock.elapsedRealtime()) {
-            direct.cancelSender();if(isUsb && captureRequested)UsbSenderBridge.stream(false)
+            if(isUsb && captureRequested)UsbSenderBridge.stream(false)
         }
         Shizuku.removeRequestPermissionResultListener(screenPermissionListener);super.onDestroy()
     }
     override fun onResume() {
         super.onResume();foregroundPage=true;updater.resume();refreshConnection()
-        if(directCaptureReady) {
-            directCaptureReady=false
-            if(pendingAddress?.let { direct.validRoute(it) }==true)requestCapture()
-            else {captureRequested=false;pendingAddress=null;direct.cancelSender();refreshConnection()}
-        }
     }
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
@@ -1147,7 +1120,7 @@ class MainActivity: Activity() {
         if(DisplayPowerController.restoring) { Toast.makeText(this,"Восстановление настроек дисплея…",Toast.LENGTH_SHORT).show();return }
         if(StreamService.running || StreamService.cleaningUp || captureRequested || pendingUntil > SystemClock.elapsedRealtime()) { Toast.makeText(this,"Сначала завершите текущее подключение",Toast.LENGTH_SHORT).show(); return }
         val seen=found[address]
-        if(seen==null||SystemClock.elapsedRealtime()-seen.seenAt>(if(address.startsWith("p2p:"))30_000L else availableForMs)) {
+        if(seen==null||SystemClock.elapsedRealtime()-seen.seenAt>availableForMs) {
             refreshConnection()
             Toast.makeText(this,"Телевизор больше недоступен",Toast.LENGTH_SHORT).show();return
         }
@@ -1161,28 +1134,13 @@ class MainActivity: Activity() {
         if(isUsb && (address!=UsbTunnel.HOST || usbConnection==null)) {
             refreshConnection();Toast.makeText(this,"ADB USB недоступен",Toast.LENGTH_SHORT).show();return
         }
-        if(!isUsb && (address==UsbTunnel.HOST || isDirect!=address.startsWith("p2p:")))return
+        if(!isUsb && address==UsbTunnel.HOST)return
         save()
         usbLaunchConnection=usbConnection
         captureRequested = true
         pendingAddress = address
         if(usbConnection!=null)UsbSenderBridge.stream(true,usbConnection)
-        if(isDirect) {
-            direct.connect(seen.tv) { ip,error ->
-                if(isDestroyed){direct.cancelSender();return@connect}
-                if(ip==null) {
-                    captureRequested=false;pendingAddress=null
-                    android.util.Log.w("UDP-RDP","Wi-Fi Direct connection failed: $error")
-                    Toast.makeText(this,error ?: "Wi-Fi Direct недоступен",Toast.LENGTH_LONG).show()
-                    refreshConnection()
-                } else {
-                    pendingAddress=ip;found.clear()
-                    refreshConnection()
-                    if(foregroundPage)requestCapture() else directCaptureReady=true
-                }
-            }
-            refreshConnection()
-        } else {refreshConnection();requestCapture()}
+        refreshConnection();requestCapture()
     }
     private fun requestCapture() {
         if(transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),11)
@@ -1190,10 +1148,6 @@ class MainActivity: Activity() {
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
         super.onRequestPermissionsResult(code,permissions,results)
-        if(code==42) {
-            if(!WifiDirectLink.permitted(this) && isDirect)chooseConnection(0)
-            syncDiscovery();refreshConnection()
-        }
         if(code==11 && captureRequested) { if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED) transmitAudio.isChecked=false; startActivityForResult(captureIntent(),20) }
         if(code==12) {
             if(results.firstOrNull()==PackageManager.PERMISSION_GRANTED) {
@@ -1207,16 +1161,15 @@ class MainActivity: Activity() {
         val usbConnection=usbLaunchConnection
         usbLaunchConnection=null
         captureRequested = false
-        if(resultCode!=RESULT_OK || data==null) { if(isUsb)UsbSenderBridge.stream(false);direct.cancelSender();pendingAddress = null; refreshConnection(); return }
+        if(resultCode!=RESULT_OK || data==null) { if(isUsb)UsbSenderBridge.stream(false);pendingAddress = null; refreshConnection(); return }
         val address=pendingAddress ?: run { if(isUsb)UsbSenderBridge.stream(false);return }
         if(isUsb && (usbConnection==null || UsbSenderBridge.connectionId()!=usbConnection)) { UsbSenderBridge.stream(false);pendingAddress=null;refreshConnection();Toast.makeText(this,"ADB USB отключён",Toast.LENGTH_LONG).show();return }
-        if(isDirect && !direct.validRoute(address)) { direct.cancelSender();pendingAddress=null;refreshConnection();Toast.makeText(this,"Wi-Fi Direct потерян",Toast.LENGTH_LONG).show();return }
-        if(supported.isEmpty()) { if(isUsb)UsbSenderBridge.stream(false);direct.cancelSender();pendingAddress=null;refreshConnection();return }
+        if(supported.isEmpty()) { if(isUsb)UsbSenderBridge.stream(false);pendingAddress=null;refreshConnection();return }
         if(!DisplayPowerController.authorized()) {
-            if(isUsb)UsbSenderBridge.stream(false);direct.cancelSender();pendingAddress=null;requestStreamPermission();refreshConnection();return
+            if(isUsb)UsbSenderBridge.stream(false);pendingAddress=null;requestStreamPermission();refreshConnection();return
         }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
-            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("wifiDirect",isDirect).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
+            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
             .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
@@ -1227,6 +1180,6 @@ class MainActivity: Activity() {
             .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         ambient.setAnimating(false)
-        runCatching { startForegroundService(i) }.onFailure { if(isUsb)UsbSenderBridge.stream(false);direct.cancelSender();pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()
+        runCatching { startForegroundService(i) }.onFailure { if(isUsb)UsbSenderBridge.stream(false);pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()
     }
 }

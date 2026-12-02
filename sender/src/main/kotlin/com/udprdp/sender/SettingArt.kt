@@ -116,7 +116,7 @@ internal class SettingArt(context:Context, private val kind:String):View(context
                 "audio" -> speaker(c,18f,23f)
                 "report" -> document(c,19f,13f)
                 "screen" -> phone(c,25f,11f,true)
-                "network","direct","lan" -> wifi(c,40f,61f)
+                "network","lan" -> wifi(c,40f,61f)
                 "usb" -> usb(c,19f,41f)
                 "speed" -> {poly(c,mint,44f,9f,19f,46f,35f,46f,29f,75f,62f,34f,45f,34f)}
                 "frames","quality","stats" -> {c.save();c.translate(7f,22f);c.scale(.65f,.65f);tv(c,0f,0f,kind=="stats");c.restore()}
@@ -128,9 +128,6 @@ internal class SettingArt(context:Context, private val kind:String):View(context
                 "audio" -> {phone(c,18f,10f,false);speaker(c,60f,21f);tv(c,111f,8f)}
                 "lan" -> {phone(c,12f,10f,false);tv(c,111f,8f);round(c,57f,46f,39f,13f,4f,grey);wifi(c,77f,42f,.64f);for(i in 0..2)dot(c,66f+i*8,53f,1.8f,mint)}
                 "usb" -> {phone(c,18f,10f,false);tv(c,111f,8f);line(c,48f,48f,60f,48f,mint,3f);line(c,60f,48f,60f,64f,mint,3f);line(c,60f,64f,103f,64f,mint,3f);line(c,103f,64f,103f,48f,mint,3f);line(c,103f,48f,111f,48f,mint,3f);c.save();c.translate(66f,28f);c.scale(.65f,.65f);usb(c,0f,0f);c.restore()}
-                "direct" -> {phone(c,18f,10f,false);wifi(c,79f,43f,.84f);tv(c,111f,8f)
-                    p.style=Paint.Style.FILL;p.color=mint;p.textSize=10f;p.textAlign=Paint.Align.CENTER
-                    c.drawText("5 ГГц",79f,61f,p);p.textAlign=Paint.Align.LEFT}
                 "report" -> {tv(c,10f,8f,true);arrow(c,119f,39f,158f);document(c,168f,12f)}
                 "stats" -> {phone(c,18f,10f,false);arrow(c,56f,38f,105f);tv(c,111f,8f,true)}
                 "speed" -> {phone(c,18f,10f,false);arrow(c,56f,38f,105f);tv(c,111f,8f);poly(c,gold,87f,7f,70f,29f,81f,29f,76f,46f,98f,20f,87f,20f)}
