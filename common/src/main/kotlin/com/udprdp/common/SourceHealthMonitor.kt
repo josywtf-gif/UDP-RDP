@@ -6,11 +6,15 @@ class SourceHealthMonitor {
     companion object {
         const val STALE_AGE_US=150_000L
         const val RECOVERY_WINDOWS=2
+        const val URGENT_AGE_US=250_000L
     }
     data class Sample(val frames:Int,val valid:Int,val old:Int,val minAgeUs:Long,
         val maxAgeUs:Long,val outputSpanUs:Long,val ptsSpanUs:Long,
         val maxOutputGapUs:Long,val maxPtsGapUs:Long,val backwards:Int,
-        val callbackMaxUs:Long,val severeWindows:Int)
+        val callbackMaxUs:Long,val severeWindows:Int) {
+        fun needsRecovery():Boolean = severeWindows>=RECOVERY_WINDOWS || (severeWindows>=1 && minAgeUs>=URGENT_AGE_US)
+        fun healthy():Boolean = valid>=12 && old==0 && maxAgeUs in 0 until STALE_AGE_US && backwards==0
+    }
     private var start=0L
     private var firstPts=0L
     private var lastPts=0L

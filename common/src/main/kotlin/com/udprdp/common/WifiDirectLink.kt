@@ -76,6 +76,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     private var nextInviteAt=0L
     private var inviteScanPending=false
     private var inviteScanSerial=0
+    private var peerRefreshes=0
     private var releasing=false
     private var deadline=0L
     private var peer:Tv?=null
@@ -288,6 +289,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                     if(inviteScanPending)return@requestGroupInfo
                     inviteScanPending=true
                     val scan=++inviteScanSerial
+                    peerRefreshes++
                     nextInviteAt=SystemClock.elapsedRealtime()+2000L
                     // Creating an autonomous group can invalidate supplicant's peer cache.
                     // Discover again on the formed group before attempting an invitation.
@@ -301,12 +303,14 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                             runCatching { m.requestPeers(ch) { peers ->
                                 if(gen!=epoch || scan!=inviteScanSerial || !connecting || invited || channel!==ch)return@requestPeers
                                 inviteScanPending=false
-                                if(peers.deviceList.none { it.deviceAddress.equals(mac,true) }) {
+                                if(peers.deviceList.none { it.deviceAddress.equals(mac,true) } && peerRefreshes<3) {
                                     Log.d(TAG,"Selected TV not yet present in P2P peer cache")
                                     return@requestPeers
                                 }
+                                // Some TV stacks omit an already-discovered peer from a
+                                // refreshed list. Try the DNS-SD address after bounded refreshes.
                                 invited=true;inviteAttempts++
-                                val config=WifiP2pConfig().apply { deviceAddress=mac;wps.setup=WpsInfo.PBC }
+                                val config=WifiP2pConfig().apply { deviceAddress=mac;groupOwnerIntent=15;wps.setup=WpsInfo.PBC }
                                 runCatching { m.connect(ch,config,action({},{
                                     if(connecting && gen==epoch) {
                                         if((it==WifiP2pManager.ERROR || it==WifiP2pManager.BUSY) && inviteAttempts<3) {
@@ -390,7 +394,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         callback?.invoke(null,message)
     }
     private fun clearGroup() {
-        groupName=null;connecting=false;invited=false;inviteAttempts=0;nextInviteAt=0L;inviteScanPending=false;inviteScanSerial++;releasing=false;inStream=false
+        groupName=null;connecting=false;invited=false;inviteAttempts=0;nextInviteAt=0L;inviteScanPending=false;inviteScanSerial++;peerRefreshes=0;releasing=false;inStream=false
         peerAddress=null;peer=null;routeBinding=null;frequency=0;streamLost=null
     }
     private fun release() {

@@ -205,10 +205,12 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         private fun audio(s: AdbUsbHost.Stream) {
             UsbTunnel.udp().use { udp ->
                 val input = DataInputStream(s.input)
+                val scratch=ByteArray(UsbTunnel.MAX_DATAGRAM)
+                val packet=DatagramPacket(scratch,0,UsbTunnel.loopback,Wire.AUDIO)
                 while (s.alive && streaming) {
-                    val m = UsbTunnel.read(input)
-                    if (m.type == UsbTunnel.DATAGRAM && m.bytes.isNotEmpty())
-                        Wire.send(udp, UsbTunnel.loopback, Wire.AUDIO, m.bytes)
+                    val size=UsbTunnel.readDatagram(input,scratch)
+                    packet.length=size
+                    udp.send(packet)
                 }
             }
         }

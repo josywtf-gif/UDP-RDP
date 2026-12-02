@@ -14,6 +14,17 @@ class SourceHealthMonitorTest {
         assertEquals(listOf(1,2,3),w.take(3).map{it.severeWindows})
         assertTrue(w.all{it.old==it.valid && it.maxOutputGapUs==48_000L})
     }
+    @Test fun severeAgeCanRecoverAfterOneCoherentWindow() {
+        val w=samples(SourceHealthMonitor(),55,20_000,{300_000})
+        assertTrue(w.first().needsRecovery())
+        assertFalse(w.first().healthy())
+        val fresh=samples(SourceHealthMonitor(),55,20_000,{25_000})
+        assertFalse(fresh.first().needsRecovery())
+        assertTrue(fresh.first().healthy())
+        val moderate=samples(SourceHealthMonitor(),110,20_000,{180_000})
+        assertFalse(moderate.first().needsRecovery())
+        assertTrue(moderate[1].needsRecovery())
+    }
     @Test fun transient() {
         val w=samples(SourceHealthMonitor(),140,40_000,{if(it<30)750_000 else 30_000})
         assertEquals(1,w.first().severeWindows);assertEquals(0,w.last().severeWindows)

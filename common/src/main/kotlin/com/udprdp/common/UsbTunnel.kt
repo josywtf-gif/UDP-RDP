@@ -33,12 +33,20 @@ object UsbTunnel {
         val b = ByteArray(n); input.readFully(b)
         return Message(type, b)
     }
-    fun write(output: DataOutputStream, type: Int, data: ByteArray, length: Int = data.size) {
+    /** Hot-path reader: the caller owns the scratch and consumes it before the next read. */
+    fun readDatagram(input:DataInputStream,scratch:ByteArray):Int {
+        val type=input.readUnsignedByte()
+        val n=input.readUnsignedShort()
+        require(type==DATAGRAM && n in 1..minOf(MAX_DATAGRAM,scratch.size))
+        input.readFully(scratch,0,n)
+        return n
+    }
+    fun write(output: DataOutputStream, type: Int, data: ByteArray, length: Int = data.size, scratch:ByteArray?=null) {
         require(type in BEACON..BUSY && length in 0..minOf(data.size, MAX_DATAGRAM))
         // One contiguous write avoids three separate ADB round trips per datagram.
-        val packet = ByteArray(length+3)
+        val packet = scratch?.also { require(it.size>=length+3) } ?: ByteArray(length+3)
         packet[0] = type.toByte(); packet[1] = (length shr 8).toByte(); packet[2] = length.toByte()
         data.copyInto(packet, 3, 0, length)
-        synchronized(output) { output.write(packet) }
+        synchronized(output) { output.write(packet,0,length+3) }
     }
 }

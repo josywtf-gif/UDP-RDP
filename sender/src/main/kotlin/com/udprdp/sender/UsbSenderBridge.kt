@@ -156,11 +156,12 @@ internal object UsbSenderBridge {
             try {
                 val out = DataOutputStream(remote.getOutputStream())
                 val bytes = ByteArray(UsbTunnel.MAX_DATAGRAM)
+                val envelope=ByteArray(bytes.size+3)
                 val packet = DatagramPacket(bytes, bytes.size)
                 while (alive.get() && !remote.isClosed) {
                     packet.length = bytes.size
                     try { udp.receive(packet) } catch (_: SocketTimeoutException) { continue }
-                    if (packet.address.isLoopbackAddress) UsbTunnel.write(out, UsbTunnel.DATAGRAM, bytes, packet.length)
+                    if (packet.address.isLoopbackAddress) UsbTunnel.write(out, UsbTunnel.DATAGRAM, bytes, packet.length,envelope)
                 }
             } finally { forget(udp); forget(remote); watcher.join(500) }
         }

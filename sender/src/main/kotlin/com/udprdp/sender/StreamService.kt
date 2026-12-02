@@ -706,9 +706,9 @@ class StreamService:Service() {
         if(!active.get() || token!=encoderToken || spec?.generation!=gen ||
             !acknowledged || attachedGeneration!=gen || configurationInFlight ||
             pendingResize!=null || wantedW!=sourceW || wantedH!=sourceH ||
-            !captureVisible || videoCongested || health.severeWindows<SourceHealthMonitor.RECOVERY_WINDOWS) return
+            !captureVisible || videoCongested || !health.needsRecovery()) return
         val now=SystemClock.elapsedRealtime()
-        if(attachedAtMs<=0L || now-attachedAtMs<3000L) return
+        if(attachedAtMs<=0L || now-attachedAtMs<1500L) return
         if(sourceRecoveryCount>=4 || (lastSourceRecoveryMs>0L && now-lastSourceRecoveryMs<6_000L)) {
             if(sourceRecoveryNoticeMs==0L || now-sourceRecoveryNoticeMs>=10_000L) {
                 sourceRecoveryNoticeMs=now
@@ -748,6 +748,7 @@ class StreamService:Service() {
         val guardEnabled=currentSpec.isNativeUdp || reliableTcp
         val sourceHealth=SourceHealthMonitor()
         var startupRecoveryCheckAt=0L
+        var healthySourceWindows=0
         val reportEnabled=sessionReport!=null
         // One bounded FIFO; native TX already prepares the AU synchronously.
         // Do not schedule a speculative preparation worker on the capture device.
@@ -1123,10 +1124,17 @@ class StreamService:Service() {
                                 if(callbackUs>=0)callbackDrainWindow.add(callbackUs,false)
                             }
                             if(guardEnabled && attachedGeneration==currentSpec.generation && attachedAtMs>0L &&
-                                SystemClock.elapsedRealtime()-attachedAtMs>=3000L) {
+                                SystemClock.elapsedRealtime()-attachedAtMs>=1500L) {
                                 sourceHealth.observe(drainedNs/1000L,info.presentationTimeUs,callbackUs)?.let { health ->
                                     if(reportEnabled)sessionReport?.noteEncoder("SourceHealth: frames=${health.frames}; valid=${health.valid}; old=${health.old}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; outputSpanUs=${health.outputSpanUs}; ptsSpanUs=${health.ptsSpanUs}; maxOutputGapUs=${health.maxOutputGapUs}; maxPtsGapUs=${health.maxPtsGapUs}; backwards=${health.backwards}; callbackMaxUs=${health.callbackMaxUs}; severeWindows=${health.severeWindows}",currentSpec.generation)
-                                    if(health.severeWindows>=SourceHealthMonitor.RECOVERY_WINDOWS && !videoCongested && sendQueue.isEmpty())handler.post { recoverSlowSource(token,currentSpec.generation,health) }
+                                    healthySourceWindows=if(health.healthy())(healthySourceWindows+1).coerceAtMost(15) else 0
+                                    if(healthySourceWindows==15) {
+                                        healthySourceWindows=0
+                                        handler.post {
+                                            if(active.get() && token==encoderToken){sourceRecoveryCount=0;lastSourceRecoveryMs=0L}
+                                        }
+                                    }
+                                    if(health.needsRecovery() && !videoCongested && sendQueue.isEmpty())handler.post { recoverSlowSource(token,currentSpec.generation,health) }
                                 }
                             } else sourceHealth.reset()
                         }
@@ -1425,7 +1433,7 @@ class StreamService:Service() {
                 if(!active.get() || token!=audioToken)return@thread
                 record.startRecording()
                 check(record.recordingState==AudioRecord.RECORDSTATE_RECORDING)
-                sessionReport?.noteEncoder("Audio capture: rate=${record.sampleRate}; channels=${record.channelCount}; bufferFrames=${record.bufferSizeInFrames}; PCM16",spec?.generation ?: generation)
+                sessionReport?.noteEncoder("Audio capture: rate=${record.sampleRate}; channels=${record.channelCount}; bufferFrames=${record.bufferSizeInFrames}; platformMinBytes=$min; PCM16",spec?.generation ?: generation)
                 val bytes=ByteArray(16+AudioPacketFec.BYTES)
                 val header=ByteBuffer.wrap(bytes)
                 val fec=AudioPacketFec.Sender()
