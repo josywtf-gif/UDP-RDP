@@ -24,6 +24,9 @@ import kotlin.math.*
 class StreamService:Service() {
     companion object {
         const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"; const val DISPLAY_POWER="com.udprdp.DISPLAY_POWER"
+        const val DISPLAY_POWER_SET="com.udprdp.DISPLAY_POWER_SET"
+        @Volatile var screenControlEnabled=false; private set
+        @Volatile var screenOffWanted=false; private set
         @Volatile var running=false; private set
         @Volatile var targetAddress: String? = null; private set
         @Volatile var connected=false; private set
@@ -67,7 +70,7 @@ class StreamService:Service() {
                 sessionReport?.noteEncoder("Codec call stuck operation=$codecCallName ms=${now-call}; lastOutputMs=$lastEncoderOutputMs",generation)
                 fail(IllegalStateException("Аппаратный кодер не отвечает"));return
             }
-            if(screenOffWanted)updateDisplayPower()
+            if(screenOffWanted && displayPower==null)updateDisplayPower()
             main.postDelayed(this,250)
         }
     }
@@ -78,8 +81,13 @@ class StreamService:Service() {
     private val callbackDrainWindow=SourceAgeWindow()
     private var cpuLock:PowerManager.WakeLock?=null
     // Main-thread only; no work on the encoder or network threads.
-    private var screenOffWanted=false
     private var displayPower:DisplayPowerController?=null
+    private fun setDisplayPowerWanted(off:Boolean) {
+        if(!active.get() || !screenControlEnabled || screenOffWanted==off)return
+        screenOffWanted=off
+        updateDisplayPower()
+        refreshDisplayNotification()
+    }
     private fun updateDisplayPower() {
         if(!active.get() || !screenOffWanted) {
             displayPower?.setEnabled(false)
@@ -89,8 +97,9 @@ class StreamService:Service() {
         if(displayPower==null)displayPower=DisplayPowerController(this, onApplied={ off ->
             sessionReport?.noteEncoder("DisplayPower physical display off=$off",generation)
         }) { message ->
-            screenOffWanted=false
+            screenControlEnabled=false;screenOffWanted=false
             displayPower?.close();displayPower=null
+            refreshDisplayNotification()
             sessionReport?.noteEncoder("DisplayPower: "+message,generation)
             android.widget.Toast.makeText(this,message,android.widget.Toast.LENGTH_LONG).show()
         }
@@ -362,7 +371,12 @@ class StreamService:Service() {
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         when(i?.action) {
             STOP -> { endReason="Остановка на смартфоне";stopSelf() }
-            DISPLAY_POWER -> if(active.get()) { screenOffWanted=i.getBooleanExtra("screenOff",false);updateDisplayPower() }
+            DISPLAY_POWER -> if(active.get()) {
+                screenControlEnabled=i.getBooleanExtra("screenOff",false)
+                screenOffWanted=screenControlEnabled
+                updateDisplayPower();refreshDisplayNotification()
+            }
+            DISPLAY_POWER_SET -> if(i.hasExtra("screenOff"))setDisplayPowerWanted(i.getBooleanExtra("screenOff",false))
             AUDIO -> if(active.get()) handler.post {
                 if(!active.get())return@post
                 val enabled=i.getBooleanExtra("audio",false) &&
@@ -375,9 +389,10 @@ class StreamService:Service() {
                 }
             }
             START -> if(!active.get()) {
+                screenControlEnabled=i.getBooleanExtra("screenOff",false)
+                screenOffWanted=screenControlEnabled
                 foreground()
                 active.set(true)
-                screenOffWanted=i.getBooleanExtra("screenOff",false)
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
                 runCatching { cpuLock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"UDP-RDP:active-stream").apply { setReferenceCounted(false); acquire() } }
                 targetAddress=i.getStringExtra("ip")
@@ -422,6 +437,12 @@ class StreamService:Service() {
             description="Постоянное уведомление во время передачи экрана и звука"
             setShowBadge(false)
         })
+        startForeground(1,streamNotification(),ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+    }
+    private fun refreshDisplayNotification() {
+        if(active.get() && !destroyed.get())runCatching { getSystemService(NotificationManager::class.java).notify(1,streamNotification()) }
+    }
+    private fun streamNotification():Notification {
         val stop=PendingIntent.getService(this,1,Intent(this,StreamService::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE)
         val open=PendingIntent.getActivity(this,2,Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE)
         val builder=Notification.Builder(this,"stream_active_v2").setSmallIcon(android.R.drawable.ic_menu_camera).setContentTitle("UDP-RDP · Активная трансляция")
@@ -429,8 +450,13 @@ class StreamService:Service() {
             .setOnlyAlertOnce(true).setShowWhen(true).setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null,"Остановить трансляцию",stop).build())
         if(Build.VERSION.SDK_INT>=31)builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
-        val n=builder.build().apply { flags=flags or Notification.FLAG_NO_CLEAR }
-        startForeground(1,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        if(screenControlEnabled) {
+            val off=!screenOffWanted
+            val display=PendingIntent.getService(this,if(off)3 else 4,Intent(this,StreamService::class.java)
+                .setAction(DISPLAY_POWER_SET).putExtra("screenOff",off),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            builder.addAction(Notification.Action.Builder(null,if(off)"Выключить экран" else "Включить экран",display).build())
+        }
+        return builder.build().apply { flags=flags or Notification.FLAG_NO_CLEAR }
     }
     private fun fail(t:Throwable) {
         if(destroyed.get())return
@@ -1068,6 +1094,7 @@ class StreamService:Service() {
                     if(now-lastStart>=250) {
                         val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
                             .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",AudioPacketFec.VERSION)
+                            .put("screenControl",screenControlEnabled).put("screenOff",screenOffWanted)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
                         lastStart=now
@@ -1089,6 +1116,10 @@ class StreamService:Service() {
                         if(p.address==h && j?.optString("session")==session) {
                             if(j.optString("type")=="stop") { sessionReport?.accept(j);endReason=j.optString("receiverError").take(360).takeIf { it.isNotBlank() }?.let { "Ошибка приёмника: $it" } ?: "Остановка на телевизоре";main.post { if(!destroyed.get())stopSelf() }; break }
                             if(j.optInt("generation")==current.generation && spec?.generation==current.generation) {
+                                if(j.optString("type")=="displayPower" && j.optInt("wire")==Wire.VERSION && p.port==Wire.CONTROL && j.has("screenOff")) {
+                                    val off=j.optBoolean("screenOff")
+                                    main.post { if(active.get())setDisplayPowerWanted(off) }
+                                }
                                 if(j.optString("type")=="probeAck" && j.optInt("wire")==Wire.VERSION) {
                                     val id=j.optLong("id",-1);val t0=j.optLong("t0",-1);val t1=j.optLong("t1",-1)
                                     if(id>0&&t0>0&&t1>0&&receivedUs>=t0) {
@@ -1362,7 +1393,7 @@ class StreamService:Service() {
     }
     override fun onDestroy() {
         destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
-        screenOffWanted=false;displayPower?.close();displayPower=null
+        screenControlEnabled=false;screenOffWanted=false;displayPower?.close();displayPower=null
         handler.post {
         encoderToken++;stopAudioCapture()
         controlThread?.join(750);controlThread=null

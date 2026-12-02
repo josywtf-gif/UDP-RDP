@@ -97,6 +97,7 @@ class MainActivity: Activity() {
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
     private lateinit var screenOff: Switch
+    private lateinit var displayButton:Button
     private var changingScreenOff=false
     private val screenPermissionListener=Shizuku.OnRequestPermissionResultListener { code, result ->
         if(code==41) handler.post {
@@ -547,6 +548,11 @@ class MainActivity: Activity() {
         connection.full(status)
         devices=stack()
         connection.full(devices)
+        displayButton=button("Выключить экран") {
+            if(StreamService.running && StreamService.screenControlEnabled)
+                startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_POWER_SET).putExtra("screenOff",!StreamService.screenOffWanted))
+        }.apply { visibility=View.GONE }
+        connection.full(displayButton)
 
         main.full(label("Пресеты",19f,Color.WHITE,true))
         main.space(10)
@@ -639,7 +645,7 @@ class MainActivity: Activity() {
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         screenOff = toggle(playback, "Выключать экран", "screen_off_stream", false)
         screenOff.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется запущенный Shizuku. Для восстановления экрана остановите трансляцию на ТВ.",12f,mutedColor))
+        playback.full(label("Android 15+ · Требуется Shizuku. Управляйте экраном в уведомлении, на главном экране UDP-RDP или через кнопку «Назад» на пульте ТВ. Не блокируйте смартфон системной кнопкой питания.",12f,mutedColor))
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         screenOff.setOnCheckedChangeListener { _, checked ->
             if(!changingScreenOff) {
@@ -755,6 +761,14 @@ class MainActivity: Activity() {
     private fun refreshConnection() {
         if (!::devices.isInitialized || !::settingsNotice.isInitialized) return
         val running=StreamService.running
+        if(::displayButton.isInitialized) {
+            val visible=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
+            if(displayButton.visibility!=visible)displayButton.visibility=visible
+            if(visible==View.VISIBLE) {
+                val caption=if(StreamService.screenOffWanted)"Включить экран" else "Выключить экран"
+                if(displayButton.text.toString()!=caption)displayButton.text=caption
+            }
+        }
         ambient.setAnimating(foregroundPage && !running && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
         if(running) { pendingUntil=0L;pendingAddress=null }

@@ -1,8 +1,8 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="320dp" android:height="180dp" android:viewportWidth="320" android:viewportHeight="180">
-    <path android:fillColor="#101815" android:pathData="M0,0h320v180h-320z"/>
-    <group android:scaleX="1.6666666666666667" android:scaleY="1.6666666666666667" android:translateX="70">
-        <path android:fillColor="#143C2E" android:pathData="M14,41Q54,26 94,41V86H14Z"/>
-        <path android:strokeColor="#D0DBD7" android:strokeWidth="4.5" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" android:pathData="M17,39h74q4,0 4,4v39q0,4 -4,4h-74q-4,0 -4,-4v-39q0,-4 4,-4z M54,86v9 M39,95h30"/>
-        <path android:strokeColor="#35E49D" android:strokeWidth="5" android:strokeLineCap="round" android:fillColor="#00000000" android:pathData="M32,18Q54,-1 76,18 M40,25Q54,12 68,25 M48,32Q54,26 60,32"/>
-    </group>
-</vector>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="320dp" android:height="180dp">
+        <shape><solid android:color="#191E22"/></shape>
+    </item>
+    <item android:width="180dp" android:height="180dp" android:gravity="center">
+        <bitmap android:src="@drawable/receiver_icon" android:gravity="fill"/>
+    </item>
+</layer-list>

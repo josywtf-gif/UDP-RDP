@@ -23,6 +23,22 @@ class MainActivity:Activity() {
     private lateinit var updater:Updater
     private val homeAmbient=AmbientBackground()
     private var homeResumed=false
+    private var beaconDot:View?=null
+    private var beaconPulse:ValueAnimator?=null
+    private var phoneScreenControl=false
+    private var phoneScreenOff=false
+    private fun updateBeaconPulse() {
+        beaconPulse?.cancel();beaconPulse=null
+        val dot=beaconDot ?: return
+        dot.alpha=1f
+        if(homeResumed && session==null && ValueAnimator.areAnimatorsEnabled()) {
+            beaconPulse=ValueAnimator.ofFloat(1f,0.25f).apply {
+                duration=700L;repeatCount=ValueAnimator.INFINITE;repeatMode=ValueAnimator.REVERSE
+                addUpdateListener { dot.alpha=it.animatedValue as Float }
+                start()
+            }
+        }
+    }
     private var receiverOptions=ReceiverOptions()
     @Volatile private var control:DatagramSocket?=null
     private val controlEpoch=java.util.concurrent.atomic.AtomicInteger()
@@ -189,10 +205,11 @@ class MainActivity:Activity() {
     override fun onResume() {
         super.onResume();homeResumed=true
         homeAmbient.setAnimating(session==null && ValueAnimator.areAnimatorsEnabled())
+        updateBeaconPulse()
         updater.resume()
     }
     override fun onPause() {
-        homeResumed=false;homeAmbient.setAnimating(false)
+        homeResumed=false;homeAmbient.setAnimating(false);updateBeaconPulse()
         super.onPause()
     }
     private fun fullscreen(on:Boolean) {
@@ -232,29 +249,33 @@ class MainActivity:Activity() {
             scaleType=ImageView.ScaleType.FIT_CENTER
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        card.addView(logo,LinearLayout.LayoutParams(Ui.dp(this,68),Ui.dp(this,68)))
-        card.addView(Ui.text(this,"Готово к подключению",23f).apply {
+        card.addView(logo,LinearLayout.LayoutParams(Ui.dp(this,96),Ui.dp(this,96)))
+        card.addView(Ui.text(this,"Готово",26f).apply {
             gravity=Gravity.CENTER;setTextColor(Ui.mint)
             typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
-        })
-        card.addView(Ui.text(this,"Откройте UDP-RDP на смартфоне в той же сети.",14f).apply {
-            gravity=Gravity.CENTER;setTextColor(Ui.muted)
-        })
-        val info=TextView(this).apply {
-            text=Build.MODEL+"  ·  "+Discovery.ip()
-            textSize=14f;gravity=Gravity.CENTER;setTextColor(Color.WHITE)
-            background=Ui.shape(this@MainActivity,Ui.field,14,Ui.outline)
-            setPadding(Ui.dp(this@MainActivity,14),Ui.dp(this@MainActivity,10),Ui.dp(this@MainActivity,14),Ui.dp(this@MainActivity,10))
+        },LinearLayout.LayoutParams(-1,-2))
+        val beacon=LinearLayout(this).apply {
+            orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER
         }
-        card.addView(info,LinearLayout.LayoutParams(-1,-2).apply { topMargin=Ui.dp(this@MainActivity,6) })
-        card.addView(Ui.text(this,"●  Маяк обнаружения активен",12f).apply {
-            gravity=Gravity.CENTER;setTextColor(Ui.mint)
-        })
-        center.addView(card,FrameLayout.LayoutParams(-2,-2,Gravity.CENTER))
+        beacon.addView(Ui.text(this,"Маяк активен",16f).apply {
+            gravity=Gravity.CENTER;setTextColor(Ui.muted)
+        },LinearLayout.LayoutParams(-2,-2))
+        val dot=View(this).apply {
+            background=android.graphics.drawable.GradientDrawable().apply {
+                shape=android.graphics.drawable.GradientDrawable.OVAL
+                setColor(0xFF35E49D.toInt())
+            }
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        beacon.addView(dot,LinearLayout.LayoutParams(Ui.dp(this,10),Ui.dp(this,10)).apply { leftMargin=Ui.dp(this@MainActivity,10) })
+        card.addView(beacon,LinearLayout.LayoutParams(-1,-2))
+        center.addView(card,FrameLayout.LayoutParams(Ui.dp(this,280),-2,Gravity.CENTER))
+        beaconDot=dot
         page.addView(center,LinearLayout.LayoutParams(-1,0,1f))
         root.addView(page,FrameLayout.LayoutParams(-1,-1))
         setContentView(root)
         homeAmbient.setAnimating(homeResumed && session==null && ValueAnimator.areAnimatorsEnabled())
+        updateBeaconPulse()
         update.requestFocus()
     }
     private fun startControl() {
@@ -356,6 +377,8 @@ class MainActivity:Activity() {
                 playback?.audioWanted=next.audio && !receiverOptions.mute
             }
         }
+        phoneScreenControl=j.optBoolean("screenControl",false)
+        phoneScreenOff=j.optBoolean("screenOff",false)
         sessionAudio?.fecEnabled=j.optInt("audioFec")==AudioPacketFec.VERSION
         sessionAudio?.setEnabled(next.audio && !receiverOptions.mute)
         probeOnly=j.optBoolean("probeOnly",false)
@@ -400,6 +423,7 @@ class MainActivity:Activity() {
         if(oldPlayer!=null)oldPlayer.close(done) else Playback.afterLifecycle(done)
     }
     private fun showPlayer() {
+        beaconPulse?.cancel();beaconPulse=null;beaconDot=null
         homeAmbient.setAnimating(false)
         fullscreen(true)
         val frame=FitFrame(this); fit=frame
@@ -566,6 +590,7 @@ class MainActivity:Activity() {
             }
         }
         telemetry.clear()
+        phoneScreenControl=false;phoneScreenOff=false
         sessionAudio?.close();sessionAudio=null
         runCatching { wifiLock?.release() };wifiLock=null
         dialog?.dismiss(); dialog=null
@@ -582,9 +607,18 @@ class MainActivity:Activity() {
     override fun onBackPressed() {
         if(session!=null) {
             if(dialog?.isShowing==true) return
-            dialog=AlertDialog.Builder(this).setTitle("Завершить трансляцию?")
+            val builder=AlertDialog.Builder(this).setTitle("Завершить трансляцию?")
                 .setNegativeButton("Продолжить просмотр") { _,_-> dialog=null }
-                .setPositiveButton("Да, выйти") { _,_-> stopSession(true) }.create()
+                .setPositiveButton("Да, выйти") { _,_-> stopSession(true) }
+            if(phoneScreenControl) {
+                val off=!phoneScreenOff
+                builder.setNeutralButton(if(off)"Выключить экран" else "Включить экран") { _,_->
+                    dialog=null
+                    spec?.let { current -> reply("displayPower",org.json.JSONObject().put("wire",Wire.VERSION)
+                        .put("generation",current.generation).put("screenOff",off)) }
+                }
+            }
+            dialog=builder.create()
             Ui.showDialog(this,dialog!!)
         } else super.onBackPressed()
     }
