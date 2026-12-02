@@ -362,6 +362,10 @@ class MainActivity: Activity() {
     }
     private fun chooseConnection(index:Int,anchor:View?=null) {
         sectionMotions[appOptions]?.finish()
+        if(isUsb && index!=2 && !StreamService.running && !StreamService.cleaningUp) {
+            UsbSenderBridge.stream(false);usbLaunchConnection=null
+            if(pendingAddress==UsbTunnel.HOST)pendingAddress=null
+        }
         connectionMode=index
         prefs.edit().putInt("connection_method_v1",index).remove("wifi_direct").apply()
         found.clear()
@@ -938,9 +942,9 @@ class MainActivity: Activity() {
         }
         if(::fitDisplay.isInitialized) {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
-            fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
+            fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
         }
-        ambient.setAnimating(foregroundPage && !running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime() && ValueAnimator.areAnimatorsEnabled())
+        ambient.setAnimating(foregroundPage && !running && !draining && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime() && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
         if((wasRunning&&!running)||draining)found.clear()
         if(isUsb && !running && !draining && !captureRequested && pendingUntil<=now) {

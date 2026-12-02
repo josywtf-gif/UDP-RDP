@@ -387,9 +387,9 @@ class StreamService:Service() {
                 if(usbSession && i.getBooleanExtra("wifiDirect",false)){endReason="Конфликт способов подключения";stopSelf();return START_NOT_STICKY}
                 if(usbSession) {
                     val connection=i.getStringExtra("usbConnectionId")
+                    if(connection!=null)usbLease=UsbSenderBridge.stream(true,connection)
                     if(connection==null || UsbSenderBridge.connectionId()!=connection || i.getStringExtra("ip")!=UsbTunnel.HOST) { endReason="ADB USB недоступен";stopSelf();return START_NOT_STICKY }
                     usbConnectionId=connection
-                    usbLease=UsbSenderBridge.stream(true,connection)
                 }
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
                 runCatching { cpuLock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"UDP-RDP:active-stream").apply { setReferenceCounted(false); acquire() } }

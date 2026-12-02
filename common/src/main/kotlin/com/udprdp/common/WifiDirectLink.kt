@@ -48,6 +48,8 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             if(address!=null && link.peerAddress==address && link.inStream)link.release()
         }
         fun isFiveGhz(frequency:Int)=frequency in 4900..5895
+        internal fun overlappingSubnets(a:ByteArray,aBits:Int,b:ByteArray,bBits:Int):Boolean =
+            aBits in 1..32 && bBits in 1..32 && sameSubnet(a,b,minOf(aBits,bBits))
         internal fun sameSubnet(a:ByteArray,b:ByteArray,bits:Int):Boolean {
             if(a.size!=4 || b.size!=4 || bits !in 1..32)return false
             for(i in 0 until bits)
@@ -91,7 +93,10 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                 WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION -> inspect()
                 WifiP2pManager.WIFI_P2P_STATE_CHANGED_ACTION -> {
                     if(intent.getIntExtra(WifiP2pManager.EXTRA_WIFI_STATE,0)==WifiP2pManager.WIFI_P2P_STATE_ENABLED)tick()
-                    else if(reserved)fail("Wi-Fi Direct отключён")
+                    else if(releasing) {
+                        clearGroup();receiverChanged?.invoke()
+                        if(wanted && !busy){scanAt=0;tick()}else closeChannel()
+                    } else if(reserved)fail("Wi-Fi Direct отключён")
                 }
             }
         }
@@ -109,8 +114,10 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             val ch=manager.initialize(app,main.looper) {
                 if(serial==channelSerial) {
                     channel=null;advertising=false;browsing=false
-                    if(reserved)fail("Соединение Wi-Fi Direct потеряно")
-                    if(wanted)main.postDelayed({tick()},1000)
+                    if(!releasing) {
+                        if(reserved)fail("Соединение Wi-Fi Direct потеряно")
+                        if(wanted)main.postDelayed({tick()},1000)
+                    }
                 }
             } ?: return false
             channel=ch
@@ -293,7 +300,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             }
         } }.onFailure { Log.w(TAG,"Group inspection",it) }
     }
-    fun routeFor(address:String?):P2pRoute? = routeBinding?.takeIf { address!=null && peerAddress==address && validRoute(address) }
+    fun routeFor(address:String?):P2pRoute? = routeBinding?.takeIf { !releasing && address!=null && peerAddress==address && validRoute(address) }
     fun validRoute(address:String):Boolean = runCatching {
         routeBinding?.valid(InetAddress.getByName(address))==true
     }.getOrDefault(false)
@@ -353,11 +360,10 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     private fun release() {
         if(releasing)return
         val owned=groupName
-        val ch=channel
         stopDiscovery();handshake?.stop();handshake=null
         result=null;found=null
         if(!receiver)wanted=false
-        if(owned==null || ch==null || manager==null) {
+        if(owned==null || manager==null) {
             clearGroup();receiverChanged?.invoke()
             if(wanted && !busy){scanAt=0;tick()}else closeChannel()
             return
@@ -374,26 +380,28 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         // removeGroup success acknowledges the request, not the disconnection.
         // Wait for the framework to report that our exact group is gone.
         var attempts=0
+        var emptyChecks=0
         fun verify() {
             if(gen!=epoch || !releasing)return
-            if(++attempts>12){Log.w(TAG,"Group teardown not confirmed: $owned");done();return}
-            runCatching {
-                manager.requestGroupInfo(ch) { current ->
-                    if(gen!=epoch || !releasing)return@requestGroupInfo
+            val attempt=++attempts
+            if(attempt==13)Log.w(TAG,"Group teardown not yet confirmed: $owned")
+            val currentChannel=channel ?: if(open())channel else null
+            if(currentChannel!=null)runCatching {
+                manager.requestGroupInfo(currentChannel) { current ->
+                    if(gen!=epoch || !releasing || attempt!=attempts || channel!==currentChannel)return@requestGroupInfo
                     if(current?.networkName==owned) {
-                        runCatching { manager.removeGroup(ch,action()) }
-                        main.postDelayed({verify()},500)
-                    } else {
-                        if(current==null && !receiver && attempts==1) {
-                            runCatching { manager.cancelConnect(ch,action()) }
-                            main.postDelayed({verify()},500)
-                        } else done()
-                    }
+                        emptyChecks=0
+                        runCatching { manager.removeGroup(currentChannel,action()) }
+                    } else if(current==null && !receiver && ++emptyChecks<2) {
+                        runCatching { manager.cancelConnect(currentChannel,action()) }
+                    } else done()
                 }
-            }.onFailure { main.postDelayed({verify()},500) }
+            }
+            // Even a missing framework callback must not re-enable discovery
+            // while our group may still exist. Back off instead of forcing done.
+            main.postDelayed({verify()},if(attempt<=12)500 else 2000)
         }
         verify()
-        main.postDelayed({done()},7000)
     }
     private fun closeChannel() {
         main.removeCallbacks(timer)

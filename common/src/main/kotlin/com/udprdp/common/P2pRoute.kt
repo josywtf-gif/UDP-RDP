@@ -31,7 +31,7 @@ class P2pRoute(val local: Inet4Address, val interfaceName: String) {
                     val ip = candidate.address as? Inet4Address
                     val prefix = candidate.networkPrefixLength.toInt()
                     ip != null && prefix in 1..32 &&
-                        WifiDirectLink.sameSubnet(local.address, ip.address, minOf(bits, prefix))
+                        WifiDirectLink.overlappingSubnets(local.address,bits,ip.address,prefix)
                 }
         }
         if (overlap) return false

@@ -406,7 +406,12 @@ class MainActivity:Activity() {
                 }
             } catch(e:Exception) {
                 if(active.get() && controlEpoch.get()==token) android.util.Log.e("UDP-RDP","Control socket",e)
-            } finally { local?.close() }
+            } finally {
+                local?.close()
+                handler.postDelayed({
+                    if(active.get() && controlEpoch.get()==token && controlRequested){controlRequested=false;syncBeacons()}
+                },1000)
+            }
         }
     }
     // One bounded reply worker instead of creating a thread for every
@@ -709,7 +714,7 @@ class MainActivity:Activity() {
             if(pending.decrementAndGet()==0)handler.post { finishSessionDrain(token) }
             Unit
         }
-        val videoDone={ if(oldOwned)oldOutput?.release();done() }
+        val videoDone={ try { if(oldOwned)oldOutput?.release() } finally { done() } }
         if(oldPlayer!=null)oldPlayer.close(videoDone) else Playback.afterLifecycle(videoDone)
         if(oldAudio!=null)oldAudio.close(done) else done()
         if(notification!=null)thread(name="stop-notify-join",isDaemon=true){notification.join();done()} else done()

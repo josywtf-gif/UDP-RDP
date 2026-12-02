@@ -23,6 +23,32 @@ static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false){
     assert(frame->pts==1234567);assert(frame->enc==789);assert(frame->data==bytes);
     assert(frame->firstPacket!=Clock::time_point{}&&frame->firstPacket<=Clock::now());
 }
+static void explicitSourceRoundTrip(bool tcp){
+    Engine rx,tx;
+    rx.tcp=tx.tcp=tcp;rx.receiver=true;rx.token=tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(0x7f000002);rx.peerLen=sizeof(*a);
+    auto* bindRx=reinterpret_cast<sockaddr_in*>(&rx.localRoute);
+    bindRx->sin_family=AF_INET;bindRx->sin_addr.s_addr=htonl(INADDR_LOOPBACK);rx.hasRoute=true;
+    assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+    assert(local.sin_addr.s_addr==htonl(INADDR_LOOPBACK));
+    auto* target=reinterpret_cast<sockaddr_in*>(&tx.peer);
+    *target=local;tx.peerLen=sizeof(*target);
+    auto* bindTx=reinterpret_cast<sockaddr_in*>(&tx.localRoute);
+    bindTx->sin_family=AF_INET;bindTx->sin_addr.s_addr=htonl(0x7f000002);tx.hasRoute=true;
+    assert(tx.init());
+    std::vector<uint8_t> bytes(4096,42);std::unique_ptr<Frame> frame;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&!frame)frame=tcp?rx.receiveTcp():rx.receiveUdp();});
+    assert(tx.sendFrame(1,KEY,1234567,789,bytes.data(),bytes.size(),12000000));
+    reader.join();assert(frame&&frame->data==bytes);
+    sockaddr_in source{};n=sizeof(source);
+    assert(getsockname(tx.fd,reinterpret_cast<sockaddr*>(&source),&n)==0);
+    assert(source.sin_addr.s_addr==htonl(0x7f000002));
+    Engine rejected;rejected.peer=tx.peer;rejected.peerLen=tx.peerLen;rejected.localRoute=tx.localRoute;
+    rejected.hasRoute=true;rejected.routeInterface="udprdp-no-such";
+    assert(!rejected.init());
+}
 static void batchedLargeFrame(){
     Engine rx,tx;rx.receiver=true;rx.token=tx.token=123;
     auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
@@ -456,6 +482,7 @@ static void highCadenceBudgetReservesTimeForDecode(){
     assert(rx.recoveryWait(false,false,now)==105ms);
 }
 int main(){
+    explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
     explicitDiscontinuityResumesWithoutWaitingForOldReferences();
     highCadenceBudgetReservesTimeForDecode();
     crcMatchesIeeeAndUnalignedInputs();
