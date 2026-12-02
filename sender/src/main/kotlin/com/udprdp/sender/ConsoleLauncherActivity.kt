@@ -49,7 +49,6 @@ class ConsoleLauncherActivity:Activity() {
     private var resumed=false
     private var lastStick=0L
     private var stickDirection=0
-    private val pressedActions=mutableSetOf<Pair<Int,Int>>()
     private var headerStatus:TextView?=null
     private var wallpaper:ConsoleWallpaper?=null
     private var preferredFocus:View?=null
@@ -97,7 +96,7 @@ class ConsoleLauncherActivity:Activity() {
         updateAnimation()
     }
     override fun onPause() {
-        resumed=false;foreground=false;stickDirection=0;pressedActions.clear()
+        resumed=false;foreground=false;stickDirection=0
         main.removeCallbacks(refresh);updateAnimation()
         super.onPause()
     }
@@ -115,7 +114,7 @@ class ConsoleLauncherActivity:Activity() {
     override fun onWindowFocusChanged(hasFocus:Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if(hasFocus){immersive();ensureFocus()}
-        else { stickDirection=0;pressedActions.clear() }
+        else { stickDirection=0 }
         updateAnimation()
     }
     private fun updateAnimation() {
@@ -431,11 +430,11 @@ class ConsoleLauncherActivity:Activity() {
         d.setOnKeyListener { _,key,event ->
             when(key) {
                 KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BACK -> {
-                    if(event.action==KeyEvent.ACTION_UP && !event.isCanceled)d.dismiss()
+                    if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 && !event.isCanceled)d.dismiss()
                     true
                 }
                 KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    if(event.action==KeyEvent.ACTION_UP && !event.isCanceled)
+                    if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 && !event.isCanceled)
                         ((d.currentFocus as? Button) ?: d.getButton(AlertDialog.BUTTON_NEGATIVE))?.performClick()
                     true
                 }
@@ -495,9 +494,7 @@ class ConsoleLauncherActivity:Activity() {
             KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BUTTON_X,
             KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER,
             KeyEvent.KEYCODE_BACK,KeyEvent.KEYCODE_BUTTON_START -> {
-                val token=event.deviceId to key
-                if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0)pressedActions.add(token)
-                if(event.action==KeyEvent.ACTION_UP && pressedActions.remove(token) && !event.isCanceled) {
+                if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0 && !event.isCanceled) {
                     if(StreamService.consoleMenuId>0L) {
                         when(key) {
                             KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER -> sendMenu("select")

@@ -36,7 +36,7 @@ class GamepadHomeService:AccessibilityService() {
 
     private val main=Handler(Looper.getMainLooper())
     private var monitoring=false
-    private var homes=emptySet<ComponentName>()
+    private var homes=emptySet<String>()
     private var lastOpen=-1000L
     private var startDevice:Int?=null
     private val menuKeys=mutableSetOf<Pair<Int,Int>>()
@@ -52,7 +52,7 @@ class GamepadHomeService:AccessibilityService() {
     private fun clearStart() { main.removeCallbacks(longStart);startDevice=null }
 
     @Suppress("DEPRECATION")
-    private fun resolveHomes():Set<ComponentName> {
+    private fun resolveHomes():Set<String> {
         val intent=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         val preferred=packageManager.resolveActivity(intent,PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
         val pkg=preferred?.packageName?.takeUnless { it=="android" || it==packageName }
@@ -61,12 +61,7 @@ class GamepadHomeService:AccessibilityService() {
             .filter { it.packageName!="android" && it.packageName!=packageName && (pkg==null || it.packageName==pkg) }
             .toMutableList()
         if(pkg!=null && preferred!=null)candidates.add(preferred)
-        return buildSet {
-            candidates.forEach {
-                add(ComponentName(it.packageName,it.name))
-                it.targetActivity?.let { target -> add(ComponentName(it.packageName,target)) }
-            }
-        }
+        return candidates.map { it.packageName }.toSet()
     }
     override fun onServiceConnected() {
         super.onServiceConnected();instance=this
@@ -81,16 +76,16 @@ class GamepadHomeService:AccessibilityService() {
         // Key filtering remains solely for the separate TV menu and its Start shortcut.
         info.flags=if(active)info.flags or flag else info.flags and flag.inv()
         info.eventTypes=if(active && homes.isNotEmpty())AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
-        info.packageNames=homes.map { it.packageName }.distinct().toTypedArray().takeIf { it.isNotEmpty() }
+        info.packageNames=homes.toTypedArray().takeIf { it.isNotEmpty() }
         serviceInfo=info
     }
     override fun onAccessibilityEvent(event:AccessibilityEvent?) {
         if(event==null || !consoleActive() || event.eventType!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)return
         val pkg=event.packageName?.toString() ?: return
-        val raw=event.className?.toString() ?: return
-        val cls=if(raw.startsWith("."))pkg+raw else raw
-        // Match a real HOME activity, not Recents or a system dialog in the same package.
-        if(ComponentName(pkg,cls) !in homes)return
+        // OEM launchers can report a container class or alias rather than the resolved activity.
+        if(pkg !in homes)return
+        val cls=event.className?.toString().orEmpty()
+        if(cls.contains("Recents",true) || cls.contains("Overview",true))return
         val now=SystemClock.elapsedRealtime()
         if(now-lastOpen<400L)return
         lastOpen=now

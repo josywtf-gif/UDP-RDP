@@ -32,7 +32,7 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
     private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"console-display") }
     private val token=Binder()
     private val args=Shizuku.UserServiceArgs(ComponentName(app,DisplayPowerService::class.java))
-        .daemon(true).processNameSuffix("display_power").version(2)
+        .daemon(true).processNameSuffix("display_power").version(3)
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false
@@ -40,8 +40,6 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
     private var wanted=false
     private var applied=false
     private var busy=false
-    private var lastState=Display.STATE_UNKNOWN
-    private var lastOffMs=0L
     private var requestedShort=0
     private var profile:ConsoleDisplayProfile?=null
     private var prepared:((ConsoleDisplayProfile)->Unit)?=null
@@ -63,25 +61,6 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
                 reconcile()
             } else if(SystemClock.elapsedRealtime()<verifyUntil)main.postDelayed(this,150L)
             else fail("Смартфон не применил выбранные разрешение, DPI или ориентацию. Режим консоли отменён.")
-        }
-    }
-    private val reapply=Runnable {
-        if(!closed && ready && wanted && applied && !busy && manager.getDisplay(Display.DEFAULT_DISPLAY)?.state==Display.STATE_ON) {
-            applied=false;reconcile()
-        }
-    }
-    private val displayListener=object:DisplayManager.DisplayListener {
-        override fun onDisplayAdded(id:Int)=Unit
-        override fun onDisplayRemoved(id:Int)=Unit
-        override fun onDisplayChanged(id:Int) {
-            if(id!=Display.DEFAULT_DISPLAY || closed)return
-            val state=manager.getDisplay(id)?.state ?: Display.STATE_UNKNOWN
-            val wasOff=lastState==Display.STATE_OFF || lastState==Display.STATE_DOZE || lastState==Display.STATE_DOZE_SUSPEND
-            lastState=state
-            if(ready && wanted && wasOff && state==Display.STATE_ON) {
-                main.removeCallbacks(reapply)
-                main.postDelayed(reapply,(1000L-(SystemClock.elapsedRealtime()-lastOffMs)).coerceAtLeast(150L))
-            }
         }
     }
     private val connection=object:ServiceConnection {
@@ -112,8 +91,6 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
         if(profile==null){fail("Неизвестное разрешение режима консоли");return}
         requestedShort=shortEdge;prepared=onReady
         try {
-            lastState=manager.getDisplay(Display.DEFAULT_DISPLAY)?.state ?: Display.STATE_UNKNOWN
-            manager.registerDisplayListener(displayListener,main)
             bound=true
             Shizuku.bindUserService(args,connection)
             main.postDelayed(timeout,5000L)
@@ -122,7 +99,6 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
     fun setEnabled(enabled:Boolean) {
         if(closed || wanted==enabled)return
         wanted=enabled
-        if(!enabled)main.removeCallbacks(reapply)
         reconcile()
     }
     private fun reconcile() {
@@ -131,14 +107,13 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
         val off=wanted
         busy=true
         worker.execute {
-            val ok=runCatching { service.setScreenOff(token,off) }.getOrDefault(false)
+            val ok=runCatching { service.setDimmed(token,off) }.getOrDefault(false)
             main.post {
                 if(!closed) {
                     busy=false
-                    if(!ok)fail(if(off)"Устройство отклонило отключение экрана." else "Не удалось восстановить экран.")
+                    if(!ok)fail(if(off)"Не удалось снизить яркость экрана." else "Не удалось восстановить яркость.")
                     else {
                         applied=off
-                        if(off)lastOffMs=SystemClock.elapsedRealtime()
                         onApplied(off);reconcile()
                     }
                 }
@@ -151,8 +126,7 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
     fun close(onRestored:((Boolean)->Unit)?=null) {
         if(closed){onRestored?.invoke(false);return}
         closed=true;wanted=false;ready=false;prepared=null
-        main.removeCallbacks(timeout);main.removeCallbacks(reapply);main.removeCallbacks(verify)
-        runCatching { manager.unregisterDisplayListener(displayListener) }
+        main.removeCallbacks(timeout);main.removeCallbacks(verify)
         val service=remote
         val remove=bound
         remote=null

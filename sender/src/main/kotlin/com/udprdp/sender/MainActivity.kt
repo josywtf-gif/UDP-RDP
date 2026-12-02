@@ -597,9 +597,9 @@ class MainActivity: Activity() {
         connection.full(status)
         devices=stack()
         connection.full(devices)
-        displayButton=button("Выключить экран") {
+        displayButton=button("Снизить яркость") {
             if(StreamService.running && StreamService.screenControlEnabled)
-                startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_POWER_SET).putExtra("screenOff",!StreamService.screenOffWanted))
+                startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_DIM_SET).putExtra("dimmed",!StreamService.screenDimmedWanted))
         }.apply { visibility=View.GONE }
         connection.full(displayButton)
         libraryButton=button("Библиотека игр",true) { startActivity(ConsoleLauncherActivity.openIntent(this)) }.apply { visibility=View.GONE }
@@ -698,7 +698,7 @@ class MainActivity: Activity() {
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         screenOff = toggle(playback, "Режим консоли", "console_mode_v1", false)
         screenOff.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. Для кнопки Home смартфона и геймпада разрешите службу UDP-RDP. Удержание Home совместимого геймпада открывает меню на ТВ. Если Home недоступна, удерживайте Start. Системный лаунчер не заменяется. Не блокируйте смартфон кнопкой питания.",12f,mutedColor))
+        playback.full(label("Android 15+ · Требуется Shizuku и специальные возможности. Во время трансляции яркость экрана снижается, дисплей остаётся включённым. При выходе на домашний экран открывается лаунчер UDP-RDP. Удержание Start в игре открывает меню на ТВ. После завершения исходные настройки восстанавливаются.",12f,mutedColor))
         playback.full(button("Настроить кнопку Home") { if(!StreamService.running && consolePermissionStage==0)requestConsolePermissions() })
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         screenOff.setOnCheckedChangeListener { _, checked ->
@@ -817,7 +817,7 @@ class MainActivity: Activity() {
             val visible=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
             if(displayButton.visibility!=visible)displayButton.visibility=visible
             if(visible==View.VISIBLE) {
-                val caption=if(StreamService.screenOffWanted)"Включить экран" else "Выключить экран"
+                val caption=if(StreamService.screenDimmedWanted)"Восстановить яркость" else "Снизить яркость"
                 if(displayButton.text.toString()!=caption)displayButton.text=caption
             }
         }

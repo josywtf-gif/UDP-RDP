@@ -24,13 +24,13 @@ import kotlin.math.*
 class StreamService:Service() {
     companion object {
         const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"
-        const val DISPLAY_POWER_SET="com.udprdp.DISPLAY_POWER_SET"
+        const val DISPLAY_DIM_SET="com.udprdp.DISPLAY_DIM_SET"
         const val CONSOLE_MENU="com.udprdp.CONSOLE_MENU"
         @Volatile var consoleMenuId=0L; private set
         @Volatile private var consoleMenuChoice=0
         @Volatile var screenControlEnabled=false; private set
         @Volatile var consoleReady=false; private set
-        @Volatile var screenOffWanted=false; private set
+        @Volatile var screenDimmedWanted=false; private set
         @Volatile var running=false; private set
         @Volatile var targetAddress: String? = null; private set
         @Volatile var connected=false; private set
@@ -74,7 +74,6 @@ class StreamService:Service() {
                 sessionReport?.noteEncoder("Codec call stuck operation=$codecCallName ms=${now-call}; lastOutputMs=$lastEncoderOutputMs",generation)
                 fail(IllegalStateException("Аппаратный кодер не отвечает"));return
             }
-            if(screenControlEnabled && consoleReady && screenOffWanted)updateDisplayPower()
             main.postDelayed(this,250)
         }
     }
@@ -124,7 +123,7 @@ class StreamService:Service() {
         val controller=displayPower ?: return
         restoringConsole=true
         closeConsoleMenu()
-        screenOffWanted=false
+        screenDimmedWanted=false
         GamepadHomeService.sessionChanged(false)
         startupStatus="Восстановление дисплея…"
         handler.post {
@@ -164,18 +163,18 @@ class StreamService:Service() {
             },500L)
         }
     }
-    private fun setDisplayPowerWanted(off:Boolean) {
-        if(!active.get() || !screenControlEnabled || restoringConsole || screenOffWanted==off)return
-        screenOffWanted=off
-        updateDisplayPower()
+    private fun setDisplayDimWanted(off:Boolean) {
+        if(!active.get() || !screenControlEnabled || restoringConsole || screenDimmedWanted==off)return
+        screenDimmedWanted=off
+        updateDisplayDim()
         refreshDisplayNotification()
     }
-    private fun updateDisplayPower() {
-        if(!active.get() || !screenOffWanted) {
+    private fun updateDisplayDim() {
+        if(!active.get() || !screenDimmedWanted) {
             displayPower?.setEnabled(false)
             return
         }
-        if(!consoleReady || !connected || lastEncoderOutputMs<=0L)return
+        if(!consoleReady)return
         displayPower?.setEnabled(true)
     }
     private var audioThread:Thread?=null
@@ -445,7 +444,7 @@ class StreamService:Service() {
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         when(i?.action) {
             STOP -> { endReason="Остановка на смартфоне";stopSelf() }
-            DISPLAY_POWER_SET -> if(i.hasExtra("screenOff"))setDisplayPowerWanted(i.getBooleanExtra("screenOff",false))
+            DISPLAY_DIM_SET -> if(i.hasExtra("dimmed"))setDisplayDimWanted(i.getBooleanExtra("dimmed",false))
             CONSOLE_MENU -> handleConsoleMenu(i.getStringExtra("action").orEmpty())
             AUDIO -> if(active.get()) handler.post {
                 if(!active.get())return@post
@@ -463,7 +462,7 @@ class StreamService:Service() {
                 originalShortEdge=i.getIntExtra("normalShortEdge",i.getIntExtra("shortEdge",1080))
                 restoringConsole=false;closeConsoleMenu()
                 consoleReady=false
-                screenOffWanted=screenControlEnabled
+                screenDimmedWanted=screenControlEnabled
                 foreground()
                 active.set(true)
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
@@ -475,13 +474,14 @@ class StreamService:Service() {
                     startupStatus="Подготовка режима консоли…"
                     GamepadHomeService.sessionChanged(true)
                     val controller=DisplayPowerController(this, onApplied={ off ->
-                        sessionReport?.noteEncoder("DisplayPower physical display off=$off",generation)
+                        sessionReport?.noteEncoder("Console display dimmed=$off",generation)
                     }, onError={ message -> if(active.get())fail(IllegalStateException(message)) })
                     displayPower=controller
                     controller.prepare(i.getIntExtra("shortEdge",1080)) { profile ->
                         if(active.get() && displayPower===controller) {
                             consoleProfile=profile
                             consoleReady=true
+                            updateDisplayDim()
                             startupStatus="Проверка возможностей устройств…"
                             startCapture(i)
                         }
@@ -542,10 +542,10 @@ class StreamService:Service() {
             .addAction(Notification.Action.Builder(null,"Остановить трансляцию",stop).build())
         if(Build.VERSION.SDK_INT>=31)builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         if(screenControlEnabled) {
-            val off=!screenOffWanted
+            val off=!screenDimmedWanted
             val display=PendingIntent.getService(this,if(off)3 else 4,Intent(this,StreamService::class.java)
-                .setAction(DISPLAY_POWER_SET).putExtra("screenOff",off),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            builder.addAction(Notification.Action.Builder(null,if(off)"Выключить экран" else "Включить экран",display).build())
+                .setAction(DISPLAY_DIM_SET).putExtra("dimmed",off),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            builder.addAction(Notification.Action.Builder(null,if(off)"Снизить яркость" else "Восстановить яркость",display).build())
             builder.addAction(Notification.Action.Builder(null,"Библиотека игр",open).build())
         }
         return builder.build().apply { flags=flags or Notification.FLAG_NO_CLEAR }
@@ -1488,7 +1488,7 @@ class StreamService:Service() {
     override fun onDestroy() {
         destroyed.set(true);active.set(false);main.removeCallbacks(sourceWatch); running=false; connected=false; reconnecting=false; targetAddress=null; startupStatus=""; lockedSummary=""
         closeConsoleMenu();restoringConsole=false
-        screenControlEnabled=false;screenOffWanted=false;consoleReady=false;consoleProfile=null
+        screenControlEnabled=false;screenDimmedWanted=false;consoleReady=false;consoleProfile=null
         GamepadHomeService.sessionChanged(false)
         displayPower?.close();displayPower=null
         handler.post {

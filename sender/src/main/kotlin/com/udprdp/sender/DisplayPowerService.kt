@@ -12,7 +12,9 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
     private data class Snapshot(val size:String,val density:String,val rotation:List<String>,val fixed:String)
     private var owner:IBinder?=null
     private var original:Snapshot?=null
-    private var needsRestore=false
+    private data class Brightness(val level:String,val mode:String,val timeout:String)
+    private var brightness:Brightness?=null
+    private var dimmed=false
     private val death=IBinder.DeathRecipient {
         synchronized(this) {
             if(!restoreAll())restoreAll()
@@ -35,7 +37,19 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         Log.w("UDP-RDP","Display command failed",e);null
     }
     private fun wm(vararg args:String):String?=command("/system/bin/wm",*args)
-    private fun power(action:String):Boolean=command("/system/bin/cmd","display",action,"0")!=null
+    private fun readSetting(key:String)=command("/system/bin/settings","--user","current","get","system",key)
+    private fun writeSetting(key:String,value:String):Boolean =
+        if(value=="null")command("/system/bin/settings","--user","current","delete","system",key)!=null
+        else command("/system/bin/settings","--user","current","put","system",key,value)!=null
+    private fun snapshotBrightness():Brightness? {
+        val level=readSetting("screen_brightness") ?: return null
+        val mode=readSetting("screen_brightness_mode") ?: return null
+        val timeout=readSetting("screen_off_timeout") ?: return null
+        if(level!="null" && (level.toIntOrNull() ?: -1)<0)return null
+        if(mode!="null" && mode !in setOf("0","1"))return null
+        if(timeout!="null" && (timeout.toLongOrNull() ?: -1L)<0L)return null
+        return Brightness(level,mode,timeout)
+    }
 
     private fun acquire(token:IBinder):Boolean {
         if(owner!=null)return owner==token
@@ -69,7 +83,9 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         val rotationArgs=rotation.split(Regex("\\s+"))
         if(rotation!="free" && !(rotationArgs.size==2 && rotationArgs[0]=="lock" && (rotationArgs[1].toIntOrNull() ?: -1) in 0..3))return "Неподдерживаемый режим поворота"
         if(fixed !in setOf("default","disabled","enabled","enabled_if_no_auto_rotation"))return "Неподдерживаемая настройка ориентации"
+        val originalBrightness=snapshotBrightness() ?: return "Не удалось прочитать настройки яркости"
         if(!acquire(token))return "Не удалось связать режим консоли с трансляцией"
+        brightness=originalBrightness
         original=Snapshot(overrideSize ?: "reset",overrideDpi ?: "reset",rotationArgs,fixed)
         val native=physical.split('x').map { it.toInt() }
         val portrait=native[0]<native[1]
@@ -84,14 +100,18 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         return ""
     }
 
-    private fun restorePower():Boolean {
-        if(!needsRestore)return true
-        val ok=power("power-reset") || power("power-on")
-        if(ok)needsRestore=false
+    private fun restoreBrightness():Boolean {
+        val saved=brightness ?: return true
+        if(!dimmed)return true
+        val level=writeSetting("screen_brightness",saved.level)
+        val mode=writeSetting("screen_brightness_mode",saved.mode)
+        val timeout=writeSetting("screen_off_timeout",saved.timeout)
+        val ok=level && mode && timeout
+        if(ok)dimmed=false
         return ok
     }
     private fun restoreAll():Boolean {
-        val displayOk=restorePower()
+        val displayOk=restoreBrightness()
         val snapshot=original ?: return displayOk
         // Do not short circuit: attempt each independent restoration.
         val sizeOk=wm("size",snapshot.size)!=null
@@ -105,18 +125,22 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         return displayOk && original==null
     }
 
-    @Synchronized override fun setScreenOff(token:IBinder,off:Boolean):Boolean {
-        if(owner!=token || original==null)return false
-        if(!off)return restorePower()
-        needsRestore=true
-        val ok=power("power-off")
-        if(!ok)restorePower()
+    @Synchronized override fun setDimmed(token:IBinder,enabled:Boolean):Boolean {
+        if(owner!=token || original==null || brightness==null)return false
+        if(!enabled)return restoreBrightness()
+        if(dimmed)return true
+        dimmed=true
+        // Keep the display interactive; avoid automatic sleep during game sessions.
+        val ok=writeSetting("screen_brightness_mode","0") &&
+            writeSetting("screen_brightness","5") &&
+            writeSetting("screen_off_timeout","2147483647")
+        if(!ok)restoreBrightness()
         return ok
     }
     @Synchronized override fun restoreConsole(token:IBinder):Boolean {
         if(owner!=null && owner!=token)return false
         val ok=restoreAll()
-        if(ok)clearOwner()
+        if(ok){brightness=null;clearOwner()}
         return ok
     }
     @Synchronized override fun destroy() {
