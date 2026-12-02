@@ -401,10 +401,23 @@ class MainActivity:Activity() {
                     val from=InetSocketAddress(p.address,p.port)
                     when(slot.kind) {
                         ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from))continue
-                        ControlKind.LAN -> if(from.address.isLoopbackAddress)continue
+                        ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || !route.valid(from.address))continue
                         ControlKind.DIRECT -> if(route==null || from.address.hostAddress!=direct.peerAddress || !route.valid(from.address))continue
                     }
                     val arrivedUs=System.nanoTime()/1000
+                    if(slot.kind!=ControlKind.USB && j.optString("type")=="ready") {
+                        val id=j.optString("session")
+                        if(id.isBlank() || j.optString("connection")!=kind)continue
+                        val status=when {
+                            j.optInt("wire")!=Wire.VERSION -> "incompatible"
+                            session!=null || drainingSessions.get()!=0 -> "busy"
+                            else -> "ok"
+                        }
+                        val answer=org.json.JSONObject().put("wire",Wire.VERSION).put("connection",kind).put("status",status)
+                        runCatching { Wire.send(s,from.address,from.port,Wire.control("readyAck",id,answer)) }
+                        android.util.Log.i("UDP-RDP","Wireless ready $kind $from: $status")
+                        continue
+                    }
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
                         if(id.isBlank() || j.optString("nonce").isBlank())continue

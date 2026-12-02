@@ -7,6 +7,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import java.net.*
 import java.util.concurrent.atomic.AtomicBoolean
+import android.util.Log
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
@@ -24,14 +25,14 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
     private var browsing = false
     private val registration = object : NsdManager.RegistrationListener {
         override fun onServiceRegistered(info: NsdServiceInfo) { registered = true; if (!active.get()) runCatching { nsd.unregisterService(this) } }
-        override fun onRegistrationFailed(info: NsdServiceInfo, error: Int) {}
+        override fun onRegistrationFailed(info: NsdServiceInfo, error: Int) { Log.w("UDP-RDP","LAN NSD register failed: $error") }
         override fun onServiceUnregistered(info: NsdServiceInfo) { registered = false }
         override fun onUnregistrationFailed(info: NsdServiceInfo, error: Int) {}
     }
     private val listener = object : NsdManager.DiscoveryListener {
         override fun onDiscoveryStarted(type: String) { browsing = true; if (!active.get()) runCatching { nsd.stopServiceDiscovery(this) } }
         override fun onDiscoveryStopped(type: String) { browsing = false }
-        override fun onStartDiscoveryFailed(type: String, error: Int) {}
+        override fun onStartDiscoveryFailed(type: String, error: Int) { Log.w("UDP-RDP","LAN NSD browse failed: $error") }
         override fun onStopDiscoveryFailed(type: String, error: Int) {}
         override fun onServiceLost(info: NsdServiceInfo) { candidates.remove(info.serviceName) }
         override fun onServiceFound(info: NsdServiceInfo) {
@@ -64,7 +65,15 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
             var local:DatagramSocket?=null
             try {
                 val s = Wire.socket(Wire.DISCOVERY,if(lan)null else directRoute,directTarget).apply { broadcast=lan;soTimeout=200 }
-                fun routedToPeer(peer:InetAddress):Boolean=if(lan) lanBinding==null || lanBinding.valid(peer) else directRoute?.valid(peer)==true
+                // Broadcast reception needs a wildcard bind on some Android stacks.
+                // All LAN transmissions use a separate source-bound socket.
+                fun lanRoutes():List<P2pRoute> = if(lanBinding!=null)listOf(lanBinding) else LanRoute.candidates(context)
+                fun routedToPeer(peer:InetAddress):Boolean=if(lan)lanRoutes().any { it.valid(peer) } else directRoute?.valid(peer)==true
+                fun sendLan(route:P2pRoute,target:InetAddress,msg:ByteArray) {
+                    runCatching { Wire.socket(route=route).use { tx ->
+                        tx.broadcast=true;Wire.send(tx,target,Wire.DISCOVERY,msg)
+                    } }.onFailure { Log.d("UDP-RDP","LAN discovery send ${route.interfaceName}: "+it.message) }
+                }
                 local=s
                 if (!active.get() || epoch.get()!=generation) { s.close(); return@thread }
                 socket=s
@@ -80,13 +89,15 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                             if(!lan) {
                                 if(receiver && directTarget!=null && routedToPeer(directTarget))runCatching { Wire.send(s,directTarget,Wire.DISCOVERY,msg) }
                             } else {
-                                val targets=if(lanBinding==null)broadcasts() else runCatching {
-                                    NetworkInterface.getByName(lanBinding.interfaceName)?.interfaceAddresses.orEmpty()
-                                        .filter { it.address==lanBinding.local }.mapNotNull { it.broadcast }.toSet()
-                                }.getOrDefault(emptySet())
-                                targets.forEach { runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) } }
-                                if(!receiver) candidates.values.distinct().take(16).forEach {
-                                    runCatching { Wire.send(s,it,Wire.DISCOVERY,msg) }
+                                val routes=lanRoutes()
+                                routes.forEach { route ->
+                                    val targets=runCatching {
+                                        NetworkInterface.getByName(route.interfaceName)?.interfaceAddresses.orEmpty()
+                                            .filter { it.address==route.local }.mapNotNull { it.broadcast }
+                                    }.getOrDefault(emptyList())
+                                    targets.forEach { sendLan(route,it,msg) }
+                                    if(!receiver)candidates.values.distinct().take(16).filter { route.valid(it) }
+                                        .forEach { sendLan(route,it,msg) }
                                 }
                             }
                         }
@@ -95,7 +106,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
                     try { s.receive(p) } catch (_: SocketTimeoutException) { continue }
                     if(!active.get() || epoch.get()!=generation || quietWhen()) continue
                     val j = Wire.parse(data,p.length) ?: continue
-                    if (lan && receiver && j.optString("type") == "discover" && routedToPeer(p.address)) runCatching { Wire.send(s,p.address,Wire.DISCOVERY,msg) }
+                    if (lan && receiver && j.optString("type") == "discover") lanRoutes().firstOrNull { it.valid(p.address) }?.let { sendLan(it,p.address,msg) }
                     if (!receiver && j.optString("type") == (if(lan)"beacon" else "directBeacon") && routedToPeer(p.address))
                         found(Tv(j.optString("name"),j.optString("model"),p.address.hostAddress ?: continue,j.optString("directId")))
                 }

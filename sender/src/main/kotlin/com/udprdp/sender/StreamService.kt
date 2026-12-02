@@ -419,8 +419,56 @@ class StreamService:Service() {
                     directRoute=WifiDirectLink.sender(this).routeFor(targetAddress)
                     if(directRoute==null) { endReason="Wi-Fi Direct: маршрут недоступен";stopSelf();return START_NOT_STICKY }
                 }
-                startupStatus="Проверка возможностей устройств…"
                 running=true
+                if(usbSession)prepareDisplay(i) else {
+                    startupStatus="Проверка сетевого подключения…"
+                    handler.post {
+                        if(!active.get())return@post
+                        try {
+                            sessionReport=if(i.getBooleanExtra("saveReport",true))runCatching { SessionReport.open(this,i) }.getOrNull() else null
+                            host=InetAddress.getByName(i.getStringExtra("ip"))
+                            if(directRoute==null)lanRoute=LanRoute.find(this,host)
+                                ?: error("Wi-Fi: не найден локальный маршрут к телевизору")
+                            val route=requireNotNull(mediaRoute())
+                            sessionReport?.noteEncoder("Wireless preflight: "+route.interfaceName+"; local="+route.local+"; target="+host,0)
+                            checkWirelessReady(requireNotNull(host),route)
+                            sessionReport?.noteEncoder("Wireless preflight: confirmed",0)
+                            main.post { if(active.get())prepareDisplay(i) }
+                        } catch(e:Exception) {
+                            sessionReport?.noteEncoder("Wireless preflight failed: "+e.message,0)
+                            fail(e)
+                        }
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+    private fun checkWirelessReady(target:InetAddress,route:P2pRoute) {
+        val id=UUID.randomUUID().toString()
+        val kind=connectionKind()
+        val query=Wire.control("ready",id,org.json.JSONObject().put("wire",Wire.VERSION).put("connection",kind))
+        Wire.socket(route=route,peer=target).use { socket ->
+            socket.soTimeout=250
+            val deadline=SystemClock.elapsedRealtime()+3000L
+            val data=ByteArray(1024)
+            while(active.get() && SystemClock.elapsedRealtime()<deadline) {
+                Wire.send(socket,target,Wire.CONTROL,query)
+                val packet=DatagramPacket(data,data.size)
+                try { socket.receive(packet) } catch(_:SocketTimeoutException) { continue }
+                if(packet.address!=target || packet.port!=Wire.CONTROL)continue
+                val reply=Wire.parse(data,packet.length) ?: continue
+                if(reply.optString("type")!="readyAck" || reply.optString("session")!=id || reply.optString("connection")!=kind)continue
+                when(reply.optString("status")) {
+                    "ok" -> if(reply.optInt("wire")==Wire.VERSION)return
+                    "busy" -> error("Телевизор занят предыдущей трансляцией")
+                    "incompatible" -> error("Обновите UDP-RDP на обоих устройствах")
+                }
+            }
+        }
+        error("Нет ответа управляющего канала $kind. Проверьте сеть и обновите оба приложения.")
+    }
+    private fun prepareDisplay(i:Intent) {
                 startupStatus="Настройка частоты дисплея…"
                 val controller=DisplayPowerController(this) { message -> if(active.get())fail(IllegalStateException(message)) }
                 displayPower=controller
@@ -432,9 +480,6 @@ class StreamService:Service() {
                         startCapture(i)
                     }
                 }
-            }
-        }
-        return START_NOT_STICKY
     }
     private fun startCapture(i:Intent) {
                 handler.post {
@@ -446,7 +491,7 @@ class StreamService:Service() {
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true))
                     session=UUID.randomUUID().toString();remoteAudioFec=false;remoteAudioOpus=false;remoteAudioNegotiated=false
                     endReason="Остановка на смартфоне / завершение сервиса"
-                    sessionReport=if(i.getBooleanExtra("saveReport",true)) runCatching { SessionReport.open(this,i) }.onFailure {
+                    if(sessionReport==null)sessionReport=if(i.getBooleanExtra("saveReport",true)) runCatching { SessionReport.open(this,i) }.onFailure {
                         android.util.Log.e("UDP-RDP","Could not create session report",it)
                         main.post { if(!destroyed.get())android.widget.Toast.makeText(this,"Не удалось создать отчёт в Download",android.widget.Toast.LENGTH_LONG).show() }
                     }.getOrNull() else null
@@ -462,7 +507,7 @@ class StreamService:Service() {
                     val bounds=if(Build.VERSION.SDK_INT>=30) getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds else android.graphics.Rect(0,0,metrics.widthPixels,metrics.heightPixels)
                     host=InetAddress.getByName(i.getStringExtra("ip"))
                     if(!usbSession && directRoute==null) {
-                        lanRoute=LanRoute.find(this,host) ?: error("Wi-Fi: не найден локальный маршрут к телевизору")
+                        lanRoute=lanRoute?.takeIf { it.valid(host) } ?: LanRoute.find(this,host) ?: error("Wi-Fi: не найден локальный маршрут к телевизору")
                         sessionReport?.noteEncoder("LAN interface=${lanRoute?.interfaceName}; local=${lanRoute?.local}; target=$host",generation)
                     }
                     control=Wire.socket(route=mediaRoute(),peer=host).apply { soTimeout=10 }

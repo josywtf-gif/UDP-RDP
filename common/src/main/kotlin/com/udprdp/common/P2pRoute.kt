@@ -55,28 +55,49 @@ class P2pRoute(val local: Inet4Address, val interfaceName: String) {
 }
 
 
-// Only Android-reported LAN networks; exclude cellular, VPN and P2P.
+// ConnectivityManager exposes client networks; tethering downstream interfaces
+// may not be represented as Networks. Only consider LAN-like NICs.
 object LanRoute {
-    fun find(context:Context, peer:InetAddress?=null, previous:P2pRoute?=null):P2pRoute? {
-        return runCatching {
-            val cm=context.getSystemService(ConnectivityManager::class.java) ?: return null
+    private fun isLanInterface(name:String):Boolean =
+        Regex("(?i)(wlan|swlan|wifi|ap|softap|sap|eth|en)[a-z0-9_.-]*").matches(name) &&
+            !name.contains("p2p",true)
+
+    fun candidates(context:Context,previous:P2pRoute?=null):List<P2pRoute> {
+        val addresses=linkedSetOf<Pair<Inet4Address,String>>()
+        val excluded=mutableSetOf<String>()
+        runCatching {
+            val cm=context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching
             val active=cm.activeNetwork
             for(network in cm.allNetworks.sortedByDescending { it==active }) {
                 val caps=cm.getNetworkCapabilities(network) ?: continue
-                if(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
-                    (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)))continue
                 val lp=cm.getLinkProperties(network) ?: continue
                 val iface=lp.interfaceName ?: continue
-                if(iface.startsWith("p2p",true))continue
+                if(caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ||
+                    (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET))) {
+                    excluded.add(iface);continue
+                }
+                if(iface.contains("p2p",true))continue
                 for(link in lp.linkAddresses) {
                     val ip=link.address as? Inet4Address ?: continue
-                    if(ip.isLoopbackAddress || ip.isLinkLocalAddress)continue
-                    if(peer!=null && (peer !is Inet4Address || !WifiDirectLink.sameSubnet(ip.address,peer.address,link.prefixLength)))continue
-                    val route=previous?.takeIf { it.local==ip && it.interfaceName==iface } ?: P2pRoute(ip,iface)
-                    if(route.valid(peer))return route
+                    if(!ip.isLoopbackAddress && !ip.isLinkLocalAddress)addresses.add(ip to iface)
                 }
             }
-            null
-        }.getOrNull()
+        }
+        runCatching {
+            NetworkInterface.getNetworkInterfaces().toList().filter {
+                it.isUp && !it.isLoopback && it.name !in excluded && isLanInterface(it.name)
+            }.forEach { nic ->
+                nic.interfaceAddresses.forEach { link ->
+                    val ip=link.address as? Inet4Address
+                    if(ip!=null && ip.isSiteLocalAddress && !ip.isLinkLocalAddress)addresses.add(ip to nic.name)
+                }
+            }
+        }
+        return addresses.map { (ip,iface) ->
+            previous?.takeIf { it.local==ip && it.interfaceName==iface } ?: P2pRoute(ip,iface)
+        }.filter { it.valid() }
     }
+
+    fun find(context:Context, peer:InetAddress?=null, previous:P2pRoute?=null):P2pRoute? =
+        candidates(context,previous).firstOrNull { it.valid(peer) }
 }
