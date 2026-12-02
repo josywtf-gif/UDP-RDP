@@ -246,7 +246,7 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                         check(n%4==0)
                         lastLeft=AudioPcmFade.sample(writeBuffer,offset+n-4);lastRight=AudioPcmFade.sample(writeBuffer,offset+n-2)
                         offset+=n;remaining-=n;written+=n/4;q=queued();progress=true
-                        if(remaining>0)audioPartial.incrementAndGet()
+                        if(n<allowed)audioPartial.incrementAndGet()
                     }
                 }
                 if(!started && q>=target) {
@@ -262,7 +262,8 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                 if(playing && now-lastDrift>=20_000_000L) {
                     lastDrift=now
                     if(starved)drift.resetWindow()
-                    drift.sample((total-target+1080).coerceAtLeast(0))?.let { rate ->
+                    // Center on the current target, not a fixed extra 360-frame deficit.
+                    drift.sample((total-target+1440).coerceAtLeast(0))?.let { rate ->
                         if(audioRateSupported.get()==1 && rate!=audioRate.get()) {
                             if(runCatching{t.setPlaybackRate(rate)}.getOrNull()==AudioTrack.SUCCESS)audioRate.set(t.playbackRate)
                             else audioRateSupported.set(0)

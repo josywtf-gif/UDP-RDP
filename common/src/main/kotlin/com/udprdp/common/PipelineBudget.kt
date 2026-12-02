@@ -7,6 +7,13 @@ class PipelineBudget(fps:Int) {
     val sendQueueNs=(period*2).coerceIn(20_000_000L,45_000_000L)
     val keyQueueNs=(period*4).coerceIn(40_000_000L,120_000_000L)
     fun sendAgeLimit(key:Boolean):Long=if(key)keyQueueNs else sendQueueNs
+    // A large IDR monopolizes the single TX worker. Preserve the reference
+    // chain briefly rather than immediately destroying it and requesting
+    // another large IDR. Never expand normal steady-state buffering.
+    val recoveryQueueCapacity=8
+    val recoveryWindowNs=180_000_000L
+    fun recoverySendAgeLimit(key:Boolean,recovering:Boolean):Long =
+        if(!key && recovering)120_000_000L else sendAgeLimit(key)
     // Optional work should not consume the remainder of an already old AU.
     fun canPrepare(key:Boolean,ageNs:Long):Boolean=ageNs in 0..sendAgeLimit(key)/2
     val decodeQueueNs=(period*3).coerceIn(25_000_000L,50_000_000L)

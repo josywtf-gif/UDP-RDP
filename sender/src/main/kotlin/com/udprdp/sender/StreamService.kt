@@ -484,11 +484,14 @@ class StreamService:Service() {
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
             String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)+" Мбит/с · "+if(mime=="video/hevc")"HEVC" else "AVC"
         sessionReport?.noteEncoder("Preset bitrate=$targetBitrate; initialBitrate=$initialBitrate; fixed session bitrate=true",generation+1)
-        // Default to the negotiated FPS on every transport. Only the explicit
-        // experimental setting requests extra encoder operating-rate headroom.
+        // Give the hardware a modest operating-rate hint without increasing capture
+        // FPS. Optional hints fall back to the negotiated rate on rejection.
         val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false)
-        val requestedOperatingRate=if(wantsHeadroom &&
-            runCatching { vc.areSizeAndRateSupported(width,height,(fps*2).toDouble()) }.getOrDefault(false)) fps*2 else fps
+        val nativeLow=i.getStringExtra("transport") in listOf("native","native_smooth") &&
+            i.getBooleanExtra("low",true) && i.getBooleanExtra("realtime",true)
+        val preferredRate=if(wantsHeadroom)fps*2 else if(nativeLow)fps*3/2 else fps
+        val requestedOperatingRate=if(preferredRate>fps &&
+            runCatching { vc.areSizeAndRateSupported(width,height,preferredRate.toDouble()) }.getOrDefault(false)) preferredRate else fps
         var configuredOperatingRate=requestedOperatingRate
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -678,13 +681,17 @@ class StreamService:Service() {
         val reportEnabled=sessionReport!=null
         // One bounded FIFO; native TX already prepares the AU synchronously.
         // Do not schedule a speculative preparation worker on the capture device.
-        val sendQueue=OrderedPreparationQueue<OutgoingVideo>(3) { it.close() }
+        val sendQueue=OrderedPreparationQueue<OutgoingVideo>(if(guardEnabled)budget.recoveryQueueCapacity else 3) { it.close() }
         val pool=VideoBufferPool()
         fun clearSendQueue():Int=sendQueue.clear()
         val sendEpoch=AtomicInteger()
+        val pendingKeyEpoch=AtomicInteger(-1)
+        val lastKeySentMs=AtomicLong()
+        val keyCatchUpUntilNs=AtomicLong()
+        fun catchUp(nowNs:Long):Boolean=guardEnabled && nowNs<keyCatchUpUntilNs.get()
         fun resetQueue(expectedEpoch:Int?=null):Int=synchronized(sendEpoch) {
             if(expectedEpoch!=null && sendEpoch.get()!=expectedEpoch)return@synchronized -1
-            sendEpoch.incrementAndGet();clearSendQueue()
+            sendEpoch.incrementAndGet();keyCatchUpUntilNs.set(0);clearSendQueue()
         }
         val sendFailed=AtomicBoolean(false)
         val sending=AtomicBoolean(true)
@@ -716,7 +723,7 @@ class StreamService:Service() {
                     if(unit.epoch!=workerEpoch) { workerEpoch=unit.epoch; workerNeedsKey=true }
                     val key=unit.flags and Wire.KEY!=0
                     if(workerNeedsKey && !key) { sourceDrops.incrementAndGet();waitingKeyDrops.incrementAndGet();continue }
-                    if(start-unit.queuedNs>budget.sendAgeLimit(key) && !legacy) {
+                    if(start-unit.queuedNs>budget.recoverySendAgeLimit(key,catchUp(start)) && !legacy) {
                         val reset=resetQueue(unit.epoch)
                         val discarded=1+reset.coerceAtLeast(0);sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                         if(reset>=0){sendFailed.set(true);requestSync.set(true)}
@@ -744,6 +751,12 @@ class StreamService:Service() {
                         continue
                     }
                     if(key) {
+                        if(guardEnabled && unit.epoch==sendEpoch.get()) {
+                            lastKeySentMs.set(SystemClock.elapsedRealtime())
+                            // Requests received while this IDR was in flight are
+                            // covered by it. A real subsequent loss is retried by RX.
+                            requestSync.set(false);confirmedLossSync.set(false)
+                        }
                         if(workerNeedsKey)sessionReport?.noteEncoder("First/resync IDR sent; afterAttachMs=${if(attachedAtMs>0)SystemClock.elapsedRealtime()-attachedAtMs else -1}",currentSpec.generation)
                         workerNeedsKey=false;sentKeys.incrementAndGet()
                         if(token==encoderToken && unit.epoch==sendEpoch.get())sourceBlockedSince.set(0)
@@ -760,7 +773,10 @@ class StreamService:Service() {
                         sessionReport?.noteEncoder("VideoPipeline 5s: frames=$frames; maxSendMs=$maxSendMs; maxQueueMs=$maxQueueMs",currentSpec.generation)
                         logAt=now; frames=0; keys=0; maxKeyBytes=0; maxSendMs=0; maxQueueMs=0
                     }
-                    } finally { unit.close() }
+                    } finally {
+                        if(unit.flags and Wire.KEY!=0)pendingKeyEpoch.compareAndSet(unit.epoch,-1)
+                        unit.close()
+                    }
                 }
             } catch(e:InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -810,6 +826,7 @@ class StreamService:Service() {
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
                 if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey) &&
+                    (!guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),pendingKeyEpoch.get()==sendEpoch.get(),videoCongested)) &&
                     SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get(),pressure=videoCongested)) {
                     requestSync.getAndSet(false)
                     val lossRequest=confirmedLossSync.getAndSet(false)
@@ -900,6 +917,57 @@ class StreamService:Service() {
                     val ptsUs=if(info.presentationTimeUs>0) info.presentationTimeUs else queuedNs/1000
                     if(key) { lastKeyOutput=SystemClock.elapsedRealtime();syncOutstanding=false }
                     val accepted=synchronized(sendEpoch) {
+                    if(guardEnabled) {
+                        var epoch=sendEpoch.get()
+                        // Keep a queued/in-flight IDR intact. If a dependent frame
+                        // must be dropped, stop accepting the broken chain until
+                        // a fresh IDR can be sent in a new epoch.
+                        if(key && pendingKeyEpoch.get()==epoch) {
+                            needsKey=true;requestSync.set(true)
+                            sourceDrops.incrementAndGet();queueDrops.incrementAndGet()
+                            return@synchronized false
+                        }
+                        if(!key && (needsKey || queuedKeyEpoch!=epoch)) {
+                            needsKey=true;requestSync.set(true)
+                            sourceDrops.incrementAndGet();waitingKeyDrops.incrementAndGet()
+                            return@synchronized false
+                        }
+                        if(key && needsKey && queuedKeyEpoch==epoch) {
+                            val discarded=resetQueue(epoch).coerceAtLeast(0)
+                            sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
+                            epoch=sendEpoch.get()
+                        }
+                        var unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,bitrate,queuedNs,ptsUs,encUs,epoch)
+                        val oldest=sendQueue.peek()
+                        if(key) {
+                            pendingKeyEpoch.set(epoch)
+                            if(payload.size>=64*1024)keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
+                        }
+                        val catchingUp=catchUp(enqueueNs)
+                        val limit=if(catchingUp)budget.recoveryQueueCapacity else 3
+                        if((oldest!=null && enqueueNs-oldest.queuedNs>budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp)) ||
+                            sendQueue.size()>=limit || !sendQueue.offer(unit)) {
+                            needsKey=true;syncOutstanding=false;requestSync.set(true)
+                            if(!key && pendingKeyEpoch.get()==epoch) {
+                                sourceDrops.incrementAndGet();queueDrops.incrementAndGet()
+                                return@synchronized false
+                            }
+                            val discarded=resetQueue(epoch).coerceAtLeast(0)+if(key)0 else 1
+                            sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
+                            if(!key)return@synchronized false
+                            epoch=sendEpoch.get();unit=unit.copy(epoch=epoch)
+                            pendingKeyEpoch.set(epoch)
+                            if(payload.size>=64*1024)keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
+                            if(!sendQueue.offer(unit)) {
+                                pendingKeyEpoch.compareAndSet(epoch,-1);keyCatchUpUntilNs.set(0)
+                                sourceDrops.incrementAndGet();queueDrops.incrementAndGet()
+                                return@synchronized false
+                            }
+                        }
+                        transferred=true
+                        if(key){needsKey=false;queuedKeyEpoch=epoch}
+                        return@synchronized true
+                    }
                     // Only a random-access picture can cross an invalidated epoch.
                     if(!key && queuedKeyEpoch!=sendEpoch.get()) {
                         needsKey=true;syncOutstanding=false;requestSync.set(true);sourceDrops.incrementAndGet();return@synchronized false
@@ -1207,7 +1275,7 @@ class StreamService:Service() {
                 val format=AudioFormat.Builder().setSampleRate(48000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
                 val min=AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT)
                 check(min>0) { "AudioRecord buffer unsupported: $min" }
-                record=AudioRecord.Builder().setAudioPlaybackCaptureConfig(capture).setAudioFormat(format).setBufferSizeInBytes(max(3840,min)).build()
+                record=AudioRecord.Builder().setAudioPlaybackCaptureConfig(capture).setAudioFormat(format).setBufferSizeInBytes(max(AudioPacketFec.BYTES,min)).build()
                 audioRecord=record
                 if(!active.get() || token!=audioToken)return@thread
                 record.startRecording()
@@ -1264,7 +1332,7 @@ class StreamService:Service() {
                     val readAt=SystemClock.elapsedRealtimeNanos()
                     if(lastCaptureNs>0)maxCaptureGapUs=maxOf(maxCaptureGapUs,(readAt-lastCaptureNs)/1000)
                     lastCaptureNs=readAt
-                    if(readAt-lastStampQuery>=1_000_000_000L){
+                    if(readAt-lastStampQuery>=250_000_000L){
                         lastStampQuery=readAt
                         if(runCatching {record.getTimestamp(audioTimestamp,AudioTimestamp.TIMEBASE_BOOTTIME)==AudioRecord.SUCCESS}.getOrDefault(false)){
                             stampFrames=audioTimestamp.framePosition;stampNs=audioTimestamp.nanoTime

@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SyncRequestPolicyTest {
+    @Test fun transportGuardProtectsInFlightIdrAndCoalescesRetries(){
+        assertFalse(SyncRequestPolicy.transportReady(2000,1000,0,true,false))
+        assertFalse(SyncRequestPolicy.transportReady(1449,1000,0,false,false))
+        assertTrue(SyncRequestPolicy.transportReady(1450,1000,0,false,false))
+        assertFalse(SyncRequestPolicy.transportReady(1749,1000,1500,false,false))
+        assertTrue(SyncRequestPolicy.transportReady(1750,1000,1500,false,false))
+        assertFalse(SyncRequestPolicy.transportReady(1749,1000,0,false,true))
+        assertTrue(SyncRequestPolicy.transportReady(1750,1000,0,false,true))
+        assertTrue(SyncRequestPolicy.transportReady(1000,0,0,false,false))
+    }
     @Test fun suppressesRemoteIdrStorm(){
         assertFalse(SyncRequestPolicy.allowed(1100,900,1000,false,false,true))
         assertFalse(SyncRequestPolicy.allowed(1349,900,1000,false,false,true))

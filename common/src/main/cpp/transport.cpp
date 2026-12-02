@@ -274,6 +274,7 @@ struct Engine {
         const bool key=(f.flags&KEY)!=0;
         auto wait=recoveryWait(key,false,now);
         if(assemblySamples<12)return wait;
+        if(key && f.count>=128)wait=std::max(wait,120ms);
         if(!key && f.count>=128)wait=std::max(wait,70ms);
         const auto cap=key?140ms:deltaRecoveryCap();
         if(now-f.lastProgress<=8ms && f.lastProgress>f.first)
@@ -394,7 +395,7 @@ struct Engine {
         // on every link estimate. The EWMA returns to the fast path for games.
         if(cadenceUs>=27000)slowCadence=true;
         else if(cadenceUs<=23000)slowCadence=false;
-        const bool gentle=smooth||adaptiveSmooth||pressure||slowCadence;
+        const bool gentle=smooth||adaptiveSmooth||pressure||slowCadence||(key&&n>=64*1024);
         const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?160000000:120000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
         const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
@@ -444,6 +445,10 @@ struct Engine {
                     lastTx=now;txDatagrams+=sent;
                     for(int i=0;i<sent;i++){burstBytes+=vectors[done+i][0].iov_len+vectors[done+i][1].iov_len;burstPackets++;}
                     done+=size_t(sent);
+                    // A partial batch is backpressure, not permission to rush
+                    // the remainder. Preserve the existing AU deadline.
+                    if(done<used && size_t(sent)<attempt)
+                        std::this_thread::sleep_until(std::min(deadline,Clock::now()+200us));
                     continue;
                 }
                 if(sent<0&&errno==EINTR)continue;

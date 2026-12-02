@@ -3,6 +3,13 @@ package com.udprdp.common
 /** Coalesce late remote recovery requests, but allow a local reference reset
  * to obtain a new key picture sooner. Keep the existing outstanding timeout. */
 object SyncRequestPolicy {
+    /** Native transport guard: one IDR in flight, then allow its arrival
+     * and coalesce the requests already travelling in the opposite direction. */
+    fun transportReady(now:Long,lastRequest:Long,lastSent:Long,pending:Boolean,pressure:Boolean):Boolean {
+        if(pending)return false
+        if(lastRequest>0L && now-lastRequest<(if(pressure)750L else 450L))return false
+        return lastSent<=0L || now-lastSent>=(if(pressure)450L else 250L)
+    }
     fun allowed(now:Long,lastRequest:Long,lastKeyOutput:Long,needsKey:Boolean,outstanding:Boolean,nativeUdp:Boolean,confirmedLoss:Boolean=false,pressure:Boolean=false):Boolean {
         if(!nativeUdp)return now-lastRequest>=(if(outstanding)500L else 60L)
         // A new IDR can be the largest burst in the entire stream. During proven

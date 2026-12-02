@@ -9,6 +9,7 @@ class OrderedPreparationQueue<T:Any>(capacity:Int,private val dispose:(T)->Unit)
     fun offer(item:T):Boolean=queue.offer(item)
     fun peek():T?=queue.peek()
     fun isEmpty():Boolean=queue.isEmpty()
+    fun size():Int=queue.size
     @Throws(InterruptedException::class)
     fun poll(timeout:Long,unit:TimeUnit):T?=queue.poll(timeout,unit)
     fun clear():Int {

@@ -34,6 +34,14 @@ class PipelineModernizationTest {
         val p=FramePacer(60,60f)
         assertEquals(1000000000L,p.target(1000000000,990000,990000000,true,remainingNs=0))
     }
+    @Test fun largeKeyRecoveryHasFixedBudget(){
+        val b=PipelineBudget(60)
+        assertEquals(8,b.recoveryQueueCapacity)
+        assertEquals(180_000_000L,b.recoveryWindowNs)
+        assertEquals(b.sendQueueNs,b.recoverySendAgeLimit(false,false))
+        assertEquals(120_000_000L,b.recoverySendAgeLimit(false,true))
+        assertEquals(b.keyQueueNs,b.recoverySendAgeLimit(true,true))
+    }
     @Test fun audioDriftIsBoundedAndResets(){
         val g=AudioDriftGovernor()
         var rate=48000

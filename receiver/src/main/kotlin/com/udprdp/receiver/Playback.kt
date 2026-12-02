@@ -341,11 +341,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val late=captureAge in 75_000L..2_000_000L || now-m.firstPacketNs>=35_000_000L
                                     renderTiming.ready(now)
                                     pacer.updateRefreshRate(currentRefreshRate)
-                                    // Gaming uses immediate local-clock submission. Only an
-                                    // explicitly selected balanced mode adds bounded PTS pacing.
-                                    val paced=balanced && !compatibility && !runtimeFallback
-                                    val remaining=budget.pacingBudget(captureAge,now-m.firstPacketNs)
-                                    wantsFilmPhase=paced && pacer.estimatedFps in 23f..31f
+                                    // Use the existing PTS pacer with at most 5 ms
+                                    // extra wait for native low-latency gaming. No
+                                    // extra VSync listener or software frame queue.
+                                    val gamingPace=spec.isNativeUdp && low && !balanced
+                                    val paced=(balanced || gamingPace) && !compatibility && !runtimeFallback
+                                    val available=budget.pacingBudget(captureAge,now-m.firstPacketNs)
+                                    val remaining=if(gamingPace)minOf(available,5_000_000L) else available
+                                    wantsFilmPhase=balanced && paced && pacer.estimatedFps in 23f..31f
                                     val phase=if(wantsFilmPhase)DecoderRecoveryPolicy.filmPhase(pacer.estimatedFps,currentRefreshRate,filmVsyncNs) else 0L
                                     val proposed=pacer.target(now,sourcePts,phase,paced,late,remaining)
                                     if(pacer.lastAligned)alignedFrames.incrementAndGet()
@@ -584,7 +587,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(recoveryRequested.getAndSet(false))recover()
                 synchronized(epoch) { consumeInputReset() }
                 val now=SystemClock.elapsedRealtime()
-                val retryMs=if(spec.isNativeUdp)250L else 300L
+                val retryMs=if(spec.isNativeUdp)450L else 300L
                 val ask=waitingKey && (firstRecovery || now-lastRequest>=retryMs)
                 if(ask || networkLoss || pressure) {
                     // Recovery and parity feedback are immediate. An isolated lost
