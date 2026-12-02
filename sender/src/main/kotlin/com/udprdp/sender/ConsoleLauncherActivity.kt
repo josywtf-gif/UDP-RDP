@@ -297,6 +297,9 @@ class ConsoleLauncherActivity:Activity() {
     }
     @Deprecated("Gamepad Back")
     override fun onBackPressed() {
-        if(StreamService.running && StreamService.screenControlEnabled)moveTaskToBack(true) else finish()
+        if(StreamService.running && StreamService.screenControlEnabled) {
+            GamepadHomeService.leavingLibrary()
+            moveTaskToBack(true)
+        } else finish()
     }
 }

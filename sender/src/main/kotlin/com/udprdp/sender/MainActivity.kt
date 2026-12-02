@@ -651,8 +651,8 @@ class MainActivity: Activity() {
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         screenOff = toggle(playback, "Режим консоли", "console_mode_v1", false)
         screenOff.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. Для кнопки Home геймпада разрешите службу UDP-RDP. Системный лаунчер не заменяется. Не блокируйте смартфон кнопкой питания.",12f,mutedColor))
-        playback.full(button("Настроить кнопку Home геймпада") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        playback.full(label("Android 15+ · Требуется Shizuku. Для кнопки Home смартфона и геймпада разрешите службу UDP-RDP. Системный лаунчер не заменяется. Не блокируйте смартфон кнопкой питания.",12f,mutedColor))
+        playback.full(button("Настроить кнопку Home") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         screenOff.setOnCheckedChangeListener { _, checked ->
             if(!changingScreenOff) {
