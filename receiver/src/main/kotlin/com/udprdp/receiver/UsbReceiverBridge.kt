@@ -213,7 +213,7 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
             }
         }
         private fun video(s: AdbUsbHost.Stream) {
-            val b = ByteArray(16 * 1024)
+            val b = ByteArray(64 * 1024)
             val first = s.input.read(b)
             if (first < 0 || !streaming) return
             // The sender only connects after the TV's decoder-ready ACK.

@@ -353,7 +353,7 @@ struct Engine {
         if(bind(fd,reinterpret_cast<sockaddr*>(&local),peerLen)<0)return false;
         return !tcp||listen(fd,2)==0;
     }
-    bool connectTcp(){
+    bool connectTcp(int timeoutMs=45){
         if(fd>=0)return true;
         fd=nonblockSocket(peer.ss_family,SOCK_STREAM);if(fd<0)return false;
         if(!configureRoute(fd,true)){closeFd(fd);return false;}
@@ -361,7 +361,7 @@ struct Engine {
         if(r==0)return true;
         if(errno==EINPROGRESS){
             pollfd p{fd,POLLOUT,0};
-            if(poll(&p,1,45)>0){int err=0;socklen_t n=sizeof(err);if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&n)==0&&err==0)return true;}
+            if(poll(&p,1,timeoutMs)>0){int err=0;socklen_t n=sizeof(err);if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&n)==0&&err==0)return true;}
         }
         closeFd(fd);return false;
     }
@@ -380,9 +380,12 @@ struct Engine {
         const auto started=Clock::now();
         const uint32_t checksum=crc32(data,n);
         if(tcp){
-            if(!connectTcp())return false;
+            const int capUs=(flags&KEY)?150000:60000;
+            const int effective=budgetUs>0?std::min(capUs,budgetUs):((flags&KEY)?120000:50000);
+            const auto deadline=started+std::chrono::microseconds(effective);
+            const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
+            if(left<=0 || !connectTcp(int(std::min<int64_t>(45,left))))return false;
             uint8_t b[36];p32(b,TCP_MAGIC);p32(b+4,token);p32(b+8,id);p32(b+12,flags);p64(b+16,pts);p32(b+24,uint32_t(enc));p32(b+28,uint32_t(n));p32(b+32,checksum);
-            auto deadline=Clock::now()+(flags&KEY?120ms:50ms);
             if(writeAll(b,sizeof(b),deadline)&&writeAll(data,n,deadline))return true;
             closeFd(fd);return false;
         }

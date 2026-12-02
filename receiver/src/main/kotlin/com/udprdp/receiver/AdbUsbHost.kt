@@ -59,17 +59,20 @@ internal class AdbUsbHost(
     private val closed = AtomicBoolean(false)
     val alive get() = !closed.get()
     private val writeLock = Any()
+    private val txHeader=ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+    private val emptyPayload=ByteArray(0)
     private val streams = ConcurrentHashMap<Int, Stream>()
     private val nextId = AtomicInteger()
     @Volatile private var maxData = 4096
     @Volatile private var version = 0x01000000
 
     private fun checksum(data: ByteArray): Int = data.sumOf { it.toInt() and 255 }
-    private fun send(cmd: Int, a: Int, b: Int, data: ByteArray = ByteArray(0)) {
+    private fun send(cmd: Int, a: Int, b: Int, data: ByteArray = emptyPayload) {
         synchronized(writeLock) {
             check(alive)
-            val h = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(cmd).putInt(a).putInt(b).putInt(data.size).putInt(checksum(data)).putInt(cmd.inv()).array()
+            txHeader.clear()
+            val h = txHeader.putInt(cmd).putInt(a).putInt(b).putInt(data.size)
+                .putInt(if(version>=0x01000001)0 else checksum(data)).putInt(cmd.inv()).array()
             try {
                 writeUsb(h)
                 if (data.isNotEmpty()) {

@@ -106,7 +106,7 @@ class Discovery(private val context: Context, private val receiver: Boolean, pri
     companion object {
         fun broadcasts(): Set<InetAddress> = buildSet {
             add(InetAddress.getByName("255.255.255.255"))
-            runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { it.interfaceAddresses }.mapNotNull { it.broadcast }.forEach { add(it) } }
+            runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback && !it.name.startsWith("p2p",true) }.flatMap { it.interfaceAddresses }.mapNotNull { it.broadcast }.forEach { add(it) } }
         }
         fun ip(): String = runCatching { NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }.flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && !it.isLoopbackAddress }?.hostAddress }.getOrNull() ?: "—"
     }

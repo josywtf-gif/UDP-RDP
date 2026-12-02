@@ -251,7 +251,7 @@ class StreamService:Service() {
                 try { socket.receive(packet) } catch(_:SocketTimeoutException) { continue } catch(_:java.io.IOException) { continue }
                 received++
                 if(packet.address!=target || packet.port!=Wire.CONTROL){wrongEndpoint++;continue}
-                val reply=Wire.parse(buffer,packet.length) ?: run { null }
+                val reply=Wire.parse(buffer,packet.length)
                 if(reply==null){rejected++;continue}
                 if(reply.optString("session")!=session || reply.optString("type")!="capabilitiesAck" ||
                     reply.optString("nonce")!=nonce || reply.optInt("wire")!=Wire.VERSION ||
@@ -1409,6 +1409,7 @@ class StreamService:Service() {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
                 val capture=AudioPlaybackCaptureConfiguration.Builder(p).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_MEDIA).build()
                 val format=AudioFormat.Builder().setSampleRate(48000).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_IN_STEREO).build()
+                // Never allocate beyond the platform minimum plus one capture quantum.
                 val min=AudioRecord.getMinBufferSize(48000,AudioFormat.CHANNEL_IN_STEREO,AudioFormat.ENCODING_PCM_16BIT)
                 check(min>0) { "AudioRecord buffer unsupported: $min" }
                 record=AudioRecord.Builder().setAudioPlaybackCaptureConfig(capture).setAudioFormat(format).setBufferSizeInBytes(max(AudioPacketFec.BYTES,min)).build()

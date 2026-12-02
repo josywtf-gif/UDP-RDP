@@ -353,6 +353,9 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     fun receiverBusy(active:Boolean) {
         check(receiver)
         busy=active
+        // A LAN/USB session can start while an old P2P group is draining.
+        // Never invalidate that asynchronous cleanup epoch.
+        if(releasing)return
         if(active) {
             stopDiscovery();handshake?.stop();handshake=null
         } else {

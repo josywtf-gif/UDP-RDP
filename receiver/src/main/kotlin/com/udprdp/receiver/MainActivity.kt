@@ -247,7 +247,7 @@ class MainActivity:Activity() {
         val draining=drainingSessions.get()>0
         val idle=active.get() && !draining && session==null && control?.isClosed==false
         val route=if(draining || (session!=null && !sessionDirect))null else if(sessionDirect)sessionRoute else direct.routeFor(direct.peerAddress)
-        syncControl(active.get() && !draining,null)
+        syncControl(active.get() && !draining)
         syncDirectControl(active.get() && !draining && route!=null,route)
         usb.update(idle,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
         if(idle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null || drainingSessions.get()>0};start() }
@@ -259,7 +259,7 @@ class MainActivity:Activity() {
     }
     override fun onStop() {
         active.set(false);stopSession(true)
-        handler.removeCallbacks(watchdog);syncControl(false,null);syncDirectControl(false,null)
+        handler.removeCallbacks(watchdog);syncControl(false);syncDirectControl(false,null)
         discovery?.stop();discovery=null
         if(!closingSession){direct.closeReceiver();directListening=false;usb.stop()}
         replyWorker.queue.clear();telemetryWorker.queue.clear()
@@ -361,7 +361,7 @@ class MainActivity:Activity() {
         updateBeaconPulse()
         update.requestFocus()
     }
-    private fun syncControl(enabled:Boolean,route:P2pRoute?) {
+    private fun syncControl(enabled:Boolean) {
         if(enabled==controlRequested)return
         controlRequested=enabled
         val token=synchronized(controlLock) { control?.close();control=null;controlEpoch.incrementAndGet() }
@@ -386,6 +386,7 @@ class MainActivity:Activity() {
                 }
                 val b=ByteArray(4096)
                 val decoders=runCatching { CodecNegotiation.hardware(false) }.getOrDefault(emptyList())
+                android.util.Log.i("UDP-RDP","Control ready: ${s.localSocketAddress}; route=${route?.interfaceName ?: "LAN/USB"}; hardwareDecoders=${decoders.size}")
                 while(active.get() && epoch.get()==token && !s.isClosed) {
                     val p=DatagramPacket(b,b.size)
                     try { s.receive(p) } catch(_:SocketTimeoutException) { continue } catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50);continue }
@@ -393,7 +394,8 @@ class MainActivity:Activity() {
                     val from=InetSocketAddress(p.address,p.port)
                     if(from.address.isLoopbackAddress && !usb.isPeer(from))continue
                     if(route!=null && (from.address.hostAddress!=direct.peerAddress || !route.valid(from.address)))continue
-                    if(route==null && !from.address.isLoopbackAddress && direct.peerAddress==from.address.hostAddress && direct.validRoute(from.address.hostAddress ?: ""))continue
+                    // The P2P socket is address-bound. Never classify LAN by remote IP alone;
+                    // identical peer addresses can exist on separate interfaces.
                     val arrivedUs=System.nanoTime()/1000
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")

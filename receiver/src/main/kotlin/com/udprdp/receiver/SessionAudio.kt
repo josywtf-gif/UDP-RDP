@@ -139,6 +139,8 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,priva
             runCatching { t.setBufferSizeInFrames(AudioPlayoutBudget.TRACK_FRAMES) }
             audioTrackBuffer.set(t.bufferSizeInFrames);audioTrackPerformance.set(t.performanceMode)
             audioRateSupported.set(1)
+            // Report the actual HAL capacity; do not assume the requested low-latency buffer was applied.
+            if(t.performanceMode!=AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)Log.w("UDP-RDP","AudioTrack low-latency mode unavailable")
             val budget=AudioPlayoutBudget()
             val maximumTarget=t.bufferSizeInFrames.coerceAtLeast(1)
             val requestedThreshold=minOf(AudioPlayoutBudget.MIN_TARGET,maximumTarget)
