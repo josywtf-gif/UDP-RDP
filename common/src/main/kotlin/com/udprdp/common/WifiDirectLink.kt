@@ -76,9 +76,8 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     private var invited=false
     private var inviteAttempts=0
     private var nextInviteAt=0L
-    private var inviteScanPending=false
-    private var inviteScanSerial=0
-    private var peerRefreshes=0
+    private var inspectSerial=0
+    private var inspectPendingUntil=0L
     private var releasing=false
     private var deadline=0L
     private var peer:Tv?=null
@@ -150,7 +149,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             return
         }
         val now=SystemClock.elapsedRealtime()
-        if(connecting && now>=deadline){fail("Не удалось установить Wi-Fi Direct 5 ГГц");return}
+        if(connecting && now>=deadline){fail("Wi-Fi Direct: истекло время подключения (group=$groupName, invite=$inviteAttempts, frequency=$frequency, ip=${routeBinding?.local})");return}
         if(reserved && !busy && !inStream && !connecting && !releasing && now>=deadline){release();return}
         if(reserved && !inStream && !busy)inspect()
         if(!reserved && !busy && wanted && now>=scanAt) {
@@ -216,7 +215,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     private fun stopDiscovery() {
         val ch=channel ?: return
         val m=manager ?: return
-        epoch++;advertising=false;browsing=false
+        epoch++;inspectSerial++;inspectPendingUntil=0L;advertising=false;browsing=false
         runCatching { m.stopPeerDiscovery(ch,action()) }
         if(receiver)runCatching { m.clearLocalServices(ch,action()) }
         else runCatching { m.clearServiceRequests(ch,action()) }
@@ -274,11 +273,16 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
         val ch=channel ?: return
         val m=manager ?: return
         if(releasing)return
+        val now=SystemClock.elapsedRealtime()
+        if(now<inspectPendingUntil)return
+        inspectPendingUntil=now+1500L
+        val serial=++inspectSerial
         val gen=epoch
         runCatching { m.requestGroupInfo(ch) { group ->
-            if(gen!=epoch || releasing)return@requestGroupInfo
+            if(gen!=epoch || serial!=inspectSerial || channel!==ch || releasing)return@requestGroupInfo
+            inspectPendingUntil=0L
             if(group==null) {
-                if(inStream || (receiver && groupName!=null) || (!receiver && invited))lost()
+                if(inStream || (receiver && groupName!=null) || (!receiver && invited && !connecting))lost()
                 return@requestGroupInfo
             }
             val name=group.networkName.orEmpty()
@@ -291,6 +295,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                 }
                 if(groupName!=name)return@requestGroupInfo
             } else if(groupName!=name)return@requestGroupInfo
+            if(group.frequency<=0)return@requestGroupInfo
             if(!isFiveGhz(group.frequency)){
                 if(receiver && busy)lost() else fail("Wi-Fi Direct: группа не на 5 ГГц")
                 return@requestGroupInfo
@@ -299,55 +304,38 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             val address=route(group) ?: return@requestGroupInfo
             val iface=group.getInterface()
             val binding=routeBinding?.takeIf { it.local==address && it.interfaceName==iface } ?: P2pRoute(address,iface).also { routeBinding=it }
-            if(!binding.valid()) { fail("Wi-Fi Direct: конфликт подсетей или P2P недоступен");return@requestGroupInfo }
+            if(!binding.valid()) {
+                if(inStream || busy)lost()
+                return@requestGroupInfo // DHCP/route may still be settling; wait within the setup deadline.
+            }
             if(!receiver) {
                 if(!group.isGroupOwner){fail("Wi-Fi Direct: неверная роль группы");return@requestGroupInfo}
                 if(connecting && !invited && SystemClock.elapsedRealtime()>=nextInviteAt) {
                     val selected=peer ?: return@requestGroupInfo
-                    if(inviteScanPending)return@requestGroupInfo
-                    inviteScanPending=true
-                    val scan=++inviteScanSerial
-                    peerRefreshes++
-                    nextInviteAt=SystemClock.elapsedRealtime()+2000L
-                    // Creating an autonomous group can invalidate supplicant's peer cache.
-                    // Discover again on the formed group before attempting an invitation.
                     if(handshake==null)handshake=Discovery(app,false){tv->main.post { acceptBeacon(tv) }}.also { it.start(lan=false,directRoute=binding) }
                     val mac=selected.ip.removePrefix("p2p:")
-                    runCatching { m.discoverPeers(ch,action({},{
-                        Log.d(TAG,"Peer refresh before invite: $it")
-                    })) }
-                    main.postDelayed({
-                        if(gen==epoch && scan==inviteScanSerial && connecting && !invited && channel===ch) {
-                            runCatching { m.requestPeers(ch) { peers ->
-                                if(gen!=epoch || scan!=inviteScanSerial || !connecting || invited || channel!==ch)return@requestPeers
-                                inviteScanPending=false
-                                if(peers.deviceList.none { it.deviceAddress.equals(mac,true) } && peerRefreshes<3) {
-                                    Log.d(TAG,"Selected TV not yet present in P2P peer cache")
-                                    return@requestPeers
-                                }
-                                // Some TV stacks omit an already-discovered peer from a
-                                // refreshed list. Try the DNS-SD address after bounded refreshes.
-                                invited=true;inviteAttempts++
-                                val config=WifiP2pConfig().apply { deviceAddress=mac;groupOwnerIntent=15;wps.setup=WpsInfo.PBC }
-                                runCatching { m.connect(ch,config,action({},{
-                                    if(connecting && gen==epoch) {
-                                        if((it==WifiP2pManager.ERROR || it==WifiP2pManager.BUSY) && inviteAttempts<3) {
-                                            invited=false;nextInviteAt=SystemClock.elapsedRealtime()+2000L
-                                            Log.w(TAG,"P2P invite retry $inviteAttempts: $it")
-                                        } else fail("Wi-Fi Direct: системное приглашение не отправлено ($it)")
-                                    }
-                                })) }.onFailure { fail("Ошибка приглашения Wi-Fi Direct") }
-                            } }.onFailure { inviteScanPending=false }
-                            // Do not wait forever for a vendor requestPeers callback.
-                            main.postDelayed({if(gen==epoch && scan==inviteScanSerial && connecting)inviteScanPending=false},1500)
+                    invited=true;inviteAttempts++
+                    val attempt=inviteAttempts
+                    val config=WifiP2pConfig().apply { deviceAddress=mac;groupOwnerIntent=15;wps.setup=WpsInfo.PBC }
+                    Log.i(TAG,"Inviting selected TV: attempt=$attempt; frequency=$frequency")
+                    runCatching { m.connect(ch,config,action({
+                        if(gen==epoch && connecting)Log.i(TAG,"P2P invitation accepted by framework")
+                    },{
+                        if(gen==epoch && channel===ch && connecting && attempt==inviteAttempts) {
+                            if((it==WifiP2pManager.ERROR || it==WifiP2pManager.BUSY) && attempt<3) {
+                                // Only refresh peer discovery after a rejected invitation.
+                                invited=false;nextInviteAt=SystemClock.elapsedRealtime()+2000L
+                                runCatching { m.discoverPeers(ch,action()) }
+                                Log.w(TAG,"P2P invite retry $attempt: $it")
+                            } else fail("Wi-Fi Direct: системное приглашение не отправлено ($it)")
                         }
-                    },750)
+                    })) }.onFailure { fail("Ошибка приглашения Wi-Fi Direct") }
                 }
             } else if(!busy && handshake==null) {
                 m.requestConnectionInfo(ch) { info ->
                     if(gen!=epoch || busy || handshake!=null || !info.groupFormed || info.isGroupOwner || groupName!=name)return@requestConnectionInfo
                     val owner=info.groupOwnerAddress?.hostAddress ?: return@requestConnectionInfo
-                    if(!validRoute(owner)){fail("Wi-Fi Direct: конфликт маршрутов");return@requestConnectionInfo}
+                    if(!validRoute(owner))return@requestConnectionInfo
                     peerAddress=owner
                     handshake=Discovery(app,true).also {
                         it.quietWhen={ !receiverReady() }
@@ -356,7 +344,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
                     receiverChanged?.invoke()
                 }
             }
-        } }.onFailure { Log.w(TAG,"Group inspection",it) }
+        } }.onFailure { inspectPendingUntil=0L;Log.w(TAG,"Group inspection",it) }
     }
     fun routeFor(address:String?):P2pRoute? = routeBinding?.takeIf { !releasing && address!=null && peerAddress==address && validRoute(address) }
     fun validRoute(address:String):Boolean = runCatching {
@@ -416,7 +404,7 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
     }
     private fun clearGroup() {
         if(!receiver && groupName!=null && groupName==ownership.getString(ownedKey,null))ownership.edit().remove(ownedKey).apply()
-        groupName=null;connecting=false;invited=false;inviteAttempts=0;nextInviteAt=0L;inviteScanPending=false;inviteScanSerial++;peerRefreshes=0;releasing=false;inStream=false
+        groupName=null;connecting=false;invited=false;inviteAttempts=0;nextInviteAt=0L;inspectSerial++;inspectPendingUntil=0L;releasing=false;inStream=false
         peerAddress=null;peer=null;routeBinding=null;frequency=0;streamLost=null
     }
     private fun release() {
@@ -448,6 +436,12 @@ class WifiDirectLink private constructor(context:Context,private val receiver:Bo
             if(gen!=epoch || !releasing)return
             val attempt=++attempts
             if(attempt==13)Log.w(TAG,"Group teardown not yet confirmed: $owned; LAN and USB remain independent")
+            // A vendor can stop delivering callbacks on an old channel. Reset
+            // only our framework channel; never declare an unverified group gone.
+            if(attempt>1 && attempt-handledAttempt>=4 && channel!=null) {
+                Log.w(TAG,"Reopening P2P channel during teardown")
+                closeChannel();handledAttempt=attempt-1
+            }
             val currentChannel=channel ?: if(open())channel else null
             if(currentChannel!=null)runCatching {
                 manager.requestGroupInfo(currentChannel) { current ->
