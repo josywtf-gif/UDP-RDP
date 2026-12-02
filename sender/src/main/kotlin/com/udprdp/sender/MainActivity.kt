@@ -423,11 +423,12 @@ class MainActivity: Activity() {
         clickableCard(item,16) { if(control.isEnabled)control.performClick() }
         mirrorControlPress(item,control)
         item.full(row)
-        if(id in setOf("fit_display_resolution_v1","transmit_audio","tv_overlay","save_report")) {
+        if(id in setOf("fit_display_resolution_v1","transmit_audio","tv_overlay","save_report","wifi_direct")) {
             divider(item);art(item,meta.second,86)
             val note=when(id) {
                 "fit_display_resolution_v1" -> "Исходное разрешение и DPI восстанавливаются после завершения трансляции. Ориентация и яркость не меняются."
                 "transmit_audio" -> "Игровой звук передаётся вместе с изображением. Громкость смартфона не изменяется автоматически."
+                "wifi_direct" -> "Смартфон соединяется с телевизором напрямую. При выключении используется обычная локальная сеть."
                 "tv_overlay" -> "Показатели помогают оценить стабильность потока."
                 else -> "Отчёт помогает найти причины задержек и сбоев."
             }
@@ -454,6 +455,7 @@ class MainActivity: Activity() {
         "tv_balanced" -> "Адаптивно выравнивает отображение кадров на ТВ." to "frames"
         "tv_wifi_high" -> "Режим Wi-Fi повышенной производительности на поддерживаемых ТВ." to "network"
         "transmit_audio" -> "Передавать внутренний звук игры на телевизор." to "audio"
+        "wifi_direct" -> "Прямое соединение 5 ГГц без роутера." to "direct"
         "transport_v4" -> "RTP / UDP — обычный режим; TCP — только для диагностики." to "network"
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
@@ -669,7 +671,6 @@ class MainActivity: Activity() {
         header(appSettings,appOptions,"Настройки приложения","Версия " + Ui.version(this),"Назад") { showPage(0) }
         val playback=section(appOptions,"Трансляция","Звук, подключение и дисплей смартфона")
         wifiDirect=toggle(playback,"Wi-Fi Direct","wifi_direct",false)
-        playback.full(label("Прямое соединение 5 ГГц без роутера. При выключении используется обычная локальная сеть.",12f,mutedColor))
         wifiDirect.setOnCheckedChangeListener { _,checked ->
             prefs.edit().putBoolean("wifi_direct",checked).apply()
             found.clear()
