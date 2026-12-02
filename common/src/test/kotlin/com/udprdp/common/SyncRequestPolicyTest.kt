@@ -18,10 +18,11 @@ class SyncRequestPolicyTest {
         assertFalse(SyncRequestPolicy.transportReady(1160,1000,1100,true,false,true))
         assertFalse(SyncRequestPolicy.transportReady(1159,1000,1100,false,false,true))
         assertTrue(SyncRequestPolicy.transportReady(1160,1000,1100,false,false,true))
-        assertFalse(SyncRequestPolicy.transportReady(1249,1000,1100,false,true,true))
-        assertTrue(SyncRequestPolicy.transportReady(1250,1000,1100,false,true,true))
-        assertTrue(SyncRequestPolicy.allowed(1250,1000,1100,true,false,true,pressure=true))
-        assertFalse(SyncRequestPolicy.allowed(1250,1000,1100,true,true,true,pressure=true))
+        assertFalse(SyncRequestPolicy.transportReady(1449,1000,1100,false,true,true))
+        assertTrue(SyncRequestPolicy.transportReady(1450,1000,1100,false,true,true))
+        assertFalse(SyncRequestPolicy.allowed(1449,1000,1100,true,false,true,pressure=true))
+        assertTrue(SyncRequestPolicy.allowed(1450,1000,1100,true,false,true,pressure=true))
+        assertFalse(SyncRequestPolicy.allowed(1450,1000,1100,true,true,true,pressure=true))
     }
     @Test fun suppressesRemoteIdrStorm(){
         assertFalse(SyncRequestPolicy.allowed(1100,900,1000,false,false,true))

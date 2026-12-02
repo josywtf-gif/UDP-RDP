@@ -86,6 +86,10 @@ class PlaybackStabilityTest {
         assertFalse(loss.receiverPressure())
         assertTrue(loss.repairPressure())
         assertFalse(loss.copy(expired=1).receiverPressure())
+        assertFalse(loss.copy(lateFrames=5).repairPressure())
+        assertTrue(loss.copy(lateFrames=2).repairPressure())
+        assertTrue(loss.copy(lateFrames=5,repaired=8).repairPressure())
+        assertFalse(loss.copy(socketDrops=2).repairPressure())
     }
     @Test fun networkPressureAndFilmPhaseStayIndependent(){
         val clean=VideoLinkFeedback(1,1000,15,0,0,0,0,1,0,0)
