@@ -1,0 +1,44 @@
+package com.udprdp.common
+
+import java.io.*
+import java.net.*
+
+/** Only loopback endpoints are used: adbd opens these TCP services over USB. */
+object UsbTunnel {
+    const val HOST = "127.0.0.1"
+    const val CONTROL = 50004
+    const val AUDIO = 50005
+    const val VIDEO = 50006
+    const val BEACON = 1
+    const val DATAGRAM = 2
+    const val BUSY = 3
+    const val MAX_DATAGRAM = 4096
+    val loopback: InetAddress get() = InetAddress.getByName(HOST)
+    fun tcpListener(port: Int) = ServerSocket().apply {
+        reuseAddress = true; bind(InetSocketAddress(loopback, port), 1)
+    }
+    fun udp(port: Int = 0) = DatagramSocket(null).apply {
+        bind(InetSocketAddress(loopback, port)); soTimeout = 250
+    }
+    fun prepare(socket: Socket) {
+        socket.tcpNoDelay = true
+        socket.sendBufferSize = 32 * 1024
+        socket.receiveBufferSize = 32 * 1024
+    }
+    data class Message(val type: Int, val bytes: ByteArray)
+    fun read(input: DataInputStream): Message {
+        val type = input.readUnsignedByte()
+        val n = input.readUnsignedShort()
+        require(type in BEACON..BUSY && n <= MAX_DATAGRAM)
+        val b = ByteArray(n); input.readFully(b)
+        return Message(type, b)
+    }
+    fun write(output: DataOutputStream, type: Int, data: ByteArray, length: Int = data.size) {
+        require(type in BEACON..BUSY && length in 0..minOf(data.size, MAX_DATAGRAM))
+        // One contiguous write avoids three separate ADB round trips per datagram.
+        val packet = ByteArray(length+3)
+        packet[0] = type.toByte(); packet[1] = (length shr 8).toByte(); packet[2] = length.toByte()
+        data.copyInto(packet, 3, 0, length)
+        synchronized(output) { output.write(packet) }
+    }
+}

@@ -1,0 +1,173 @@
+package com.udprdp.sender
+
+import android.os.SystemClock
+import android.util.Log
+import com.udprdp.common.*
+import java.io.*
+import java.net.*
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+
+/** adbd forwards the TV's three logical streams to loopback only. The encoder,
+ * negotiation, audio capture and normal Wi-Fi sockets remain unchanged. */
+internal object UsbSenderBridge {
+    private var foreground = false
+    private var retained = false
+    private var lease = 0L
+    @Volatile private var runner: Runner? = null
+
+    @Synchronized fun activity(visible: Boolean) { foreground = visible; reconcile() }
+    @Synchronized fun stream(active: Boolean):Long { lease++;retained = active;reconcile();return lease }
+    @Synchronized fun release(token:Long) { if(lease==token){lease++;retained=false;reconcile()} }
+
+    private fun reconcile() {
+        if (foreground || retained) {
+            if (runner == null) runner = Runner().also { it.start() }
+        } else {
+            val old = runner; runner = null; old?.close()
+        }
+    }
+
+    fun availableTv(): Tv? {
+        val r = runner ?: return null
+        val tv = r.tv ?: return null
+        return tv.takeIf { SystemClock.elapsedRealtime() - r.lastBeacon < 2500L }
+    }
+
+    fun connected(): Boolean = runner?.controlConnected == true
+
+    private class Runner : Closeable {
+        private val alive = AtomicBoolean(true)
+        private val resources = ConcurrentHashMap.newKeySet<Closeable>()
+        @Volatile var tv: Tv? = null
+        @Volatile var lastBeacon = 0L
+        @Volatile var controlConnected = false
+
+        private fun <T : Closeable> track(c: T): T {
+            resources.add(c)
+            if (!alive.get()) { forget(c); throw EOFException() }
+            return c
+        }
+        private fun forget(c: Closeable) { resources.remove(c); runCatching { c.close() } }
+        fun start() {
+            listen(UsbTunnel.CONTROL, ::control)
+            listen(UsbTunnel.AUDIO, ::audio)
+            listen(UsbTunnel.VIDEO, ::video)
+        }
+        private fun listen(port: Int, handler: (Socket) -> Unit) {
+            thread(name = "usb-listen-$port", isDaemon = true) {
+                while (alive.get()) {
+                    try {
+                        val server = track(UsbTunnel.tcpListener(port))
+                        try {
+                            while (alive.get()) {
+                                val remote = track(server.accept())
+                                try { UsbTunnel.prepare(remote); handler(remote) }
+                                catch (e: Exception) {
+                                    if (alive.get()) Log.d("UDP-RDP", "USB channel $port closed: "+e.message)
+                                } finally { forget(remote) }
+                            }
+                        } finally { forget(server) }
+                    } catch (e: Exception) {
+                        if (alive.get()) { Log.w("UDP-RDP", "USB listener $port", e); Thread.sleep(500) }
+                    }
+                }
+            }
+        }
+
+        private fun control(remote: Socket) {
+            val udp = track(UsbTunnel.udp(Wire.CONTROL))
+            val input = DataInputStream(remote.getInputStream())
+            val output = DataOutputStream(remote.getOutputStream())
+            val peer = java.util.concurrent.atomic.AtomicReference<InetSocketAddress?>()
+            val open = AtomicBoolean(true)
+            controlConnected = true
+            val reader = thread(name = "usb-control-read", isDaemon = true) {
+                try {
+                    while (alive.get() && open.get()) {
+                        val m = UsbTunnel.read(input)
+                        when (m.type) {
+                            UsbTunnel.BEACON -> {
+                                val name = m.bytes.toString(Charsets.UTF_8).take(120)
+                                if (name.isNotBlank()) {
+                                    tv = Tv(name, "ADB USB", UsbTunnel.HOST)
+                                    lastBeacon = SystemClock.elapsedRealtime()
+                                }
+                            }
+                            UsbTunnel.BUSY -> { tv = null; lastBeacon = 0L }
+                            UsbTunnel.DATAGRAM -> peer.get()?.let {
+                                if (m.bytes.isNotEmpty()) Wire.send(udp, it.address, it.port, m.bytes)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally { open.set(false); forget(udp); forget(remote) }
+            }
+            try {
+                val b = ByteArray(UsbTunnel.MAX_DATAGRAM)
+                val p = DatagramPacket(b, b.size)
+                while (alive.get() && open.get()) {
+                    p.length = b.size
+                    try { udp.receive(p) } catch (_: SocketTimeoutException) { continue }
+                    if (!p.address.isLoopbackAddress) continue
+                    val j = Wire.parse(b, p.length) ?: continue
+                    if (j.optString("type") !in listOf("capabilities","start","probe","stop")) continue
+                    peer.set(InetSocketAddress(p.address, p.port))
+                    UsbTunnel.write(output, UsbTunnel.DATAGRAM, b, p.length)
+                }
+            } finally {
+                open.set(false); controlConnected = false; tv = null; lastBeacon = 0
+                forget(udp); forget(remote); reader.join(500)
+            }
+        }
+
+        /** A remote EOF cancels the UDP receive/accept even with no game audio or video. */
+        private fun watchRemote(remote: Socket, local: Closeable) = thread(name = "usb-channel-watch", isDaemon = true) {
+            try { while (remote.getInputStream().read() != -1) {} }
+            catch (_: Exception) {}
+            finally { forget(local); forget(remote) }
+        }
+
+        private fun audio(remote: Socket) {
+            val udp = track(UsbTunnel.udp(Wire.AUDIO))
+            val watcher = watchRemote(remote, udp)
+            try {
+                val out = DataOutputStream(remote.getOutputStream())
+                val bytes = ByteArray(UsbTunnel.MAX_DATAGRAM)
+                val packet = DatagramPacket(bytes, bytes.size)
+                while (alive.get() && !remote.isClosed) {
+                    packet.length = bytes.size
+                    try { udp.receive(packet) } catch (_: SocketTimeoutException) { continue }
+                    if (packet.address.isLoopbackAddress) UsbTunnel.write(out, UsbTunnel.DATAGRAM, bytes, packet.length)
+                }
+            } finally { forget(udp); forget(remote); watcher.join(500) }
+        }
+
+        private fun video(remote: Socket) {
+            // The existing native TCP encoder connects here. One native
+            // connection per ADB stream; decoder generations never mix.
+            val server = track(UsbTunnel.tcpListener(Wire.VIDEO))
+            val watcher = watchRemote(remote, server)
+            try {
+                val local = track(server.accept())
+                try {
+                    UsbTunnel.prepare(local);local.soTimeout=250
+                    val input = local.getInputStream()
+                    val output = remote.getOutputStream()
+                    val buffer = ByteArray(16 * 1024)
+                    while (alive.get() && !remote.isClosed) {
+                        val n = try { input.read(buffer) } catch (_: SocketTimeoutException) { continue }
+                        if (n < 0) break
+                        output.write(buffer, 0, n)
+                    }
+                } finally { forget(local) }
+            } finally { forget(server); forget(remote); watcher.join(500) }
+        }
+        override fun close() {
+            if (!alive.compareAndSet(true, false)) return
+            tv = null; controlConnected = false
+            resources.toList().forEach(::forget)
+        }
+    }
+}

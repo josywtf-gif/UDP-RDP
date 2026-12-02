@@ -84,3 +84,15 @@ Unused automatic bitrate/resolution policy classes and their obsolete tests were
 - Recover once per unhealthy epoch after 900 ms of continuous age >=400 ms (or the existing 2.5 s at >=250 ms), with startup grace and cooldown unchanged. Ten seconds of real healthy pictures, not idle time, re-arms recovery. During a persistent-age restart only, request hardware operating-rate headroom if the codec advertises support; fall back to nominal hints if rejected. Preset FPS, size and bitrate stay fixed.
 - Retry outstanding sync requests after 350 ms and receiver key requests after 250 ms on Native UDP; retain emergency and normal unsolicited IDR throttles. Fast native feedback owns network recovery.
 - Add aggregate async callback-to-drain measurements to schema 17. Keep synchronous/async preference, the encoder FPS limiter, FEC, audio, Wire version and signing unchanged. Physical device validation is still required.
+
+## ADB USB (экспериментальный проводной транспорт)
+
+1. Установите одинаковую актуальную версию отправителя и приёмника. Откройте обе программы.
+2. На смартфоне включите «Отладка по USB» в параметрах разработчика. Соедините смартфон и телевизор USB-кабелем с поддержкой передачи данных.
+3. Разрешите приложению приёмника доступ к USB на телевизоре, если Android запросит его. На смартфоне подтвердите системный запрос RSA-авторизации ADB только для доверенного телевизора.
+4. На смартфоне откройте «Настройки → Способ подключения → ADB USB». После появления телевизора нажмите «Старт» и подтвердите захват экрана.
+5. Для возврата к Wi-Fi или Wi-Fi Direct остановите поток и выберите нужный способ. Кабель можно оставить подключённым.
+
+ТВ работает как USB-хост. На смартфоне adbd подключается только к трём TCP-службам приложения на loopback (50004–50006). Видео использует существующий нативный TCP-транспорт, управление и Opus сохраняют форматы приложения, FEC для USB не используется. При активной трансляции объявления о доступности приёмника приостанавливаются. Никакие команды ADB shell не исполняются; доступ к экрану остаётся под контролем системного MediaProjection.
+
+ADB USB требует доступного приложению интерфейса USB Host на ТВ и отладки USB на смартфоне; совместимость зависит от прошивки, кабеля и модели. Если проводной режим недоступен, обычные беспроводные режимы остаются доступны. На практике задержка и стабильность USB требуют замеров на реальных устройствах. После использования можно отозвать авторизацию USB и отключить отладку.

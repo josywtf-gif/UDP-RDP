@@ -95,6 +95,16 @@ internal class SettingArt(context:Context, private val kind:String):View(context
         }
         c.restore()
     }
+    private fun usb(c:Canvas,x:Float,y:Float) {
+        line(c,x,y+21,x+33,y-12,mint,3f)
+        line(c,x+12,y+9,x+5,y+2,mint,2.4f)
+        line(c,x+5,y+2,x+5,y-9,mint,2.4f)
+        round(c,x+1,y-13,8f,8f,1f,mint)
+        line(c,x+22,y-1,x+32,y-1,mint,2.4f)
+        line(c,x+32,y-1,x+40,y-9,mint,2.4f)
+        dot(c,x+40,y-9,3.8f,mint);dot(c,x,y+21,4.2f,mint)
+        poly(c,mint,x+33,y-20,x+43,y-22,x+41,y-12)
+    }
     override fun onDraw(c:Canvas) {
         super.onDraw(c)
         val compact=width<=height*1.25f
@@ -106,7 +116,8 @@ internal class SettingArt(context:Context, private val kind:String):View(context
                 "audio" -> speaker(c,18f,23f)
                 "report" -> document(c,19f,13f)
                 "screen" -> phone(c,25f,11f,true)
-                "network","direct" -> wifi(c,40f,61f)
+                "network","direct","lan" -> wifi(c,40f,61f)
+                "usb" -> usb(c,19f,41f)
                 "speed" -> {poly(c,mint,44f,9f,19f,46f,35f,46f,29f,75f,62f,34f,45f,34f)}
                 "frames","quality","stats" -> {c.save();c.translate(7f,22f);c.scale(.65f,.65f);tv(c,0f,0f,kind=="stats");c.restore()}
                 else -> chip(c,21f,23f)
@@ -115,6 +126,8 @@ internal class SettingArt(context:Context, private val kind:String):View(context
             when(kind) {
                 "screen" -> { phone(c,18f,10f,true);gamepad(c,52f,53f);arrow(c,53f,37f,105f);tv(c,111f,8f) }
                 "audio" -> {phone(c,18f,10f,false);speaker(c,60f,21f);tv(c,111f,8f)}
+                "lan" -> {phone(c,12f,10f,false);tv(c,111f,8f);round(c,57f,46f,39f,13f,4f,grey);wifi(c,77f,42f,.64f);for(i in 0..2)dot(c,66f+i*8,53f,1.8f,mint)}
+                "usb" -> {phone(c,18f,10f,false);tv(c,111f,8f);line(c,48f,48f,60f,48f,mint,3f);line(c,60f,48f,60f,64f,mint,3f);line(c,60f,64f,103f,64f,mint,3f);line(c,103f,64f,103f,48f,mint,3f);line(c,103f,48f,111f,48f,mint,3f);c.save();c.translate(66f,28f);c.scale(.65f,.65f);usb(c,0f,0f);c.restore()}
                 "direct" -> {phone(c,18f,10f,false);wifi(c,79f,43f,.84f);tv(c,111f,8f)
                     p.style=Paint.Style.FILL;p.color=mint;p.textSize=10f;p.textAlign=Paint.Align.CENTER
                     c.drawText("5 ГГц",79f,61f,p);p.textAlign=Paint.Align.LEFT}
