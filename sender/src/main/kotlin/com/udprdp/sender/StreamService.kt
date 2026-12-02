@@ -506,9 +506,9 @@ class StreamService:Service() {
                     val metrics=resources.displayMetrics
                     val bounds=if(Build.VERSION.SDK_INT>=30) getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds else android.graphics.Rect(0,0,metrics.widthPixels,metrics.heightPixels)
                     host=InetAddress.getByName(i.getStringExtra("ip"))
-                    if(!usbSession && directRoute==null) {
-                        lanRoute=lanRoute?.takeIf { it.valid(host) } ?: LanRoute.find(this,host) ?: error("Wi-Fi: не найден локальный маршрут к телевизору")
-                        sessionReport?.noteEncoder("LAN interface=${lanRoute?.interfaceName}; local=${lanRoute?.local}; target=$host",generation)
+                    if(!usbSession) {
+                        check(mediaRoute()?.valid(host)==true) { "Проверенный сетевой маршрут потерян; подключитесь повторно" }
+                        if(directRoute==null)sessionReport?.noteEncoder("LAN interface=${lanRoute?.interfaceName}; local=${lanRoute?.local}; target=$host",generation)
                     }
                     control=Wire.socket(route=mediaRoute(),peer=host).apply { soTimeout=10 }
                     if(i.getStringExtra("transport")=="legacy") video=Wire.socket(route=mediaRoute(),peer=host).apply { sendBufferSize=512*1024 }

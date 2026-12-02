@@ -58,7 +58,7 @@ class P2pRoute(val local: Inet4Address, val interfaceName: String) {
 // ConnectivityManager exposes client networks; tethering downstream interfaces
 // may not be represented as Networks. Only consider LAN-like NICs.
 object LanRoute {
-    private fun isLanInterface(name:String):Boolean =
+    internal fun isLanInterface(name:String):Boolean =
         Regex("(?i)(wlan|swlan|wifi|ap|softap|sap|eth|en)[a-z0-9_.-]*").matches(name) &&
             !name.contains("p2p",true)
 

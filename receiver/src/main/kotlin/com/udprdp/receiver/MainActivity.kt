@@ -399,10 +399,11 @@ class MainActivity:Activity() {
                     try { s.receive(p) } catch(_:SocketTimeoutException) { continue } catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50);continue }
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
+                    val established=sessionControl===s && peer==from
                     when(slot.kind) {
                         ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from))continue
-                        ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || !route.valid(from.address))continue
-                        ControlKind.DIRECT -> if(route==null || from.address.hostAddress!=direct.peerAddress || !route.valid(from.address))continue
+                        ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address)))continue
+                        ControlKind.DIRECT -> if(route==null || from.address.hostAddress!=direct.peerAddress || (!established && !route.valid(from.address)))continue
                     }
                     val arrivedUs=System.nanoTime()/1000
                     if(slot.kind!=ControlKind.USB && j.optString("type")=="ready") {
