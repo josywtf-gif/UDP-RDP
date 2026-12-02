@@ -488,6 +488,7 @@ class MainActivity:Activity() {
         if(session!=null && (session!=id || peer!=from || sessionControl!==socket)) return
         if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
         if(j.optString("type")!="start") return
+        if(kind==ControlKind.LAN && j.optString("connection",kind.tag)!=kind.tag)return
         val next=StreamSpec.from(j) ?: return
         val now=SystemClock.elapsedRealtime()
         if(session==null) {

@@ -160,7 +160,7 @@ class StreamService:Service() {
     private var wantedW=0; private var wantedH=0
     private var configurationSerial=0
     private var networkReady=false
-    private var controlStarted=false
+    @Volatile private var controlStarted=false
     @Volatile private var attachedGeneration=0
     @Volatile private var attachedAtMs=0L
     private var startupRetried=false
@@ -240,8 +240,13 @@ class StreamService:Service() {
         available.forEach { modes.put(it.mode.json()) }
         val query=Wire.control("capabilities",session,org.json.JSONObject().put("wire",Wire.VERSION)
             .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("connection",connectionKind()).put("modes",modes))
-        Wire.socket(route=mediaRoute(),peer=target).use { socket ->
-            if(!usbSession)sessionReport?.noteEncoder("Capabilities socket: ${socket.localSocketAddress}; interface=${mediaRoute()?.interfaceName}",generation)
+        // Initial LAN negotiation uses the same endpoint as ready and START.
+        // During rotation the control worker already owns receive(), so use a
+        // temporary socket for renegotiation. USB retains its existing path.
+        val shared=if(!usbSession && !controlStarted) requireNotNull(control) else null
+        val socket=shared ?: Wire.socket(route=mediaRoute(),peer=target)
+        try {
+            if(!usbSession)sessionReport?.noteEncoder("Capabilities socket: ${socket.localSocketAddress}; interface=${mediaRoute()?.interfaceName}; shared=${shared!=null}",generation)
             socket.soTimeout=120
             val buffer=ByteArray(4096)
             val deadline=SystemClock.elapsedRealtime()+(if(usbSession)6000L else 4500L)
@@ -287,6 +292,9 @@ class StreamService:Service() {
             }
             sessionReport?.noteEncoder("Capabilities timeout: target=$target:${Wire.CONTROL}; requests=$requests; received=$received; wrongEndpoint=$wrongEndpoint; rejected=$rejected; sendErrors=$sendErrors; busy=$busyReplies; connection=${connectionKind()}; bytes=${query.size}",generation)
             if(busyReplies>0)error("Телевизор занят предыдущей трансляцией. Завершите её и повторите подключение.")
+        } finally {
+            if(shared==null)socket.close()
+            else if(!socket.isClosed)socket.soTimeout=10
         }
         error("ТВ не ответил на запрос видеорежимов. Проверьте подключение и одинаковую версию UDP-RDP на обоих устройствах.")
     }
@@ -421,7 +429,11 @@ class StreamService:Service() {
                                 ?: error("Wi-Fi: не найден локальный маршрут к телевизору")
                             val route=requireNotNull(mediaRoute())
                             sessionReport?.noteEncoder("Wireless preflight: "+route.interfaceName+"; local="+route.local+"; target="+host,0)
-                            checkWirelessReady(requireNotNull(host),route)
+                            session=UUID.randomUUID().toString()
+                            val socket=Wire.socket(route=route,peer=host)
+                            control=socket
+                            sessionReport?.noteEncoder("LAN control endpoint: ${socket.localSocketAddress}; session=$session",0)
+                            checkWirelessReady(requireNotNull(host),socket)
                             sessionReport?.noteEncoder("Wireless preflight: confirmed",0)
                             main.post { if(active.get())prepareDisplay(i) }
                         } catch(e:Exception) {
@@ -434,28 +446,40 @@ class StreamService:Service() {
         }
         return START_NOT_STICKY
     }
-    private fun checkWirelessReady(target:InetAddress,route:LocalRoute) {
-        val id=UUID.randomUUID().toString()
+    private fun checkWirelessReady(target:InetAddress,socket:DatagramSocket) {
         val kind=connectionKind()
-        val query=Wire.control("ready",id,org.json.JSONObject().put("wire",Wire.VERSION).put("connection",kind))
-        Wire.socket(route=route,peer=target).use { socket ->
-            socket.soTimeout=250
-            val deadline=SystemClock.elapsedRealtime()+3000L
-            val data=ByteArray(1024)
+        val query=Wire.control("ready",session,org.json.JSONObject().put("wire",Wire.VERSION).put("connection",kind))
+        socket.soTimeout=250
+        val deadline=SystemClock.elapsedRealtime()+3000L
+        val data=ByteArray(1024)
+        var requests=0
+        var busyReplies=0
+        var lastSend=0L
+        try {
             while(active.get() && SystemClock.elapsedRealtime()<deadline) {
-                Wire.send(socket,target,Wire.CONTROL,query)
+                val now=SystemClock.elapsedRealtime()
+                if(lastSend==0L || now-lastSend>=250L) {
+                    Wire.send(socket,target,Wire.CONTROL,query)
+                    requests++;lastSend=now
+                }
                 val packet=DatagramPacket(data,data.size)
                 try { socket.receive(packet) } catch(_:SocketTimeoutException) { continue }
                 if(packet.address!=target || packet.port!=Wire.CONTROL)continue
                 val reply=Wire.parse(data,packet.length) ?: continue
-                if(reply.optString("type")!="readyAck" || reply.optString("session")!=id || reply.optString("connection")!=kind)continue
+                if(reply.optString("type")!="readyAck" || reply.optString("session")!=session || reply.optString("connection")!=kind)continue
                 when(reply.optString("status")) {
                     "ok" -> if(reply.optInt("wire")==Wire.VERSION)return
-                    "busy" -> error("Телевизор занят предыдущей трансляцией")
+                    // A previous session may still be releasing its resources.
+                    // Retry at the normal cadence, without taking over its slot.
+                    "busy" -> busyReplies++
                     "incompatible" -> error("Обновите UDP-RDP на обоих устройствах")
                 }
             }
+        } finally {
+            if(!socket.isClosed)socket.soTimeout=10
+            sessionReport?.noteEncoder("LAN ready: requests=$requests; busy=$busyReplies; endpoint=${socket.localSocketAddress}",0)
         }
+        if(busyReplies>0)error("Телевизор занят предыдущей трансляцией. Завершите её и повторите подключение.")
         error("Нет ответа управляющего канала $kind. Проверьте сеть и обновите оба приложения.")
     }
     private fun prepareDisplay(i:Intent) {
@@ -483,7 +507,8 @@ class StreamService:Service() {
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true))
-                    session=UUID.randomUUID().toString();remoteAudioFec=false;remoteAudioOpus=false;remoteAudioNegotiated=false
+                    if(usbSession)session=UUID.randomUUID().toString()
+                    remoteAudioFec=false;remoteAudioOpus=false;remoteAudioNegotiated=false
                     endReason="Остановка на смартфоне / завершение сервиса"
                     if(sessionReport==null)sessionReport=if(i.getBooleanExtra("saveReport",true)) runCatching { SessionReport.open(this,i) }.onFailure {
                         android.util.Log.e("UDP-RDP","Could not create session report",it)
@@ -503,7 +528,8 @@ class StreamService:Service() {
                         check(mediaRoute()?.valid(host)==true) { "Проверенный сетевой маршрут потерян; подключитесь повторно" }
                         sessionReport?.noteEncoder("LAN interface=${lanRoute?.interfaceName}; local=${lanRoute?.local}; target=$host",generation)
                     }
-                    control=Wire.socket(route=mediaRoute(),peer=host).apply { soTimeout=10 }
+                    if(usbSession)control=Wire.socket(route=mediaRoute(),peer=host).apply { soTimeout=10 }
+                    else check(control?.isClosed==false && session.isNotBlank()) { "Управляющий канал Wi-Fi не подготовлен" }
                     if(i.getStringExtra("transport")=="legacy") video=Wire.socket(route=mediaRoute(),peer=host).apply { sendBufferSize=512*1024 }
                     if(active.get()) {
                         networkReady=true
