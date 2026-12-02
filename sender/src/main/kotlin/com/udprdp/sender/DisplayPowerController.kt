@@ -148,8 +148,8 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
     private fun fail(message:String) {
         close();onError(message)
     }
-    fun close() {
-        if(closed)return
+    fun close(onRestored:((Boolean)->Unit)?=null) {
+        if(closed){onRestored?.invoke(false);return}
         closed=true;wanted=false;ready=false;prepared=null
         main.removeCallbacks(timeout);main.removeCallbacks(reapply);main.removeCallbacks(verify)
         runCatching { manager.unregisterDisplayListener(displayListener) }
@@ -157,11 +157,13 @@ internal class DisplayPowerController(context:Context, private val onApplied:(Bo
         val remove=bound
         remote=null
         worker.execute {
-            if(service!=null) {
-                val restored=runCatching { service.restoreConsole(token) }.getOrDefault(false)
-                if(!restored)android.util.Log.e("UDP-RDP","Console restore failed; retry on UserService destroy")
-            }
+            val restored=if(service!=null) {
+                val first=runCatching { service.restoreConsole(token) }.getOrDefault(false)
+                first || runCatching { service.restoreConsole(token) }.getOrDefault(false)
+            } else !remove
+            if(!restored)android.util.Log.e("UDP-RDP","Console restore failed; retry on UserService destroy")
             if(remove)runCatching { Shizuku.unbindUserService(args,connection,true) }
+            if(onRestored!=null)main.post { onRestored(restored) }
         }
         worker.shutdown()
     }

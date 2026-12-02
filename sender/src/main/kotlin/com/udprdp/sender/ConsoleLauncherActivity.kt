@@ -199,6 +199,9 @@ class ConsoleLauncherActivity:Activity() {
                 startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_POWER_SET).putExtra("screenOff",!StreamService.screenOffWanted))
         }
         footer.addView(displayButton,LinearLayout.LayoutParams(-2,dp(48)).apply { rightMargin=dp(8) })
+        footer.addView(action("Меню") {
+            if(StreamService.running && StreamService.screenControlEnabled)startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action","open"))
+        },LinearLayout.LayoutParams(-2,dp(48)).apply { rightMargin=dp(8) })
         footer.addView(action("Завершить") { confirmStop() },LinearLayout.LayoutParams(-2,dp(48)))
         root.addView(footer,LinearLayout.LayoutParams(-1,-2))
         setContentView(root)

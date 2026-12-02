@@ -24,6 +24,20 @@ class GamepadHomeService:AccessibilityService() {
     private var homeClasses=emptySet<String>()
     private var ignoreHomeUntil=0L
     private var lastOpen=0L
+    private var heldKey=0
+    private var heldDevice=0
+    private var heldLong=false
+    private val menuKeys=mutableSetOf<Int>()
+    private fun menu(action:String) {
+        if(consoleActive())runCatching { startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action",action)) }
+    }
+    private val longHome=Runnable {
+        if(heldKey!=0 && consoleActive()) {
+            heldLong=true;main.removeCallbacks(open);ignoreHomeUntil=SystemClock.elapsedRealtime()+1200L
+            menu("open")
+        }
+    }
+    private fun clearHeld() { main.removeCallbacks(longHome);heldKey=0;heldLong=false;menuKeys.clear() }
     private fun consoleActive()=StreamService.running && StreamService.screenControlEnabled
     private val open=Runnable {
         val now=SystemClock.elapsedRealtime()
@@ -38,7 +52,7 @@ class GamepadHomeService:AccessibilityService() {
         configure(StreamService.screenControlEnabled)
     }
     private fun configure(active:Boolean) {
-        main.removeCallbacks(open)
+        main.removeCallbacks(open);clearHeld()
         ignoreHomeUntil=0L;lastOpen=0L
         homePackage=null;homeClasses=emptySet()
         if(active) {
@@ -61,25 +75,56 @@ class GamepadHomeService:AccessibilityService() {
         serviceInfo=info
     }
     override fun onKeyEvent(event:KeyEvent):Boolean {
-        if(consoleActive() && event.action==KeyEvent.ACTION_UP &&
-            (event.keyCode==KeyEvent.KEYCODE_BUTTON_MODE || event.keyCode==KeyEvent.KEYCODE_HOME)) {
-            val device=event.device
-            if(device!=null && (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK))) {
-                main.removeCallbacks(open);main.postDelayed(open,220)
+        val key=event.keyCode
+        val device=event.device
+        val pad=device!=null && (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK))
+        if(pad && event.action==KeyEvent.ACTION_UP && menuKeys.remove(key))return true
+        if(!consoleActive())return false
+        if(pad && StreamService.consoleMenuId>0L) {
+            val action=when(key) {
+                KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_LEFT -> "up"
+                KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_RIGHT -> "down"
+                KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> "select"
+                KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BACK -> "cancel"
+                else -> null
+            }
+            if(action!=null && event.action==KeyEvent.ACTION_DOWN) {
+                menuKeys.add(key)
+                if(event.repeatCount==0)menu(action)
+                return true
             }
         }
-        // Android and games still receive their original key event.
+        if(key==KeyEvent.KEYCODE_HOME || (pad && key==KeyEvent.KEYCODE_BUTTON_MODE)) {
+            if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) {
+                heldKey=key;heldDevice=event.deviceId;heldLong=false
+                main.removeCallbacks(open);main.removeCallbacks(longHome);main.postDelayed(longHome,700L)
+            } else if(event.action==KeyEvent.ACTION_UP) {
+                val tracked=heldKey==key && heldDevice==event.deviceId
+                val wasLong=tracked && (heldLong || event.eventTime-event.downTime>=700L)
+                val sent=tracked && heldLong
+                main.removeCallbacks(longHome);heldKey=0;heldLong=false
+                if(!event.isCanceled) {
+                    if(wasLong) {
+                        main.removeCallbacks(open);ignoreHomeUntil=SystemClock.elapsedRealtime()+1200L
+                        if(!sent)menu("open")
+                    } else if((pad || (tracked && key==KeyEvent.KEYCODE_HOME)) && StreamService.consoleMenuId==0L) {
+                        main.removeCallbacks(open);main.postDelayed(open,220L)
+                    }
+                }
+            }
+        }
+        // Never consume the actual Home key.
         return false
     }
     override fun onAccessibilityEvent(event:AccessibilityEvent?) {
         if(event==null || !consoleActive() || event.eventType!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)return
-        if(SystemClock.elapsedRealtime()<ignoreHomeUntil)return
+        if(heldKey!=0 || StreamService.consoleMenuId>0L || SystemClock.elapsedRealtime()<ignoreHomeUntil)return
         val pkg=homePackage ?: return
         if(event.packageName?.toString()!=pkg || event.className?.toString() !in homeClasses)return
         // A normal Home gesture has already opened the system launcher.
         // Launch our separate activity without intercepting the gesture.
         main.removeCallbacks(open);main.postDelayed(open,150L)
     }
-    override fun onInterrupt() { main.removeCallbacks(open) }
-    override fun onDestroy() { main.removeCallbacks(open);if(instance===this)instance=null;super.onDestroy() }
+    override fun onInterrupt() { main.removeCallbacks(open);clearHeld() }
+    override fun onDestroy() { main.removeCallbacks(open);clearHeld();if(instance===this)instance=null;super.onDestroy() }
 }

@@ -651,7 +651,7 @@ class MainActivity: Activity() {
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         screenOff = toggle(playback, "Режим консоли", "console_mode_v1", false)
         screenOff.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. Для кнопки Home смартфона и геймпада разрешите службу UDP-RDP. Системный лаунчер не заменяется. Не блокируйте смартфон кнопкой питания.",12f,mutedColor))
+        playback.full(label("Android 15+ · Требуется Shizuku. Для кнопки Home смартфона и геймпада разрешите службу UDP-RDP. Удержание Home совместимого геймпада открывает меню на ТВ. Системный лаунчер не заменяется. Не блокируйте смартфон кнопкой питания.",12f,mutedColor))
         playback.full(button("Настроить кнопку Home") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         screenOff.setOnCheckedChangeListener { _, checked ->
@@ -771,7 +771,10 @@ class MainActivity: Activity() {
     private fun refreshConnection() {
         if (!::devices.isInitialized || !::settingsNotice.isInitialized) return
         val running=StreamService.running
-        if(::screenOff.isInitialized)screenOff.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
+        if(::screenOff.isInitialized) {
+            if(screenOff.isChecked && !prefs.getBoolean("console_mode_v1",false))screenOff.isChecked=false
+            screenOff.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
+        }
         if(::libraryButton.isInitialized)libraryButton.visibility=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
         if(::displayButton.isInitialized) {
             val visible=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
@@ -901,7 +904,7 @@ class MainActivity: Activity() {
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
             .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
-            .putBoolean("save_report",saveReport.isChecked).putBoolean("console_mode_v1",screenOff.isChecked).apply()
+            .putBoolean("save_report",saveReport.isChecked).apply()
     }
     private fun begin(address:String) {
         if(StreamService.running || captureRequested || pendingUntil > SystemClock.elapsedRealtime()) { Toast.makeText(this,"Сначала завершите текущее подключение",Toast.LENGTH_SHORT).show(); return }
@@ -941,6 +944,7 @@ class MainActivity: Activity() {
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address)
             .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(screenOff.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
+            .putExtra("normalShortEdge",StreamResolution.entries[resolution.selectedItemPosition].shortEdge)
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)

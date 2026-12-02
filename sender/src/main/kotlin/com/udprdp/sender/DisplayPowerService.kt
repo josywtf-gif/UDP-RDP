@@ -98,7 +98,9 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         val dpiOk=wm("density",snapshot.density)!=null
         val fixedOk=wm("fixed-to-user-rotation",snapshot.fixed)!=null
         val rotationOk=wm("user-rotation",*snapshot.rotation.toTypedArray())!=null
-        if(sizeOk && dpiOk && fixedOk && rotationOk)original=null
+        val sizeRestored=wm("size")?.let { value(it,"Override size:") ?: "reset" }==snapshot.size
+        val densityRestored=wm("density")?.let { value(it,"Override density:") ?: "reset" }==snapshot.density
+        if(sizeOk && dpiOk && fixedOk && rotationOk && sizeRestored && densityRestored)original=null
         else Log.e("UDP-RDP","Console display restoration incomplete")
         return displayOk && original==null
     }
