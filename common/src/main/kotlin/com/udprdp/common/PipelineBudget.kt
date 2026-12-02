@@ -14,6 +14,12 @@ class PipelineBudget(fps:Int) {
     val recoveryWindowNs=180_000_000L
     fun recoverySendAgeLimit(key:Boolean,recovering:Boolean):Long =
         if(!key && recovering)120_000_000L else sendAgeLimit(key)
+    // Queue age consumes the same deadline as native TX; recovery retains its bounded window.
+    fun nativeSendBudgetUs(key:Boolean,recovering:Boolean,ageNs:Long):Int {
+        val total=if(key || recovering)recoveryWindowNs else sendQueueNs+32_000_000L
+        val native=if(key)120_000_000L else 45_000_000L
+        return (minOf(native,total-ageNs.coerceAtLeast(0)).coerceAtLeast(0)/1000).toInt()
+    }
     // Optional work should not consume the remainder of an already old AU.
     fun canPrepare(key:Boolean,ageNs:Long):Boolean=ageNs in 0..sendAgeLimit(key)/2
     val decodeQueueNs=(period*3).coerceIn(25_000_000L,50_000_000L)

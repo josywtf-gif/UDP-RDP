@@ -34,6 +34,15 @@ class PipelineModernizationTest {
         val p=FramePacer(60,60f)
         assertEquals(1000000000L,p.target(1000000000,990000,990000000,true,remainingNs=0))
     }
+    @Test fun queueAgeConsumesNativeSendDeadline(){
+        val b=PipelineBudget(60)
+        assertEquals(45000,b.nativeSendBudgetUs(false,false,0))
+        assertEquals(32000,b.nativeSendBudgetUs(false,false,b.sendQueueNs))
+        assertEquals(0,b.nativeSendBudgetUs(false,false,100_000_000L))
+        assertEquals(45000,b.nativeSendBudgetUs(false,true,120_000_000L))
+        assertEquals(120000,b.nativeSendBudgetUs(true,false,0))
+        assertEquals(80000,b.nativeSendBudgetUs(true,true,100_000_000L))
+    }
     @Test fun largeKeyRecoveryHasFixedBudget(){
         val b=PipelineBudget(60)
         assertEquals(8,b.recoveryQueueCapacity)

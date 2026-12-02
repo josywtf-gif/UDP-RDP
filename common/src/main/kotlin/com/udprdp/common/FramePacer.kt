@@ -24,7 +24,7 @@ class FramePacer(private val fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_0
         }
     }
 
-    /** Quantize only against a recent Choreographer timestamp. Keep the same
+    /** Quantize against a recent display-phase timestamp. Keep the same
      * display phase for integer refresh/source ratios, never extend the wait
      * beyond one source-frame budget. Unavailable/stale phase uses PTS only. */
     private fun align(now:Long,due:Long,vsync:Long,stepUs:Long,waitNs:Long):Long? {

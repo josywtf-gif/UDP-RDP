@@ -5,6 +5,16 @@ import org.junit.Test
 import java.util.concurrent.TimeUnit
 
 class OrderedPreparationQueueTest {
+    @Test fun queuedRecoveryKeyAndItsSuccessorsAreNotDiscarded(){
+        val removed=mutableListOf<Int>()
+        val q=OrderedPreparationQueue<Int>(8){removed.add(it)}
+        for(i in 1..5)assertTrue(q.offer(i))
+        assertEquals(2,q.discardBefore{it==3})
+        assertEquals(listOf(1,2),removed)
+        assertEquals(3,q.peek())
+        assertEquals(3,q.clear())
+        assertEquals(listOf(1,2,3,4,5),removed)
+    }
     @Test fun boundedFifoPreservesOrderAndRejectsOverflow(){
         val q=OrderedPreparationQueue<Int>(3){}
         assertTrue(q.offer(1));assertTrue(q.offer(2));assertTrue(q.offer(3))

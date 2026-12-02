@@ -57,7 +57,7 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
                                 std::max<int64_t>(60000000,base*2);
     const int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
                                 std::clamp<int64_t>(base*12/5,80000000,120000000);
-    const int64_t burstRate=base<=16000000 ? base*(gentle?5:6)/2 : base*(gentle?3:4);
+    const int64_t burstRate=base<=16000000 && !(key&&!gentle) ? base*(gentle?5:6)/2 : base*(gentle?3:4);
     const int64_t cap=std::clamp<int64_t>(burstRate,12000000,std::min(softLimit,hardLimit));
     // Keep margin for FEC computation and system calls before the hard deadline.
     const int64_t deadlineFloor=wireBits*1000/(key?90:32);
@@ -358,8 +358,9 @@ struct Engine {
         }
         return n==0;
     }
-    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false){
+    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0){
         if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
+        const auto started=Clock::now();
         const uint32_t checksum=crc32(data,n);
         if(tcp){
             if(!connectTcp())return false;
@@ -374,7 +375,8 @@ struct Engine {
         header[0]=0x80;p32(header.data()+4,uint32_t((pts/1000)*90));p32(header.data()+8,token);
         p32(header.data()+12,id);p32(header.data()+16,uint32_t(n));p64(header.data()+20,pts);p32(header.data()+28,uint32_t(enc));
         header[34]=uint8_t(flags);p32(header.data()+36,checksum);
-        auto deadline=Clock::now()+(flags&KEY?120ms:45ms);
+        const int capUs=(flags&KEY)?120000:45000;
+        auto deadline=started+std::chrono::microseconds(budgetUs>0?std::min(capUs,budgetUs):capUs);
         // FEC policy owns the redundancy budget for both key and delta AUs.
         const int parityCount=std::clamp(fec,2,3);
         const int groups=(count+k-1)/k;
@@ -400,12 +402,19 @@ struct Engine {
         const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?160000000:120000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
         const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
-        const int64_t normalRate=(smooth||slowCadence)?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate);
+        // Large IDRs aim for up to three cadence slots, without forcing a delay
+        // on small frames. The pressure path still uses conservative burst caps.
+        const bool largeKey=key&&n>=64*1024;
+        const int64_t keySpanUs=std::clamp<int64_t>(cadenceUs*3,25000,50000);
+        const int64_t keyRate=std::max(int64_t(bitrate)*5/2,wireBits*1000000/keySpanUs);
+        const int64_t normalRate=largeKey?std::min(fastRate,keyRate):
+            ((smooth||slowCadence)?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate));
         // Avoid extending a large access unit beyond the deadline merely to smooth it.
         const int64_t pressureFloor=wireBits*1000/(key?45:24);
         const int64_t pressureCap=key?140000000:100000000;
         const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
-        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,gentle);
+        const bool capped=gentle && !(largeKey && !smooth && !adaptiveSmooth && !pressure && !slowCadence);
+        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped);
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing rate/deadline/FEC, but interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
@@ -778,12 +787,12 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNat
         return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data.data(),data.size(),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;
     }catch(...){return JNI_FALSE;}
 }
-extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendDirectNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jobject buffer,jint n,jint bitrate,jint fec,jboolean adaptiveSmooth){
+extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendDirectNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jobject buffer,jint n,jint bitrate,jint fec,jboolean adaptiveSmooth,jint budgetUs){
     auto* e=engine(handle);if(!e||!buffer||n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
     const auto* data=static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
     if(!data||env->GetDirectBufferCapacity(buffer)<n)return JNI_FALSE;
     // The Kotlin lease stays alive throughout this synchronous JNI call.
-    try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;}
+    try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth,budgetUs)?JNI_TRUE:JNI_FALSE;}
     catch(...){return JNI_FALSE;}
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle,jlongArray meta){

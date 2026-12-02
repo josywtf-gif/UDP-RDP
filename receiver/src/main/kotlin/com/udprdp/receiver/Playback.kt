@@ -157,25 +157,25 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private var vt:Thread?=null
     @Volatile private var currentRefreshRate=refreshRate
     private val main=Handler(Looper.getMainLooper())
-    @Volatile private var filmVsyncNs=0L
-    @Volatile private var wantsFilmPhase=false
+    @Volatile private var displayVsyncNs=0L
+    @Volatile private var wantsDisplayPhase=false
     private var vsyncRegistered=false
-    private fun filmPhaseActive()=active.get() && wantsFilmPhase && lastFrameReleasedMs>0L && SystemClock.elapsedRealtime()-lastFrameReleasedMs<1000L
-    private val filmVsync=object:Choreographer.FrameCallback {
+    private fun displayPhaseActive()=active.get() && wantsDisplayPhase && lastFrameReleasedMs>0L && SystemClock.elapsedRealtime()-lastFrameReleasedMs<1000L
+    private val displayVsync=object:Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos:Long){
             vsyncRegistered=false
-            if(filmPhaseActive()){
-                filmVsyncNs=frameTimeNanos
+            if(displayPhaseActive()){
+                displayVsyncNs=frameTimeNanos
                 vsyncRegistered=true;Choreographer.getInstance().postFrameCallback(this)
-            }else filmVsyncNs=0L
+            }else displayVsyncNs=0L
         }
     }
     private val refreshTask=object:Runnable {
         override fun run() {
             if(!active.get())return
             currentRefreshRate=runCatching { displayRefresh() }.getOrDefault(currentRefreshRate)
-            if(filmPhaseActive() && !vsyncRegistered){vsyncRegistered=true;Choreographer.getInstance().postFrameCallback(filmVsync)}
-            else if(!filmPhaseActive() && vsyncRegistered){Choreographer.getInstance().removeFrameCallback(filmVsync);vsyncRegistered=false;filmVsyncNs=0L}
+            if(displayPhaseActive() && !vsyncRegistered){vsyncRegistered=true;Choreographer.getInstance().postFrameCallback(displayVsync)}
+            else if(!displayPhaseActive() && vsyncRegistered){Choreographer.getInstance().removeFrameCallback(displayVsync);vsyncRegistered=false;displayVsyncNs=0L}
             main.postDelayed(this,500)
         }
     }
@@ -198,7 +198,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     fun close(after:()->Unit={}) {
         active.set(false);ready=false;nativeHandle?.cancel();video?.close()
         main.removeCallbacks(refreshTask)
-        main.post {Choreographer.getInstance().removeFrameCallback(filmVsync);vsyncRegistered=false;filmVsyncNs=0L}
+        main.post {Choreographer.getInstance().removeFrameCallback(displayVsync);vsyncRegistered=false;displayVsyncNs=0L}
         lifecycle.execute {
             // Joining is off the UI thread. The worker releases its own codec
             // only after input/output threads have exited.
@@ -289,7 +289,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
                 val gamingPace=spec.isNativeUdp && low && !balanced
-                val pacer=FramePacer(spec.fps,refreshRate,if(gamingPace)8_000_000L else 17_000_000L)
+                val pacer=FramePacer(spec.fps,refreshRate)
 
                  val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1
@@ -339,18 +339,20 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         now/1000-(m.sourcePtsUs+offsetForPacing) else -1L
                                     // Only bypass extra pacing when we have a credible old
                                     // capture timestamp or a locally delayed decoder output.
-                                    val late=captureAge in 75_000L..2_000_000L || now-m.firstPacketNs>=35_000_000L
+                                    val late=captureAge in 75_000L..2_000_000L || now-m.firstPacketNs>=budget.decodeQueueNs
                                     renderTiming.ready(now)
                                     pacer.updateRefreshRate(currentRefreshRate)
-                                    // Use the existing PTS pacer with at most 8 ms
-                                    // extra wait for native low-latency gaming. No
-                                    // extra VSync listener or software frame queue.
+                                    // One adaptive PTS/phase pacer, with up to one source frame
+                                    // of headroom inside the shared age budget. No extra queue.
                                     val paced=(balanced || gamingPace) && !compatibility && !runtimeFallback
                                     val available=budget.pacingBudget(captureAge,now-m.firstPacketNs)
-                                    val remaining=if(gamingPace)minOf(available,8_000_000L) else available
-                                    wantsFilmPhase=balanced && paced && pacer.estimatedFps in 23f..31f
-                                    val phase=if(wantsFilmPhase)DecoderRecoveryPolicy.filmPhase(pacer.estimatedFps,currentRefreshRate,filmVsyncNs) else 0L
-                                    val proposed=pacer.target(now,sourcePts,phase,paced,late,remaining)
+                                    val gamePhase=spec.isNativeUdp && spec.fps>=50 &&
+                                        (pacer.estimatedFps==0f || pacer.estimatedFps>=50f) &&
+                                        VideoPresentationPolicy.matchesRefresh(spec.fps,currentRefreshRate)
+                                    wantsDisplayPhase=paced && (gamePhase || (balanced && pacer.estimatedFps in 23f..31f))
+                                    val phase=if(!wantsDisplayPhase)0L else if(gamePhase)displayVsyncNs
+                                        else DecoderRecoveryPolicy.filmPhase(pacer.estimatedFps,currentRefreshRate,displayVsyncNs)
+                                    val proposed=pacer.target(now,sourcePts,phase,paced,late,available)
                                     if(pacer.lastAligned)alignedFrames.incrementAndGet()
                                     val target=surfaceTimeline.target(now,if(paced)proposed else now)
                                     val timed=target>now+1_000_000L
@@ -587,8 +589,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(recoveryRequested.getAndSet(false))recover()
                 synchronized(epoch) { consumeInputReset() }
                 val now=SystemClock.elapsedRealtime()
-                val retryMs=if(spec.isNativeUdp)450L else 300L
-                val ask=waitingKey && (firstRecovery || now-lastRequest>=retryMs)
+                val retryMs=if(spec.isNativeUdp)600L else 300L
+                val ask=waitingKey && (lastRequest==0L || now-lastRequest>=retryMs ||
+                    (firstRecovery && (!spec.isNativeUdp || now-lastRequest>=250L)))
                 if(ask || networkLoss || pressure) {
                     // Recovery and parity feedback are immediate. An isolated lost
                     // frame is not sufficient evidence of sustained congestion.

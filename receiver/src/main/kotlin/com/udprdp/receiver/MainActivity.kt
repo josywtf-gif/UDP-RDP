@@ -103,6 +103,7 @@ class MainActivity:Activity() {
     private var loadingText:TextView?=null
     private var recoveryVisible=false
     private var videoStallVisible=false
+    private var rxLinkMbps=0
     private var decoderRestarted=false
     private var runtimeAttempts=0
     private var presentationRetryUsed=false
@@ -375,7 +376,7 @@ class MainActivity:Activity() {
             presentationRetryUsed=false;presentationMismatchSince=0L
             sessionAudio=SessionAudio(from.address,id.hashCode())
             compatibilityAttempt=false;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false
-            telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0
+            telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0;rxLinkMbps=0
             runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
         } else {
@@ -384,7 +385,7 @@ class MainActivity:Activity() {
             if(next.generation!=current.generation) {
                 spec=next
                 healthySince=0
-                compatibilityAttempt=runtimeAttempts>=2;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false
+                compatibilityAttempt=runtimeAttempts>=2;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;rxLinkMbps=0
                 // Every decoder generation receives a clean BufferQueue, even
                 // when a sender recovery keeps exactly the same geometry.
                 presentationMismatchSince=0L
@@ -416,6 +417,7 @@ class MainActivity:Activity() {
         reply(if(currentPlayer?.ready==true)"ack" else "heartbeat",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
             .put("decoderInfo",(decoderHistory+" "+currentPlayer?.decoderInfo.orEmpty()).trim().takeLast(480))
             .put("decoderReady",currentPlayer?.ready==true).put("decoderEpoch",playbackToken)
+            .put("pictureReady",(currentPlayer?.lastFrameReleasedMs ?: 0L)>0L).put("videoStalled",videoStallVisible).put("rxLinkMbps",rxLinkMbps)
             .put("recovering",recoveryVisible || currentPlayer?.ready!=true).put("audioReady",sessionAudio?.playing==true).put("audioFec",if(sessionAudio?.fecEnabled==true)AudioPacketFec.VERSION else 0).put("audioOpus",if(sessionAudio?.opusEnabled==true)OpusPacket.VERSION else 0)
             .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
         if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){
@@ -542,11 +544,12 @@ class MainActivity:Activity() {
                         .put(interval).put(s.generation)
                     @Suppress("DEPRECATION")
                     val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
+                    rxLinkMbps=if(Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.coerceAtLeast(0) ?: 0 else 0
                     val wifiValues=listOf(
                         if(wifiLock?.isHeld==true)1.0 else 0.0,
                         wifi?.rssi?.takeIf { it in -126..-1 }?.let { -it.toDouble() },
                         wifi?.frequency?.takeIf { it>0 }?.toDouble(),
-                        if(Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.takeIf { it>0 }?.toDouble() else null
+                        rxLinkMbps.takeIf { it>0 }?.toDouble()
                     )
                     (values.take(54)+wifiValues+values.drop(54).dropLast(24)+resourceTelemetry(stamp)+values.takeLast(24)).forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
                     telemetry.addLast(sample)

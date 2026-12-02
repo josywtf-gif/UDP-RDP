@@ -79,7 +79,7 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
             val queue=AudioJitterBuffer(AudioPlayoutBudget.MAX_FRAMES)
             val renderer=Thread.currentThread()
             receiver=thread(name="audio-rx") {
-                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DEFAULT) }
+                runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
                 val bytes=ByteArray(Wire.MTU)
                 val packet=DatagramPacket(bytes,bytes.size)
                 val header=ByteBuffer.wrap(bytes)

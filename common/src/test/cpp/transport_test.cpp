@@ -359,6 +359,16 @@ static void fourSuccessorsBoundRecovery(){
     rx.gap=Clock::now()-38ms;assert(!rx.nextFrame());
     rx.gap=Clock::now()-42ms;auto f=rx.nextFrame();assert(f&&f->id==11&&rx.losses==1);
 }
+static void explicitSendDeadlineIncludesPacingDebt(){
+    Engine tx;tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&tx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=htons(50001);tx.peerLen=sizeof(*a);
+    assert(tx.init());
+    tx.nextPacketBurst=Clock::now()+30ms;
+    uint8_t b=1;
+    assert(!tx.sendFrame(1,0,1000,0,&b,1,12000000,2,false,2000));
+    assert(tx.txDatagrams==0);
+}
 static void cancellationStopsTransport(){
     Engine e;e.cancelled.store(true);uint8_t b=1;
     assert(!e.sendFrame(1,KEY,1,0,&b,1,8000000));
@@ -451,7 +461,7 @@ int main(){
     crcMatchesIeeeAndUnalignedInputs();
     threeParityRoundTrip();
     pendingMemoryBound();
-    cancellationStopsTransport();roundTrip(false,false,true);roundTrip(true,false,true);
+    explicitSendDeadlineIncludesPacingDebt();cancellationStopsTransport();roundTrip(false,false,true);roundTrip(true,false,true);
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
     partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
@@ -461,6 +471,8 @@ int main(){
     // must not be paced below its sustainable wire rate by a software cap.
     assert(boundedPacingRate(120000000,270000,12000000,false,true)==30000000);
     assert(boundedPacingRate(120000000,270000,12000000,false,false)==36000000);
+    assert(boundedPacingRate(120000000,2400000,12000000,true,false)==48000000);
+    assert(boundedPacingRate(120000000,2400000,12000000,true,true)==30000000);
     assert(boundedPacingRate(120000000,1120000,25000000,false,true)==60000000);
     assert(boundedPacingRate(120000000,1120000,50000000,false,true)==100000000);
     assert(boundedPacingRate(160000000,12000000,50000000,true,true)==133333333);

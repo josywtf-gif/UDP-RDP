@@ -434,8 +434,8 @@ class MainActivity: Activity() {
         "codec" -> "Аппаратное сжатие видео. HEVC эффективнее при одинаковом битрейте, если поддерживается устройствами." to "chip"
         "resolution" -> "Размер изображения без растяжения и увеличения выше родного." to "quality"
         "fps" -> "Целевая частота кадров; фактическая зависит от источника." to "speed"
-        "bitrate" -> "Объём видеоданных в секунду. Выше — больше деталей и нагрузка на сеть." to "network"
-        "mode" -> "CBR — целевой постоянный битрейт, VBR — переменный по сложности сцены." to "network"
+        "bitrate" -> "Максимальный целевой битрейт. При перегрузке UDP он временно снижается до 4 Мбит/с ниже выбранного (не ниже 8 Мбит/с). До 8 Мбит/с — без адаптации." to "network"
+        "mode" -> "CBR поддерживает текущую цель, VBR меняет объём по сложности сцены. UDP может адаптировать цель без смены разрешения." to "network"
         "key_interval_v4" -> "Период опорных кадров для восстановления изображения." to "frames"
         "low" -> "Запрашивает режим минимальной задержки аппаратного кодера." to "speed"
         "noB" -> "Убирает переупорядочивание B-кадров при поддержке кодером." to "frames"
@@ -617,16 +617,16 @@ class MainActivity: Activity() {
         codec = spinner(video, "Аппаратный кодек", supported.map { if (it == "video/avc") "H.264 / AVC" else "H.265 / HEVC" }, "codec")
         resolution = spinner(video, "Разрешение", StreamResolution.entries.map{it.label}, "resolution", 1)
         fps = spinner(video, "Частота кадров", listOf("30", "60", "90", "120"), "fps", 1)
-        val rateCard=option(video,"Битрейт",settingInfo("bitrate").first,"network")
+        val rateCard=option(video,"Максимальный битрейт",settingInfo("bitrate").first,"network")
         val rate = label("", 16f, brightAccent, true)
         rateCard.full(rate)
         bitrate = SeekBar(this).apply {
             max = 48
             progress = prefs.getInt("bitrate_v3", 12).coerceIn(2, 50) - 2
-            rate.text = "Битрейт: " + (progress + 2) + " Мбит/с"
+            rate.text = "До " + (progress + 2) + " Мбит/с"
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
-                    rate.text = "Битрейт: " + (p + 2) + " Мбит/с"
+                    rate.text = "До " + (p + 2) + " Мбит/с"
                     refreshSummary()
                 }
                 override fun onStartTrackingTouch(s: SeekBar) {}
@@ -647,7 +647,7 @@ class MainActivity: Activity() {
         realtime = toggle(latency, "Приоритет реального времени", "realtime", true)
         encoderHeadroom = toggle(latency, "Резерв производительности кодера ×2 (эксперимент)", "encoder_headroom_v71", false)
         asyncEncoder = toggle(latency, "Асинхронный кодер (с автоматическим откатом)", "async_encoder_v70", true)
-        qpGuard = toggle(latency, "Ограничивать тяжёлые I-кадры (эксперимент)", "qp_guard_v2", false)
+        qpGuard = toggle(latency, "Ограничивать тяжёлые I-кадры (при поддержке кодером)", "qp_guard_v3", true)
 
         val receiver = section(options, "Воспроизведение на ТВ", "Декодер, вывод и Wi-Fi")
         tvLow = toggle(receiver, "Низкая задержка декодера", "tv_low", true)
@@ -916,7 +916,7 @@ class MainActivity: Activity() {
         prefs.edit().putBoolean("custom_preset_selected",selectedPreset==StreamQualityPreset.entries.size).remove("ip").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
-            .putBoolean("encoder_headroom_v71",encoderHeadroom.isChecked).putBoolean("async_encoder_v70",asyncEncoder.isChecked).remove("probe_baseline").remove("qp_guard").putBoolean("qp_guard_v2",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
+            .putBoolean("encoder_headroom_v71",encoderHeadroom.isChecked).putBoolean("async_encoder_v70",asyncEncoder.isChecked).remove("probe_baseline").remove("qp_guard").remove("qp_guard_v2").putBoolean("qp_guard_v3",qpGuard.isChecked).putBoolean("video_qos",videoQos.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
             .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)

@@ -29,6 +29,22 @@ class FramePacerTest {
             previous=due
         }
     }
+    @Test fun gamingPhaseCanAlignAt5994WithoutMoreThanOneFrame(){
+        val p=FramePacer(60,59.94f)
+        val period=(1_000_000_000.0/59.94f).toLong()
+        var aligned=0
+        repeat(180){i->
+            val pts=1_000_000L+i*16_667L
+            val now=pts*1000+12_000_000L+(i%3)*1_000_000L
+            val phase=now/period*period
+            val due=p.target(now,pts,phase,true,remainingNs=17_000_000L)
+            assertTrue(due in now..now+17_000_000L)
+            if(p.lastAligned){aligned++;assertEquals(0L,(due-phase)%period)}
+        }
+        assertTrue(aligned>60)
+        val now=5_000_000_000L
+        assertEquals(now,p.target(now,4_900_000L,now-1_000_000L,true,late=true))
+    }
     @Test fun cachedStatisticsResetOnDiscontinuity(){
         val p=FramePacer(60,60f)
         repeat(64){i-> val pts=1_000_000L+i*16_667L;val now=pts*1000+12_000_000L

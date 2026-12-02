@@ -1,6 +1,6 @@
 package com.udprdp.common
 
-/** Fixed user-selected quality. Resolution indices are stable for existing
+/** User-selected quality ceiling. Resolution indices are stable for existing
  * preferences: index 0 is native capture size, 1 is 1080p, 2 is 720p. */
 enum class StreamQualityPreset(val label:String,val resolution:StreamResolution,val fps:Int,val mbps:Int) {
     SPEED("Скорость",StreamResolution.HD,60,8),
