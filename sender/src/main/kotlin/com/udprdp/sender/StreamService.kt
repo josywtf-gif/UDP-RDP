@@ -720,7 +720,7 @@ class StreamService:Service() {
                     val wireFlags=if(key && workerNeedsKey) unit.flags or Wire.DISCONTINUITY else unit.flags
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
                     val sent=try {
-                        if(native!=null) native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,unit.payload.buffer,unit.payload.size,unit.bitrate,fecLevel,smoothPackets && start-unit.queuedNs<8_000_000L && sendQueue.isEmpty())
+                        if(native!=null) native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,unit.payload.buffer,unit.payload.size,unit.bitrate,fecLevel,videoCongested || smoothPackets)
                         else {
                             val bytes=ByteArray(unit.payload.size)
                             unit.payload.buffer.duplicate().apply { position(0);limit(bytes.size);get(bytes) }
@@ -1021,7 +1021,7 @@ class StreamService:Service() {
                         feedbackEpoch=-1L;feedbackSequence=0L
                         if(emergency==null) {
                             val ceiling=lockedProfile?.bitrate ?: actualBitrate
-                            emergency=EmergencyRateGovernor(ceiling,maxOf(2_000_000,ceiling/3).coerceAtMost(ceiling))
+                            emergency=EmergencyRateGovernor(ceiling,2_000_000.coerceAtMost(ceiling))
                         }
                     }
                     if(now-lastPressureTick>=250){
@@ -1029,14 +1029,15 @@ class StreamService:Service() {
                         receiverPressure=0;lastPressureTick=now
                     }
                     videoCongested=current.isNativeUdp && (emergency?.congested(now)==true || link.severe(now))
-                    smoothPackets=link.smooth(now)
+                    smoothPackets=videoCongested || link.smooth(now)
                     if(current.isNativeUdp && (now-lastFecTick>=250 || fecPressure.get())) {
                         fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false),videoCongested);lastFecTick=now
                     }
                     val silence=now-lastAck
+                    val contactSilence=now-maxOf(lastAck,lastAcceptedProbeMs)
                     if(current.isNativeUdp && (attachedGeneration==current.generation || emergencyBitrate>0)) {
                         val ceiling=lockedProfile?.bitrate ?: actualBitrate
-                        val requested=emergency?.update(now,link.severe(now),silence,lastAcceptedProbeMs>0 && now-lastAcceptedProbeMs<250 && !link.smooth(now)) ?: ceiling
+                        val requested=emergency?.update(now,link.severe(now),contactSilence,lastAcceptedProbeMs>0 && now-lastAcceptedProbeMs<250 && !link.smooth(now)) ?: ceiling
                         emergencyBitrate=if(requested<ceiling)requested else 0
                         if(requested!=previousRequest){sessionReport?.noteEncoder("EmergencyRate requested=$requested; preset=$ceiling; ackSilenceMs=$silence; severe=${link.severe(now)}; localPressure=$videoCongested",current.generation);previousRequest=requested}
                     }
@@ -1044,7 +1045,7 @@ class StreamService:Service() {
                         handler.post { if(spec?.generation==current.generation)fail(IllegalStateException("Связь с приёмником не восстановлена за 15 секунд")) }
                         if(spec?.generation==current.generation)break else continue
                     }
-                    if(silence>=RecoveryWatch.SHOW_MS) {
+                    if(contactSilence>=RecoveryWatch.SHOW_MS) {
                         if(!reconnecting)sessionReport?.noteEncoder("Reconnect: control timeout; silenceMs=$silence",current.generation)
                         reconnecting=true;connected=false;acknowledgedGeneration=0;remoteAudioReady=false
                     }
@@ -1215,38 +1216,6 @@ class StreamService:Service() {
             var record:AudioRecord?=null
             var channel:java.nio.channels.DatagramChannel?=null
             var retryable=true
-            val manager=getSystemService(AudioManager::class.java)
-            var savedVolume:Int?=null
-            var muteAttempted=false
-            var disconnectedAt=0L
-            var audioEstablished=false
-            fun restoreLocalVolume() {
-                val previous=savedVolume
-                savedVolume=null;muteAttempted=false
-                if(previous!=null && manager!=null)runCatching {
-                    // Do not overwrite a volume adjustment explicitly made by the user.
-                    if(manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0)
-                        manager.setStreamVolume(AudioManager.STREAM_MUSIC,previous,0)
-                }.onFailure { android.util.Log.w("UDP-RDP","Local media volume restore",it) }
-            }
-            fun muteLocalVolume() {
-                if(muteAttempted || manager==null)return
-                muteAttempted=true
-                runCatching {
-                    if(!manager.isVolumeFixed) {
-                        val volume=manager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                        if(volume>0) {
-                            savedVolume=volume
-                            manager.setStreamVolume(AudioManager.STREAM_MUSIC,0,0)
-                            if(manager.getStreamVolume(AudioManager.STREAM_MUSIC)!=0)savedVolume=null
-                        }
-                    }
-                }.onFailure {
-                    restoreLocalVolume();muteAttempted=true
-                    android.util.Log.w("UDP-RDP","Local media mute not supported",it)
-                }
-                sessionReport?.noteEncoder("Audio local media volume muted="+(manager.getStreamVolume(AudioManager.STREAM_MUSIC)==0),spec?.generation ?: generation)
-            }
             try {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
                 val capture=AudioPlaybackCaptureConfiguration.Builder(p).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_MEDIA).build()
@@ -1307,15 +1276,10 @@ class StreamService:Service() {
                     previousSampleStamp=captureAt
                     if(!active.get() || token!=audioToken || !audioEnabled)break
                     val now=SystemClock.elapsedRealtime()
-                    val controlAlive=spec!=null && lastAck>0L && now-lastAck<RecoveryWatch.SHOW_MS
-                    val audioReady=controlAlive && remoteAudioReady
-                    if(audioReady){disconnectedAt=0L;audioEstablished=true}
-                    else {
-                        if(disconnectedAt==0L)disconnectedAt=now
-                        // A short decoder renegotiation should not toggle media volume.
-                        if(now-disconnectedAt>=1500 && muteAttempted)restoreLocalVolume()
-                    }
-                    if(controlAlive || (audioEstablished && disconnectedAt>0L && now-disconnectedAt<1500)) {
+                    // Audio is session-scoped. A short video renegotiation or
+                    // missed heartbeat must not stop PCM on an established session.
+                    val controlAlive=lastAck>0L && now-lastAck<RecoveryWatch.TIMEOUT_MS
+                    if(controlAlive) {
                         val id=audioId.incrementAndGet()
                         // AudioRecord already filled the payload area. No extra PCM copy.
                         header.clear();header.putInt(Wire.MAGIC).putInt(id).putLong(captureAt)
@@ -1329,7 +1293,6 @@ class StreamService:Service() {
                                 if(runCatching {tx.send(fecPacket,target)==bytes.size}.getOrDefault(false))paritySent++ else parityErrors++
                             }
                         }else fec.reset()
-                        if(sent && audioReady)muteLocalVolume()
                         if(!sent){failures++;windowErrors++}
                         else {
                             val sentAt=SystemClock.elapsedRealtimeNanos()
@@ -1347,7 +1310,6 @@ class StreamService:Service() {
                 if(failures>0)sessionReport?.noteEncoder("Audio UDP send errors=$failures",spec?.generation ?: generation)
             } catch(e:Exception) { retryable=e !is SecurityException;android.util.Log.w("UDP-RDP","Audio capture unavailable",e) }
             finally {
-                restoreLocalVolume()
                 audioRecord=null
                 runCatching { channel?.close() };runCatching { record?.stop() };runCatching { record?.release() }
                 if(retryable && active.get() && audioEnabled && audioToken==token){
@@ -1360,10 +1322,10 @@ class StreamService:Service() {
     }
     override fun onConfigurationChanged(c:android.content.res.Configuration) {
         super.onConfigurationChanged(c)
-        if(Build.VERSION.SDK_INT<34 && active.get()) {
+        if(Build.VERSION.SDK_INT<34 && active.get() && fitProfile==null) {
             val m=resources.displayMetrics
             val w=m.widthPixels;val h=m.heightPixels
-            handler.post { if(active.get() && (w!=wantedW || h!=wantedH))scheduleConfiguration(w,h) }
+            handler.post { if(active.get() && fitProfile==null && (w!=wantedW || h!=wantedH))scheduleConfiguration(w,h) }
         }
     }
     override fun onDestroy() {

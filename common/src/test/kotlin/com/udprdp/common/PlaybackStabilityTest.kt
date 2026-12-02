@@ -81,6 +81,12 @@ class PlaybackStabilityTest {
         assertEquals(4*1024*1024,DecoderRecoveryPolicy.inputHint(1920,1080,true))
         assertEquals(1920*1080,DecoderRecoveryPolicy.inputHint(1920,1080,false))
     }
+    @Test fun substantialNetworkLossIsPressureWithoutKernelOverflow(){
+        val loss=VideoLinkFeedback(1,200,0,80,5,0,0,4,0,0)
+        assertTrue(loss.receiverPressure())
+        assertFalse(loss.repairPressure())
+        assertFalse(loss.copy(expired=1).receiverPressure())
+    }
     @Test fun networkPressureAndFilmPhaseStayIndependent(){
         val clean=VideoLinkFeedback(1,1000,15,0,0,0,0,1,0,0)
         assertTrue(clean.repairPressure());assertFalse(clean.receiverPressure())

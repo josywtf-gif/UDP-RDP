@@ -2,6 +2,13 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class ContinuityBudgetTest {
+    @Test fun audioTargetCanReachActualStartThreshold() {
+        assertEquals(1200,AudioPlayoutBudget.effectiveTarget(1200,1200,2160))
+        assertEquals(2160,AudioPlayoutBudget.effectiveTarget(1200,2160,2160))
+        assertEquals(1000,AudioPlayoutBudget.effectiveTarget(1200,2160,1000))
+        assertEquals(3360,AudioPlayoutBudget.totalFor(2160))
+        assertEquals(2640,AudioPlayoutBudget.totalFor(1200))
+    }
     @Test fun audioBudgetGrowsOnlyOnStarvationAndShrinksSlowly() {
         val b=AudioPlayoutBudget()
         assertEquals(1200,b.update(0,false))

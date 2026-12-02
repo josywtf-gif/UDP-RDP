@@ -10,6 +10,11 @@ class AudioPlayoutBudget {
         const val MIN_TARGET=1200 // 25 ms
         const val MAX_TARGET=1920 // 40 ms
         const val DEADLINE_FRAMES=144 // 3 ms, not an entire capture burst
+        // A hardware start threshold is a hard lower bound, even on a TV
+        // that rejects a smaller threshold. Honor actual buffer capacity.
+        fun effectiveTarget(requested:Int,threshold:Int,bufferFrames:Int):Int =
+            maxOf(requested,threshold).coerceIn(1,bufferFrames.coerceAtLeast(1))
+        fun totalFor(target:Int):Int=maxOf(target+960,minOf(MAX_FRAMES,target+1440))
         fun needsConcealment(started:Boolean,headroom:Int):Boolean =
             started && headroom<=DEADLINE_FRAMES
     }

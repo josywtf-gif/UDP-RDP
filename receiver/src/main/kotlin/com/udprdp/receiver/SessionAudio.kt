@@ -1,6 +1,7 @@
 package com.udprdp.receiver
 
 import android.media.*
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
@@ -127,16 +128,26 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
             audioTrackBuffer.set(t.bufferSizeInFrames);audioTrackPerformance.set(t.performanceMode)
             audioRateSupported.set(1)
             val budget=AudioPlayoutBudget()
-            val maximumTarget=t.bufferSizeInFrames.coerceAtLeast(240)
-            var target=minOf(budget.targetFrames,maximumTarget)
-            audioTargetFrames.set(target);audioBudgetFrames.set(budget.totalFrames)
+            val maximumTarget=t.bufferSizeInFrames.coerceAtLeast(1)
+            val requestedThreshold=minOf(AudioPlayoutBudget.MIN_TARGET,maximumTarget)
+            val threshold=if(Build.VERSION.SDK_INT>=31) {
+                runCatching { t.setStartThresholdInFrames(requestedThreshold);t.startThresholdInFrames }
+                    .getOrElse { runCatching { t.startThresholdInFrames }.getOrDefault(maximumTarget) }
+            } else maximumTarget
+            fun targetFor(requested:Int)=AudioPlayoutBudget.effectiveTarget(requested,threshold,maximumTarget)
+            fun totalFor(target:Int)=AudioPlayoutBudget.totalFor(target)
+            var target=targetFor(budget.targetFrames)
+            audioTargetFrames.set(target);audioBudgetFrames.set(totalFor(target))
+            Log.i("UDP-RDP","AudioTrack start threshold=$threshold; capacity=${t.bufferCapacityInFrames}; buffer=$maximumTarget; target=$target; performance=${t.performanceMode}")
             val pcm=ByteArray(AudioJitterBuffer.BYTES)
             val output=ByteArray(AudioJitterBuffer.BYTES+16)
             var writeBuffer=pcm
             val adapter=PcmRateAdapter()
             var softRate=48000
             var remaining=0;var offset=0;var written=0L
-            var started=false;var primeAt=0L;var fade=false
+            var started=false;var fade=false
+            var head=t.playbackHeadPosition
+            var headProgressAt=0L
             var lastLeft=0;var lastRight=0;var underruns=t.underrunCount
             var lastDrift=0L;var reportAt=SystemClock.elapsedRealtimeNanos()
             var minimum=Int.MAX_VALUE;var maxGap=0L;var lastLoop=reportAt
@@ -149,7 +160,13 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                 updatePeak(audioRenderGapUs,(loopGap/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                 var q=queued()
                 val current=t.underrunCount
-                val starved=started && current>underruns
+                if(started) {
+                    val played=t.playbackHeadPosition
+                    if(played!=head) { head=played;headProgressAt=now;playing=true }
+                    if(q>0 && now-headProgressAt>=2_000_000_000L)
+                        error("AudioTrack playback head stalled: queued=$q; target=$target; threshold=$threshold")
+                }
+                val starved=playing && current>underruns
                 if(current>underruns) {
                     audioUnderruns.addAndGet(current-underruns);fade=true
                 }
@@ -157,15 +174,15 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                 // Keep AudioTrack running through short and long holes. Only
                 // synthesize one 5 ms packet when real PCM cannot meet the deadline.
                 val oldTarget=target
-                target=minOf(budget.update(now/1_000_000L,starved),maximumTarget)
+                target=targetFor(budget.update(now/1_000_000L,starved))
                 if(target!=oldTarget)drift.resetWindow()
                 audioTargetFrames.set(target)
-                audioBudgetFrames.set(budget.totalFrames)
+                audioBudgetFrames.set(totalFor(target))
                 // Reserve room for capture bursts beside hardware-owned PCM.
-                queue.trim((budget.totalFrames-q-remaining/4).coerceAtLeast(0),now)
-                if(remaining==0 && q+AudioJitterBuffer.FRAMES<=target) {
-                    val n=queue.take(pcm,now,if(started)q else target)
-                    val starvation=n==AudioJitterBuffer.WAIT && AudioPlayoutBudget.needsConcealment(started,q)
+                queue.trim((totalFor(target)-q-remaining/4).coerceAtLeast(0),now)
+                if(remaining==0 && q<target) {
+                    val n=queue.take(pcm,now,if(playing)q else target)
+                    val starvation=n==AudioJitterBuffer.WAIT && AudioPlayoutBudget.needsConcealment(playing,q)
                     if(n!=AudioJitterBuffer.WAIT || starvation) {
                         fade=queue.takeDiscontinuity() || fade
                         if(n==AudioJitterBuffer.GAP || starvation) {
@@ -175,16 +192,15 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                                 queue.noteStarvation()
                                 audioStarveFrames.addAndGet(AudioJitterBuffer.FRAMES)
                                 val before=target
-                                target=minOf(budget.update(now/1_000_000L,true),maximumTarget)
+                                target=targetFor(budget.update(now/1_000_000L,true))
                                 if(target!=before)drift.resetWindow()
-                                audioBudgetFrames.set(budget.totalFrames)
+                                audioBudgetFrames.set(totalFor(target))
                                 audioTargetFrames.set(target)
                             }
                             fade=true
                         } else if(fade) { AudioPcmFade.blend(pcm,0,n,lastLeft,lastRight);fade=false }
                         remaining=if(softRate==48000){writeBuffer=pcm;pcm.size} else {writeBuffer=output;adapter.convert(pcm,output,softRate)}
                         offset=0
-                        if(primeAt==0L)primeAt=now
                     }
                 }
                 val discarded=queue.takeDiscarded()
@@ -202,8 +218,9 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                         if(remaining>0)audioPartial.incrementAndGet()
                     }
                 }
-                if(!started && q>0 && (q>=target || now-primeAt>=40_000_000L)) {
-                    t.play();started=true;playing=true;primeAt=0L;audioStartCount.incrementAndGet()
+                if(!started && q>=target) {
+                    head=t.playbackHeadPosition
+                    t.play();started=true;headProgressAt=now;audioStartCount.incrementAndGet()
                 }
                 val total=q+remaining/4+queue.frames
                 updatePeak(audioTrackPeak,q);updatePeak(audioQueuePeak,total)
@@ -211,7 +228,7 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                     minimum=minOf(minimum,q)
                     while(true){val old=audioMinTrack.get();if(q>=old||audioMinTrack.compareAndSet(old,q))break}
                 }
-                if(started && now-lastDrift>=20_000_000L) {
+                if(playing && now-lastDrift>=20_000_000L) {
                     lastDrift=now
                     if(starved)drift.resetWindow()
                     drift.sample((total-target+1080).coerceAtLeast(0))?.let { rate ->

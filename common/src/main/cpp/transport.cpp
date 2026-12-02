@@ -46,6 +46,15 @@ int groupSize(int flags){return flags&KEY?6:10;}
 size_t parityBytes(size_t total,int groupStart){
     return std::min(rs::SHARD,total-size_t(groupStart)*rs::SHARD);
 }
+// Bound bursts by actual codec rate, with explicit room for a large recovery AU.
+int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle){
+    const int64_t base=std::max<int64_t>(1,bitrate);
+    const int64_t cap=std::clamp<int64_t>(base*(gentle?3:4),12000000,key?80000000:60000000);
+    // Keep margin for FEC computation and system calls before the hard deadline.
+    const int64_t deadlineFloor=wireBits*1000/(key?90:32);
+    return std::max<int64_t>(1,std::min<int64_t>(key?100000000:80000000,
+        std::max(deadlineFloor,std::min(desired,cap))));
+}
 int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
     const int64_t budgetUs=key?std::clamp<int64_t>(cadenceUs*3/4,12000,30000):std::clamp<int64_t>(cadenceUs*3/5,7000,24000);
     // Include repair overhead and leave room for encoder peaks, but avoid the 180/240 Mbps bursts.
@@ -356,7 +365,8 @@ struct Engine {
         p32(header.data()+12,id);p32(header.data()+16,uint32_t(n));p64(header.data()+20,pts);p32(header.data()+28,uint32_t(enc));
         header[34]=uint8_t(flags);p32(header.data()+36,checksum);
         auto deadline=Clock::now()+(flags&KEY?120ms:45ms);
-        const int parityCount=(flags&KEY)?3:std::clamp(fec,2,3);
+        // FEC policy owns the redundancy budget for both key and delta AUs.
+        const int parityCount=std::clamp(fec,2,3);
         const int groups=(count+k-1)/k;
         const int64_t parityPayload=int64_t(groups-1)*rs::SHARD+parityBytes(n,(groups-1)*k);
         const int64_t wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
@@ -384,7 +394,8 @@ struct Engine {
         // Avoid extending a large access unit beyond the deadline merely to smooth it.
         const int64_t pressureFloor=wireBits*1000/(key?45:24);
         const int64_t pressureCap=key?140000000:100000000;
-        const int64_t rate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
+        const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
+        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,gentle);
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing rate/deadline/FEC, but interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
@@ -412,7 +423,7 @@ struct Engine {
             const auto begin=Clock::now();
             txMaxPaceUs=std::max<int64_t>(txMaxPaceUs,std::chrono::duration_cast<std::chrono::microseconds>(begin-before).count());
             if(begin>=deadline)return false;
-            burstRate=Clock::now()<socketPressureUntil?std::min(rate,std::max<int64_t>(pressureCap,pressureFloor)):rate;burstStarted=begin;
+            burstRate=Clock::now()<socketPressureUntil?std::min(rate,boundedPacingRate(rate,wireBits,bitrate,key,true)):rate;burstStarted=begin;
             size_t done=0;
             while(done<used&&!cancelled.load(std::memory_order_relaxed)&&Clock::now()<deadline){
                 const size_t attempt=Clock::now()<socketPressureUntil?std::min<size_t>(4,used-done):used-done;

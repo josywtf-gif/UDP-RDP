@@ -636,7 +636,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     if(spec.isNativeUdp){
                         val feedback=VideoLinkFeedback(++feedbackSequence,packetCount,repairedWindow,nativeTiming[9].coerceAtLeast(0),nativeLossReasons[0],socketDrops ?: 0L,fullBatches,nativeTiming[7].coerceAtLeast(0),nativeTiming[6].coerceAtLeast(0),over)
                         reportLink(feedback)
-                        if(feedback.repairPressure())requestKey(false,false,false,true)
                     }
                     repairedWindow=0L
                     // Report repeated loss to bitrate adaptation separately from IDR.

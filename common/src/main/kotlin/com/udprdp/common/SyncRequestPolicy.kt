@@ -15,7 +15,10 @@ object SyncRequestPolicy {
             if(lastKeyOutput!=Long.MIN_VALUE && now-lastKeyOutput<600L)return false
             return now-lastRequest>=(if(outstanding)750L else 500L)
         }
-        if(confirmedLoss && !outstanding)return now-lastRequest>=100L
+        if(confirmedLoss && !outstanding) {
+            if(!needsKey && lastKeyOutput!=Long.MIN_VALUE && now-lastKeyOutput<350L)return false
+            return now-lastRequest>=if(needsKey)160L else 350L
+        }
         if(!needsKey && lastKeyOutput!=Long.MIN_VALUE && now-lastKeyOutput<350L)return false
         val minimum=if(outstanding)350L else if(needsKey)160L else 350L
         return now-lastRequest>=minimum
