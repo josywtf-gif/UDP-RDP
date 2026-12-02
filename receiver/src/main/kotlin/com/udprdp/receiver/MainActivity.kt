@@ -23,6 +23,12 @@ class MainActivity:Activity() {
     private val direct by lazy { WifiDirectLink.receiver(this) }
     private var directPermissionAsked=false
     private var sessionDirect=false
+    private var sessionUsb=false
+    private val usb by lazy { UsbReceiverBridge(this) {
+        handler.post { if(active.get() && sessionUsb && session!=null) {
+            receiverError="ADB USB отключён";stopSession(false)
+        } }
+    } }
     private lateinit var updater:Updater
     private val homeAmbient=AmbientBackground()
     private var homeResumed=false
@@ -195,7 +201,7 @@ class MainActivity:Activity() {
     }
     override fun onStart() {
         super.onStart()
-        active.set(true);syncBeacons();startControl();handler.post(watchdog)
+        active.set(true);usb.start();syncBeacons();startControl();handler.post(watchdog)
         if(WifiDirectLink.supported(this)) {
             if(WifiDirectLink.permitted(this))direct.listenReceiver { syncBeacons() }
             else if(!directPermissionAsked && !getPreferences(MODE_PRIVATE).getBoolean("direct_permission_asked",false)) {
@@ -210,6 +216,7 @@ class MainActivity:Activity() {
             receiverError="Соединение Wi-Fi Direct потеряно";stopSession(false)
         }
         val idle=active.get() && session==null && !direct.reserved
+        usb.update(idle,active.get() && sessionUsb && session!=null)
         if(idle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null};start() }
         else if(!idle){discovery?.stop();discovery=null}
     }
@@ -220,7 +227,7 @@ class MainActivity:Activity() {
     override fun onStop() {
         active.set(false);stopSession(true)
         handler.removeCallbacks(watchdog);controlEpoch.incrementAndGet();control?.close();control=null
-        discovery?.stop();discovery=null;direct.closeReceiver()
+        discovery?.stop();discovery=null;direct.closeReceiver();usb.stop()
         replyWorker.queue.clear();telemetryWorker.queue.clear()
         super.onStop()
     }
@@ -336,6 +343,7 @@ class MainActivity:Activity() {
                     try { s.receive(p) } catch(_:SocketTimeoutException) { continue } catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50);continue }
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
+                    if(p.address.isLoopbackAddress && !usb.isPeer(from))continue
                     val arrivedUs=System.nanoTime()/1000
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
@@ -344,7 +352,7 @@ class MainActivity:Activity() {
                             @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
                             val answer=CodecNegotiation.answer(j,decoders).put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
                             @Suppress("DEPRECATION") val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
-                            if(direct.peerAddress!=from.address.hostAddress && Build.VERSION.SDK_INT>=29 && wifi!=null && wifi.rxLinkSpeedMbps>0)answer.put("rxLinkMbps",wifi.rxLinkSpeedMbps)
+                            if(!from.address.isLoopbackAddress && direct.peerAddress!=from.address.hostAddress && Build.VERSION.SDK_INT>=29 && wifi!=null && wifi.rxLinkSpeedMbps>0)answer.put("rxLinkMbps",wifi.rxLinkSpeedMbps)
                             runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
                         }
                         continue
@@ -395,7 +403,9 @@ class MainActivity:Activity() {
         if(session==null) {
             val directPeer=direct.peerAddress
             if(direct.reserved && (directPeer==null || directPeer!=from.address.hostAddress || !direct.validRoute(directPeer)))return
-            sessionDirect=direct.reserved && directPeer==from.address.hostAddress
+            sessionUsb=from.address.isLoopbackAddress && usb.isPeer(from)
+            if(from.address.isLoopbackAddress && (!sessionUsb || next.transport!="tcp")){sessionUsb=false;return}
+            sessionDirect=!sessionUsb && direct.reserved && directPeer==from.address.hostAddress
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next
             direct.receiverBusy(true);syncBeacons()
@@ -404,7 +414,7 @@ class MainActivity:Activity() {
             sessionAudio=SessionAudio(from.address,id.hashCode())
             compatibilityAttempt=false;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0;rxLinkMbps=0
-            runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
+            if(!sessionUsb)runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
             showPlayer()
         } else {
             val current=spec ?: return
@@ -572,11 +582,11 @@ class MainActivity:Activity() {
                     @Suppress("DEPRECATION")
                     val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
                     // WifiInfo here describes the STA/router, not necessarily P2P.
-                    rxLinkMbps=if(!sessionDirect && Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.coerceAtLeast(0) ?: 0 else 0
+                    rxLinkMbps=if(!sessionUsb && !sessionDirect && Build.VERSION.SDK_INT>=29) wifi?.rxLinkSpeedMbps?.coerceAtLeast(0) ?: 0 else 0
                     val wifiValues=listOf(
                         if(wifiLock?.isHeld==true)1.0 else 0.0,
-                        if(sessionDirect)null else wifi?.rssi?.takeIf { it in -126..-1 }?.let { -it.toDouble() },
-                        if(sessionDirect)direct.frequency.takeIf { it>0 }?.toDouble() else wifi?.frequency?.takeIf { it>0 }?.toDouble(),
+                        if(sessionUsb || sessionDirect)null else wifi?.rssi?.takeIf { it in -126..-1 }?.let { -it.toDouble() },
+                        if(sessionUsb)null else if(sessionDirect)direct.frequency.takeIf { it>0 }?.toDouble() else wifi?.frequency?.takeIf { it>0 }?.toDouble(),
                         rxLinkMbps.takeIf { it>0 }?.toDouble()
                     )
                     (values.take(54)+wifiValues+values.drop(54).dropLast(24)+resourceTelemetry(stamp)+values.takeLast(24)).forEach { value -> sample.put(if(value!=null && value.isFinite()) kotlin.math.round(value*100.0)/100.0 else org.json.JSONObject.NULL) }
@@ -651,7 +661,7 @@ class MainActivity:Activity() {
         dialog?.dismiss(); dialog=null
         val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
         playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null
-        sessionDirect=false
+        sessionDirect=false;sessionUsb=false
         // Stop notification is unicast before group teardown; restart both
         // discovery modes only after the P2P reservation has been released.
         handler.postDelayed({if(active.get() && session==null){direct.receiverBusy(false);syncBeacons()}},200)

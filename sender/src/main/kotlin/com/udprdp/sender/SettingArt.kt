@@ -107,6 +107,7 @@ internal class SettingArt(context:Context, private val kind:String):View(context
                 "report" -> document(c,19f,13f)
                 "screen" -> phone(c,25f,11f,true)
                 "network","direct" -> wifi(c,40f,61f)
+                "usb" -> {line(c,40f,67f,40f,14f,mint,4f);poly(c,mint,40f,8f,33f,21f,47f,21f);line(c,40f,47f,22f,29f,mint,3f);dot(c,22f,29f,4f,mint);line(c,40f,38f,57f,21f,mint,3f);round(c,53f,17f,8f,8f,1f,mint);dot(c,40f,67f,5f,mint)}
                 "speed" -> {poly(c,mint,44f,9f,19f,46f,35f,46f,29f,75f,62f,34f,45f,34f)}
                 "frames","quality","stats" -> {c.save();c.translate(7f,22f);c.scale(.65f,.65f);tv(c,0f,0f,kind=="stats");c.restore()}
                 else -> chip(c,21f,23f)
@@ -115,6 +116,8 @@ internal class SettingArt(context:Context, private val kind:String):View(context
             when(kind) {
                 "screen" -> { phone(c,18f,10f,true);gamepad(c,52f,53f);arrow(c,53f,37f,105f);tv(c,111f,8f) }
                 "audio" -> {phone(c,18f,10f,false);speaker(c,60f,21f);tv(c,111f,8f)}
+                "network" -> {phone(c,18f,10f,false);round(c,60f,33f,39f,20f,4f,grey);wifi(c,79f,32f,.55f);line(c,48f,42f,60f,42f,mint);line(c,99f,42f,111f,42f,mint);tv(c,111f,8f)}
+                "usb" -> {phone(c,18f,10f,false);tv(c,111f,8f);line(c,33f,72f,33f,78f,mint,3f);line(c,33f,78f,105f,78f,mint,3f);line(c,105f,78f,105f,42f,mint,3f);line(c,105f,42f,111f,42f,mint,3f);round(c,29f,70f,8f,6f,1f,mint);round(c,107f,38f,7f,8f,1f,mint)}
                 "direct" -> {phone(c,18f,10f,false);wifi(c,79f,43f,.84f);tv(c,111f,8f)
                     p.style=Paint.Style.FILL;p.color=mint;p.textSize=10f;p.textAlign=Paint.Align.CENTER
                     c.drawText("5 ГГц",79f,61f,p);p.textAlign=Paint.Align.LEFT}

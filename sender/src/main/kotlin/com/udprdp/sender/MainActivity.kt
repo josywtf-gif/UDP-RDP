@@ -31,7 +31,20 @@ import rikka.shizuku.Shizuku
 
 class MainActivity: Activity() {
     private var discovery:Discovery?=null
-    private lateinit var wifiDirect:Switch
+    private enum class ConnectionMethod(val label:String,val art:String,val description:String) {
+        WIFI("WI-FI","network","Подключение через общую локальную сеть. Телефон и телевизор должны быть подключены к одному роутеру."),
+        DIRECT("WI-FI Direct","direct","Прямое беспроводное подключение в диапазоне 5 ГГц без роутера. Требуется поддержка Wi-Fi Direct."),
+        USB("ADB USB","usb","Прямое подключение кабелем. Включите отладку по USB на смартфоне и подтвердите запрос RSA. Wi-Fi и роутер не требуются.")
+    }
+    private var connectionMethod=ConnectionMethod.WIFI
+    private val wifiDirectSelected get()=connectionMethod==ConnectionMethod.DIRECT
+    private val usbSelected get()=connectionMethod==ConnectionMethod.USB
+    private val connectionCards=mutableListOf<LinearLayout>()
+    private val connectionNames=mutableListOf<TextView>()
+    private val connectionMarks=mutableListOf<TextView>()
+    private val connectionBodies=mutableListOf<LinearLayout>()
+    private val connectionMotion=AccordionMotion()
+    private fun connectionLocked()=StreamService.running || captureRequested || direct.reserved || pendingUntil>SystemClock.elapsedRealtime()
     private val direct by lazy { WifiDirectLink.sender(this) }
     private var discoveryStarted=false
     private var directBrowse=false
@@ -307,6 +320,48 @@ class MainActivity: Activity() {
         }
         presetMotion.show(presetBodies,presetBodies.getOrNull(selectedPreset),anchor)
     }
+    private fun addConnectionMethods(parent:LinearLayout) {
+        connectionMethod=ConnectionMethod.entries.firstOrNull { it.name==prefs.getString("connection_method",null) }
+            ?: if(prefs.getBoolean("wifi_direct",false))ConnectionMethod.DIRECT else ConnectionMethod.WIFI
+        ConnectionMethod.entries.forEach { method ->
+            val card=stack().apply { background=shape(panelColor,20,borderColor);setPadding(dp(12),dp(5),dp(12),dp(8)) }
+            val head=line().apply { minimumHeight=dp(52) }
+            head.addView(SettingArt(this,method.art),LinearLayout.LayoutParams(dp(36),dp(36)).apply { rightMargin=dp(10) })
+            val name=label(method.label,17f,Color.WHITE,true)
+            head.addView(name,LinearLayout.LayoutParams(0,-2,1f))
+            val mark=label("○",22f,mutedColor).apply { gravity=Gravity.CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            head.addView(mark,LinearLayout.LayoutParams(dp(32),dp(44)))
+            card.full(head)
+            val body=AccordionPanel(this).apply { visibility=View.GONE }
+            divider(body);art(body,method.art);body.space(6);body.full(label(method.description,13f,mutedColor));body.space(10)
+            card.full(body);parent.full(card);parent.space(8)
+            connectionCards.add(card);connectionNames.add(name);connectionMarks.add(mark);connectionBodies.add(body)
+            clickableCard(card,20) {
+                if(!connectionLocked() && method!=connectionMethod)chooseConnectionMethod(method,head)
+            }
+        }
+        renderConnectionMethods()
+    }
+    private fun chooseConnectionMethod(method:ConnectionMethod,anchor:View?=null,askPermission:Boolean=true) {
+        connectionMethod=method
+        prefs.edit().putString("connection_method",method.name).remove("wifi_direct").apply()
+        found.clear()
+        renderConnectionMethods(anchor)
+        if(askPermission && wifiDirectSelected && !WifiDirectLink.permitted(this) && WifiDirectLink.supported(this))
+            requestPermissions(WifiDirectLink.permissions(),42)
+        syncDiscovery();refreshConnection()
+    }
+    private fun renderConnectionMethods(anchor:View?=null) {
+        connectionCards.forEachIndexed { index,card ->
+            val selected=index==connectionMethod.ordinal
+            card.background=shape(panelColor,20,if(selected)accentColor else borderColor)
+            connectionNames[index].setTextColor(if(selected)brightAccent else Color.WHITE)
+            connectionMarks[index].text=if(selected)"✓" else "○"
+            connectionMarks[index].setTextColor(if(selected)brightAccent else mutedColor)
+            if(Build.VERSION.SDK_INT>=30)card.stateDescription=if(selected)"Выбрано" else "Не выбрано"
+        }
+        connectionMotion.show(connectionBodies,connectionBodies.getOrNull(connectionMethod.ordinal),anchor)
+    }
     private fun section(parent: LinearLayout, title: String, description: String): LinearLayout {
         val outer = stack().apply {
             background = shape(panelColor,20,borderColor)
@@ -348,8 +403,8 @@ class MainActivity: Activity() {
         if(Build.VERSION.SDK_INT>=30)(entry.body.parent as? View)?.stateDescription=if(open)"Раскрыто" else "Свёрнуто"
     }
     private fun toggleSection(parent:LinearLayout,entry:Section,anchor:View) {
-        // Finish a preset expansion before changing its nested content height.
-        presetMotion.finish()
+        // Finish nested expansions before changing the section height.
+        presetMotion.finish();connectionMotion.finish()
         val group=sections[parent] ?: return
         val motion=sectionMotions.getOrPut(parent){AccordionMotion()}
         val next=if(entry.open)null else entry.body
@@ -723,17 +778,9 @@ class MainActivity: Activity() {
         }
         appOptions = scrolling(appSettings)
         header(appSettings,appOptions,"Настройки","","Назад") { showPage(0) }
-        val playback=section(appOptions,"Трансляция","Звук, подключение и дисплей смартфона")
-        wifiDirect=toggle(playback,"Wi-Fi Direct","wifi_direct",false)
-        wifiDirect.setOnCheckedChangeListener { _,checked ->
-            prefs.edit().putBoolean("wifi_direct",checked).apply()
-            found.clear()
-            if(checked && !WifiDirectLink.permitted(this) && WifiDirectLink.supported(this)) {
-                requestPermissions(WifiDirectLink.permissions(),42)
-            }
-            syncDiscovery()
-            refreshConnection()
-        }
+        val connectionOptions=section(appOptions,"Способ подключения","Выберите способ соединения")
+        addConnectionMethods(connectionOptions)
+        val playback=section(appOptions,"Трансляция","Звук и дисплей смартфона")
         transmitAudio=toggle(playback,"Передача звука","transmit_audio",true)
         transmitAudio.setOnCheckedChangeListener { _, checked ->
             prefs.edit().putBoolean("transmit_audio",checked).apply()
@@ -803,7 +850,7 @@ class MainActivity: Activity() {
 
     private fun showPage(next: Int) {
         if(next==page)return
-        presetMotion.finish()
+        presetMotion.finish();connectionMotion.finish()
         sectionMotions.values.forEach { it.finish() }
         if (page != 0) save()
         home.animate().cancel();appSettings.animate().cancel()
@@ -875,7 +922,7 @@ class MainActivity: Activity() {
         if (!::devices.isInitialized || !::settingsNotice.isInitialized) return
         val running=StreamService.running
         syncDiscovery()
-        if(::wifiDirect.isInitialized)wifiDirect.isEnabled=!running && !captureRequested && !direct.reserved && pendingUntil<=SystemClock.elapsedRealtime() && (WifiDirectLink.supported(this) || wifiDirect.isChecked)
+        connectionCards.forEach { it.isEnabled=!connectionLocked() }
         if(::fitDisplay.isInitialized) {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
             fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
@@ -911,10 +958,11 @@ class MainActivity: Activity() {
         val detail=when {
             running&&StreamService.lockedSummary.isNotBlank() -> StreamService.lockedSummary
             running||pending -> "Управление трансляцией"
-            found.isEmpty() && wifiDirect.isChecked && !WifiDirectLink.supported(this) -> "Wi-Fi Direct не поддерживается."
-            found.isEmpty() && wifiDirect.isChecked && !WifiDirectLink.permitted(this) -> "Разрешите поиск ближайших устройств в настройках Android."
-            found.isEmpty() && wifiDirect.isChecked && !WifiDirectLink.locationEnabled(this) -> "Включите системную геолокацию для поиска Wi-Fi Direct."
-            found.isEmpty() && wifiDirect.isChecked -> "Откройте UDP-RDP на телевизоре. Поиск Wi-Fi Direct 5 ГГц."
+            found.isEmpty() && wifiDirectSelected && !WifiDirectLink.supported(this) -> "Wi-Fi Direct не поддерживается."
+            found.isEmpty() && wifiDirectSelected && !WifiDirectLink.permitted(this) -> "Разрешите поиск ближайших устройств в настройках Android."
+            found.isEmpty() && wifiDirectSelected && !WifiDirectLink.locationEnabled(this) -> "Включите системную геолокацию для поиска Wi-Fi Direct."
+            found.isEmpty() && wifiDirectSelected -> "Откройте UDP-RDP на телевизоре. Поиск Wi-Fi Direct 5 ГГц."
+            found.isEmpty() && usbSelected -> "Подключите USB-кабель, включите отладку по USB и подтвердите запрос на смартфоне."
             found.isEmpty() -> "Откройте UDP-RDP на телевизоре в той же сети."
             else -> "Доступно устройств: "+found.size
         }
@@ -957,25 +1005,31 @@ class MainActivity: Activity() {
         super.onSaveInstanceState(outState)
     }
     private fun syncDiscovery() {
-        if(!::wifiDirect.isInitialized)return
+        if(connectionCards.isEmpty())return
+        // Keep the USB discovery service alive through the system capture dialog.
+        UsbSenderBridge.activity(discoveryStarted || captureRequested)
         val idle=discoveryStarted && !StreamService.running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
-        val lan=idle && !wifiDirect.isChecked && !direct.reserved
+        val lan=idle && connectionMethod==ConnectionMethod.WIFI && !direct.reserved
+        if(usbSelected && idle) {
+            val tv=UsbSenderBridge.availableTv()
+            if(tv!=null)found[tv.ip]=Seen(tv,SystemClock.elapsedRealtime()) else found.remove(UsbTunnel.HOST)
+        } else if(!usbSelected)found.remove(UsbTunnel.HOST)
         if(lan!=lanBrowse) {
             lanBrowse=lan
             if(lan) {
                 val next=Discovery(this,false) { tv -> runOnUiThread {
-                    if(!isDestroyed && lanBrowse && !wifiDirect.isChecked && tv.ip.isNotBlank()){
+                    if(!isDestroyed && lanBrowse && connectionMethod==ConnectionMethod.WIFI && tv.ip.isNotBlank() && tv.ip!=UsbTunnel.HOST){
                         found[tv.ip]=Seen(tv,SystemClock.elapsedRealtime());refreshConnection()
                     }
                 } }
                 next.quietWhen={StreamService.running};discovery=next;next.start()
             } else {discovery?.stop();discovery=null}
         }
-        val p2p=idle && wifiDirect.isChecked && WifiDirectLink.supported(this) && WifiDirectLink.permitted(this) && !direct.reserved
+        val p2p=idle && wifiDirectSelected && WifiDirectLink.supported(this) && WifiDirectLink.permitted(this) && !direct.reserved
         if(p2p!=directBrowse) {
             directBrowse=p2p
             if(p2p)direct.browseSender { tv ->
-                if(!isDestroyed && directBrowse && wifiDirect.isChecked) {
+                if(!isDestroyed && directBrowse && wifiDirectSelected) {
                     found[tv.ip]=Seen(tv,SystemClock.elapsedRealtime());refreshConnection()
                 }
             } else direct.stopBrowsing()
@@ -986,7 +1040,7 @@ class MainActivity: Activity() {
     override fun onPause() { foregroundPage=false;ambient.setAnimating(false);save(); super.onPause() }
     override fun onDestroy() {
         aboutDialog?.dismiss();aboutDialog=null
-        presetMotion.finish();sectionMotions.values.forEach { it.finish() }
+        presetMotion.finish();connectionMotion.finish();sectionMotions.values.forEach { it.finish() }
         home.animate().cancel();appSettings.animate().cancel()
         if(isFinishing && !StreamService.running && pendingUntil<=SystemClock.elapsedRealtime())direct.cancelSender()
         Shizuku.removeRequestPermissionResultListener(screenPermissionListener);super.onDestroy()
@@ -1061,7 +1115,7 @@ class MainActivity: Activity() {
         save()
         captureRequested = true
         pendingAddress = address
-        if(wifiDirect.isChecked) {
+        if(wifiDirectSelected) {
             direct.connect(seen.tv) { ip,error ->
                 if(isDestroyed){direct.cancelSender();return@connect}
                 if(ip==null) {
@@ -1084,7 +1138,7 @@ class MainActivity: Activity() {
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
         super.onRequestPermissionsResult(code,permissions,results)
         if(code==42) {
-            if(!WifiDirectLink.permitted(this))wifiDirect.isChecked=false
+            if(wifiDirectSelected && !WifiDirectLink.permitted(this))chooseConnectionMethod(ConnectionMethod.WIFI,askPermission=false)
             syncDiscovery();refreshConnection()
         }
         if(code==11) { if(results.firstOrNull()!=PackageManager.PERMISSION_GRANTED) transmitAudio.isChecked=false; startActivityForResult(captureIntent(),20) }
@@ -1100,14 +1154,15 @@ class MainActivity: Activity() {
         captureRequested = false
         if(resultCode!=RESULT_OK || data==null) { direct.cancelSender();pendingAddress = null; refreshConnection(); return }
         val address=pendingAddress ?: return
-        if(wifiDirect.isChecked && !direct.validRoute(address)) { direct.cancelSender();pendingAddress=null;refreshConnection();Toast.makeText(this,"Wi-Fi Direct потерян",Toast.LENGTH_LONG).show();return }
+        if(usbSelected && (address!=UsbTunnel.HOST || !UsbSenderBridge.connected())) { pendingAddress=null;refreshConnection();Toast.makeText(this,"ADB USB потерян",Toast.LENGTH_LONG).show();return }
+        if(wifiDirectSelected && !direct.validRoute(address)) { direct.cancelSender();pendingAddress=null;refreshConnection();Toast.makeText(this,"Wi-Fi Direct потерян",Toast.LENGTH_LONG).show();return }
         if(supported.isEmpty()) { direct.cancelSender();pendingAddress=null;refreshConnection();return }
         if(fitDisplay.isChecked && !DisplayPowerController.authorized()) {
             direct.cancelSender();pendingAddress=null;requestFitPermission();refreshConnection();return
         }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
-            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("wifiDirect",wifiDirect.isChecked)
-            .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
+            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("wifiDirect",wifiDirectSelected).putExtra("usbAdb",usbSelected)
+            .putExtra("transport",if(usbSelected)"tcp" else listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",encoderHeadroom.isChecked).putExtra("asyncEncoder",asyncEncoder.isChecked).putExtra("qpGuard",qpGuard.isChecked).putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
@@ -1117,6 +1172,7 @@ class MainActivity: Activity() {
             .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         ambient.setAnimating(false)
-        runCatching { startForegroundService(i) }.onFailure { direct.cancelSender();pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()
+        if(usbSelected)UsbSenderBridge.stream(true)
+        runCatching { startForegroundService(i) }.onFailure { if(usbSelected)UsbSenderBridge.stream(false);direct.cancelSender();pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()
     }
 }

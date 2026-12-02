@@ -56,10 +56,15 @@ class StreamService:Service() {
         codecCallName=name;codecCallStartedMs=SystemClock.elapsedRealtime()
         return try { action() } finally {codecCallStartedMs=0L;codecCallName="idle"}
     }
+    private var usbLostSince=0L
     private val sourceWatch=object:Runnable {
         override fun run() {
             if(!active.get())return
             val now=SystemClock.elapsedRealtime()
+            if(targetAddress==UsbTunnel.HOST && !UsbSenderBridge.connected()) {
+                if(usbLostSince==0L)usbLostSince=now
+                if(now-usbLostSince>=1500L) { fail(IllegalStateException("ADB USB отключён"));return }
+            } else usbLostSince=0L
             val call=codecCallStartedMs
             val lifecycleCall=when(codecCallName) {"configure","createInputSurface","start","stop","release" -> true;else -> false}
             if(call>0 && now-call>=(if(lifecycleCall)5000L else 2500L)) {
@@ -371,6 +376,12 @@ class StreamService:Service() {
                 main.removeCallbacks(sourceWatch);main.post(sourceWatch)
                 runCatching { cpuLock=getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"UDP-RDP:active-stream").apply { setReferenceCounted(false); acquire() } }
                 targetAddress=i.getStringExtra("ip")
+                if(i.getBooleanExtra("usbAdb",false)) {
+                    UsbSenderBridge.stream(true)
+                    if(targetAddress!=UsbTunnel.HOST || !UsbSenderBridge.connected()) {
+                        endReason="ADB USB недоступен";stopSelf();return START_NOT_STICKY
+                    }
+                }
                 if(i.getBooleanExtra("wifiDirect",false) && !WifiDirectLink.sender(this).takeSender(targetAddress.orEmpty()) {
                     endReason="Соединение Wi-Fi Direct потеряно";stopSelf()
                 }) {
@@ -410,7 +421,8 @@ class StreamService:Service() {
                         main.post { if(!destroyed.get())android.widget.Toast.makeText(this,"Не удалось создать отчёт в Download",android.widget.Toast.LENGTH_LONG).show() }
                     }.getOrNull() else null
                     if(i.getBooleanExtra("wifiDirect",false))sessionReport?.noteEncoder("Wi-Fi Direct frequencyMHz="+WifiDirectLink.sender(this).frequency,0)
-                    runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:stream").apply { setReferenceCounted(false); acquire() } }
+                    if(i.getBooleanExtra("usbAdb",false))sessionReport?.noteEncoder("Connection: ADB USB / TCP",0)
+                    if(!i.getBooleanExtra("usbAdb",false))runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY,"UDP-RDP:stream").apply { setReferenceCounted(false); acquire() } }
                     val permission=if(Build.VERSION.SDK_INT>=33) i.getParcelableExtra("permission",Intent::class.java) else @Suppress("DEPRECATION") i.getParcelableExtra<Intent>("permission")
                     projection=getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("result",Activity.RESULT_OK),requireNotNull(permission))
                     projection!!.registerCallback(callback,handler)
@@ -519,7 +531,7 @@ class StreamService:Service() {
             setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,fps.toFloat()+1f)
             // Native streaming does not need synthetic repeats of a static screen.
             // Avoid feeding potentially old timestamps back through the source age guard.
-            if(i.getStringExtra("transport") in listOf("tcp","legacy"))
+            if(!i.getBooleanExtra("usbAdb",false) && i.getStringExtra("transport") in listOf("tcp","legacy"))
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
             setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,i.getFloatExtra("key",10f))
             val mode=if(i.getBooleanExtra("cbr",true)) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
@@ -1202,9 +1214,10 @@ class StreamService:Service() {
                         @Suppress("DEPRECATION")
                         val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
                         val directMode=options?.getBooleanExtra("wifiDirect",false)==true
-                        val txMbps=if(!directMode && Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
-                        val linkFrequency=if(directMode)WifiDirectLink.sender(this).frequency.takeIf { it>0 } else wifi?.frequency
-                        val linkRssi=if(directMode)null else wifi?.rssi
+                        val usbMode=options?.getBooleanExtra("usbAdb",false)==true
+                        val txMbps=if(!usbMode && !directMode && Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
+                        val linkFrequency=if(usbMode)null else if(directMode)WifiDirectLink.sender(this).frequency.takeIf { it>0 } else wifi?.frequency
+                        val linkRssi=if(usbMode || directMode)null else wifi?.rssi
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         val callbackDrain=callbackDrainWindow.snapshot()
                         sessionReport?.noteNetwork(current.generation,
@@ -1218,7 +1231,7 @@ class StreamService:Service() {
                     }
                     if(now-lastStart>=250) {
                         val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
-                            .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",AudioPacketFec.VERSION).put("audioOpus",OpusPacket.VERSION)
+                            .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",if(options?.getBooleanExtra("usbAdb",false)==true)0 else AudioPacketFec.VERSION).put("audioOpus",OpusPacket.VERSION)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
                         lastStart=now
@@ -1520,7 +1533,7 @@ class StreamService:Service() {
         runCatching { wifiLock?.release() };wifiLock=null
         runCatching { val s=control; val h=host; if(s!=null) { val id=session;thread(name="stop-notify") { try { if(h!=null) { val msg=Wire.control("stop",id);repeat(3){runCatching { Wire.send(s,h,Wire.CONTROL,msg) };if(it<2)Thread.sleep(40) } } } finally { s.close() } } } }
         // Give the existing stop notification time to reach the receiver.
-        main.postDelayed({ WifiDirectLink.releaseSender(directAddress) },350)
+        main.postDelayed({ WifiDirectLink.releaseSender(directAddress);if(directAddress==UsbTunnel.HOST)UsbSenderBridge.stream(false) },350)
         video?.close()
         pendingResize?.let { handler.removeCallbacks(it) }
         runCatching { display?.surface=null };activeNativeTx?.cancel()
