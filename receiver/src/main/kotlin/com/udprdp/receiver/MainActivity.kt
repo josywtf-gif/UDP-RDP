@@ -243,7 +243,7 @@ class MainActivity:Activity() {
     }
     private fun ensureDirectListening() {
         if(active.get() && drainingSessions.get()==0 && !directListening && WifiDirectLink.supported(this) && WifiDirectLink.permitted(this)) {
-            directListening=true;direct.listenReceiver { syncBeacons() }
+            directListening=true;direct.listenReceiver(ready={directControl.socket?.isClosed==false}) { syncBeacons() }
         }
     }
     private fun syncBeacons() {
