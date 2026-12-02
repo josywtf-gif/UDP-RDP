@@ -17,6 +17,9 @@ import kotlin.concurrent.thread
  * and copies PCM; the renderer is the sole owner of AudioTrack. */
 class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
     @Volatile var fecEnabled=false
+    @Volatile var opusEnabled=false
+    @Volatile private var opusFailed=false
+    val opusSupported:Boolean get()=!opusFailed && runCatching { NativeOpus.decoderAvailable }.getOrDefault(false)
     val fecRecovered=AtomicInteger()
     companion object { private val lifecycle=Executors.newSingleThreadExecutor() }
     val audioMissing=AtomicInteger()
@@ -65,6 +68,7 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
     }
     private fun run() {
         var track:AudioTrack?=null
+        var opus:NativeOpus.Decoder?=null
         var receiver:Thread?=null
         var local:DatagramSocket?=null
         try {
@@ -81,33 +85,38 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                 val header=ByteBuffer.wrap(bytes)
                 var lastRx=0L
                 val fec=AudioPacketFec.Receiver()
-                fun offerRepair(repair:AudioPacketFec.Repair?,now:Long){
-                    if(repair!=null && queue.offer(repair.id,repair.pcm,0,0L,now)!=AudioJitterBuffer.Offer.LATE)fecRecovered.incrementAndGet()
+                val opusFec=AudioPacketFec.Receiver(OpusPacket.BYTES)
+                fun offerRepair(repair:AudioPacketFec.Repair?,now:Long,payloadBytes:Int){
+                    if(repair!=null && queue.offer(repair.id,repair.pcm,0,0L,now,payloadBytes)!=AudioJitterBuffer.Offer.LATE)fecRecovered.incrementAndGet()
                 }
                 try {
                     while(wanted && !closed && !s.isClosed) {
                         packet.length=bytes.size
                         try{s.receive(packet)}catch(_:SocketTimeoutException){continue}
-                        if(packet.address!=host || packet.length!=16+AudioJitterBuffer.BYTES)continue
+                        if(packet.address!=host || packet.length<16)continue
                         header.clear();val magic=header.int
                         val now=SystemClock.elapsedRealtimeNanos()
-                        if(magic==AudioPacketFec.MAGIC){
+                        val compressed=magic==OpusPacket.MAGIC || magic==OpusPacket.FEC_MAGIC
+                        val payloadBytes=if(compressed)OpusPacket.BYTES else AudioJitterBuffer.BYTES
+                        if(packet.length!=16+payloadBytes || (compressed && !opusEnabled))continue
+                        val fecState=if(compressed)opusFec else fec
+                        if(magic==AudioPacketFec.MAGIC || magic==OpusPacket.FEC_MAGIC){
                             val base=header.int;val token=header.int;val version=header.int
                             if(fecEnabled && token==fecToken && version==AudioPacketFec.VERSION){
-                                offerRepair(fec.parity(base,bytes,16,now),now);LockSupport.unpark(renderer)
+                                offerRepair(fecState.parity(base,bytes,16,now),now,payloadBytes);LockSupport.unpark(renderer)
                             }
                             continue
                         }
-                        if(magic!=Wire.MAGIC)continue
+                        if(magic!=Wire.MAGIC && magic!=OpusPacket.MAGIC)continue
                         val id=header.int;val stamp=header.long
                         if(lastRx>0)updatePeak(audioRxGapUs,((now-lastRx)/1000).coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
                         lastRx=now
-                        when(queue.offer(id,bytes,16,stamp,now)) {
+                        when(queue.offer(id,bytes,16,stamp,now,payloadBytes)) {
                             AudioJitterBuffer.Offer.REORDERED -> audioReordered.incrementAndGet()
                             AudioJitterBuffer.Offer.LATE -> audioLate.incrementAndGet()
                             else -> Unit
                         }
-                        if(fecEnabled)offerRepair(fec.data(id,bytes,16,now),now)
+                        if(fecEnabled)offerRepair(fecState.data(id,bytes,16,now),now,payloadBytes)
                         LockSupport.unpark(renderer)
                     }
                 }catch(e:Exception){if(wanted && !closed && !s.isClosed)Log.w("UDP-RDP","Audio RX",e)}
@@ -146,6 +155,7 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
             var softRate=48000
             var remaining=0;var offset=0;var written=0L
             var started=false;var fade=false
+            var lastWasOpus=false
             var head=t.playbackHeadPosition
             var headProgressAt=0L
             var lastLeft=0;var lastRight=0;var underruns=t.underrunCount
@@ -181,12 +191,14 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                 // Reserve room for capture bursts beside hardware-owned PCM.
                 queue.trim((totalFor(target)-q-remaining/4).coerceAtLeast(0),now)
                 if(remaining==0 && q<target) {
-                    val n=queue.take(pcm,now,if(playing)q else target)
+                    val n=queue.take(pcm,now,if(started)q else target,priming=!started)
                     val starvation=n==AudioJitterBuffer.WAIT && AudioPlayoutBudget.needsConcealment(playing,q)
                     if(n!=AudioJitterBuffer.WAIT || starvation) {
                         fade=queue.takeDiscontinuity() || fade
                         if(n==AudioJitterBuffer.GAP || starvation) {
-                            pcm.fill(0);AudioPcmFade.blend(pcm,0,pcm.size,lastLeft,lastRight)
+                            if(!lastWasOpus || opus?.decode(null,pcm)!=true) {
+                                pcm.fill(0);AudioPcmFade.blend(pcm,0,pcm.size,lastLeft,lastRight)
+                            }
                             audioConcealed.addAndGet(AudioJitterBuffer.FRAMES)
                             if(starvation) {
                                 queue.noteStarvation()
@@ -198,7 +210,26 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
                                 audioTargetFrames.set(target)
                             }
                             fade=true
-                        } else if(fade) { AudioPcmFade.blend(pcm,0,n,lastLeft,lastRight);fade=false }
+                        } else {
+                            // Decode only AFTER reordering/FEC, on the playout owner.
+                            if(n==OpusPacket.BYTES) {
+                                if(opus==null && !opusFailed) {
+                                    opus=runCatching { NativeOpus.Decoder.open() }.getOrNull()
+                                    if(opus==null) {
+                                        opusFailed=true;opusEnabled=false
+                                        Log.w("UDP-RDP","Opus decoder unavailable; requesting PCM fallback")
+                                    }
+                                }
+                                val d=opus
+                                if(!lastWasOpus)d?.reset()
+                                if(d?.decode(pcm,pcm)!=true) {
+                                    if(d?.decode(null,pcm)!=true)pcm.fill(0)
+                                    audioConcealed.addAndGet(AudioJitterBuffer.FRAMES);fade=true
+                                }
+                                lastWasOpus=d!=null
+                            } else lastWasOpus=false
+                            if(fade){AudioPcmFade.blend(pcm,0,pcm.size,lastLeft,lastRight);fade=false}
+                        }
                         remaining=if(softRate==48000){writeBuffer=pcm;pcm.size} else {writeBuffer=output;adapter.convert(pcm,output,softRate)}
                         offset=0
                     }
@@ -255,6 +286,7 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0) {
             playing=false;local?.close();receiver?.join(750)
             if(socket===local)socket=null
             audioRate.set(48000);audioTrackBuffer.set(0);audioTargetFrames.set(0);audioSoftRate.set(48000);audioBudgetFrames.set(0)
+            runCatching{opus?.close()}
             runCatching{track?.stop()};runCatching{track?.release()}
         }
     }

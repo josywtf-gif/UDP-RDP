@@ -373,6 +373,7 @@ class MainActivity:Activity() {
             }
         }
         sessionAudio?.fecEnabled=j.optInt("audioFec")==AudioPacketFec.VERSION
+        sessionAudio?.let { it.opusEnabled=j.optInt("audioOpus")==OpusPacket.VERSION && it.opusSupported }
         sessionAudio?.setEnabled(next.audio && !receiverOptions.mute)
         probeOnly=j.optBoolean("probeOnly",false)
         sourceBlocked=j.optBoolean("sourceBlocked",false)
@@ -392,7 +393,7 @@ class MainActivity:Activity() {
         reply(if(currentPlayer?.ready==true)"ack" else "heartbeat",org.json.JSONObject().put("generation",next.generation).put("wire",Wire.VERSION)
             .put("decoderInfo",(decoderHistory+" "+currentPlayer?.decoderInfo.orEmpty()).trim().takeLast(480))
             .put("decoderReady",currentPlayer?.ready==true).put("decoderEpoch",playbackToken)
-            .put("recovering",recoveryVisible || currentPlayer?.ready!=true).put("audioReady",sessionAudio?.playing==true).put("audioFec",if(sessionAudio?.fecEnabled==true)AudioPacketFec.VERSION else 0)
+            .put("recovering",recoveryVisible || currentPlayer?.ready!=true).put("audioReady",sessionAudio?.playing==true).put("audioFec",if(sessionAudio?.fecEnabled==true)AudioPacketFec.VERSION else 0).put("audioOpus",if(sessionAudio?.opusEnabled==true)OpusPacket.VERSION else 0)
             .put("t0",j.optLong("t0",-1)).put("t1",arrivedUs).put("t2",System.nanoTime()/1000))
         if(telemetry.isNotEmpty() && (telemetrySeq!=lastTelemetrySeq || now-lastTelemetryReply>=750)){
             lastTelemetrySeq=telemetrySeq;lastTelemetryReply=now

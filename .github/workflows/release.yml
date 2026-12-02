@@ -35,6 +35,11 @@ jobs:
           /tmp/udprdp-fec-test
           g++ -std=c++17 -O2 -Wall -Wextra -Werror=return-type -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" common/src/test/cpp/transport_test.cpp -o /tmp/udprdp-transport-test
           /tmp/udprdp-transport-test
+      - name: Test Opus 5 ms audio and loss concealment
+        run: |
+          cmake -S common/src/main/cpp -B /tmp/udprdp-opus-test -DUDPRDP_HOST_OPUS_TEST=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build /tmp/udprdp-opus-test --parallel 2
+          ctest --test-dir /tmp/udprdp-opus-test --output-on-failure
       - name: Verify permanent signing key
         run: keytool -list -keystore signing/release-debug.jks -storepass android -alias androiddebugkey
       - name: Test protocol and build both APKs

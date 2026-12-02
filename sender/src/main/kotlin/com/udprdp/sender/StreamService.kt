@@ -104,6 +104,8 @@ class StreamService:Service() {
     private val acknowledged:Boolean get()=spec?.generation?.let { it==acknowledgedGeneration }==true
     @Volatile private var remoteAudioReady=false
     @Volatile private var remoteAudioFec=false
+    @Volatile private var remoteAudioOpus=false
+    @Volatile private var remoteAudioNegotiated=false
     @Volatile private var lastAck=0L
     private val requestSync=AtomicBoolean(false)
     private val confirmedLossSync=AtomicBoolean(false)
@@ -388,7 +390,7 @@ class StreamService:Service() {
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true))
-                    session=UUID.randomUUID().toString();remoteAudioFec=false
+                    session=UUID.randomUUID().toString();remoteAudioFec=false;remoteAudioOpus=false;remoteAudioNegotiated=false
                     endReason="Остановка на смартфоне / завершение сервиса"
                     sessionReport=if(i.getBooleanExtra("saveReport",true)) runCatching { SessionReport.open(this,i) }.onFailure {
                         android.util.Log.e("UDP-RDP","Could not create session report",it)
@@ -598,6 +600,16 @@ class StreamService:Service() {
         spec?.let { sessionReport?.setStream(it) }
         sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
+        sessionReport?.let { report ->
+            val referenceKeys=if(Build.VERSION.SDK_INT>=31)runCatching {
+                runningCodec.supportedVendorParameters.filter {
+                    it.contains("ltr",true) || it.contains("reference",true) || it.contains("invalidate",true)
+                }.sorted().joinToString(",") { key ->
+                    key+":"+runCatching { runningCodec.getParameterDescriptor(key)?.type }.getOrNull()
+                }
+            }.getOrDefault("query failed") else "API<31"
+            report.noteEncoder("ReferenceRecovery: IDR; vendor reference keys="+referenceKeys.ifEmpty{"none"},generation)
+        }
         encodeThread=thread(name="video-encode") { drain(runningCodec,token,initialBitrate,callbacks) }
     }
     // Do not feed the first picture into an encoder whose receiver is not ready yet.
@@ -707,7 +719,7 @@ class StreamService:Service() {
                     if(start-unit.queuedNs>budget.sendAgeLimit(key) && !legacy) {
                         val reset=resetQueue(unit.epoch)
                         val discarded=1+reset.coerceAtLeast(0);sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
-                        if(reset>=0){localVideoPressure.incrementAndGet();sendFailed.set(true);requestSync.set(true)}
+                        if(reset>=0){sendFailed.set(true);requestSync.set(true)}
                         continue
                     }
                     maxQueueMs=maxOf(maxQueueMs,(start-unit.queuedNs)/1_000_000L)
@@ -724,12 +736,11 @@ class StreamService:Service() {
                     } catch(_:java.io.IOException) { false }
                     val end=System.nanoTime()
                     maxCounter(sendMaxUs,((end-start)/1000).toInt())
-                    if(!key && end-start>budget.sendQueueNs)localVideoPressure.incrementAndGet()
                     if(!sent) {
                         sendFailures.incrementAndGet()
                         val reset=resetQueue(unit.epoch)
                         sourceDrops.addAndGet(1+reset.coerceAtLeast(0))
-                        if(reset>=0){localVideoPressure.incrementAndGet();sendFailed.set(true);requestSync.set(true)}
+                        if(reset>=0){sendFailed.set(true);requestSync.set(true)}
                         continue
                     }
                     if(key) {
@@ -860,7 +871,7 @@ class StreamService:Service() {
                         }
                         val copyStart=System.nanoTime()
                         val acquired=pool.tryAcquire(size.toInt())
-                        if(acquired==null){sourceDrops.addAndGet(1+resetQueue());localVideoPressure.incrementAndGet();needsKey=true;syncOutstanding=false;requestSync.set(true);continue}
+                        if(acquired==null){sourceDrops.addAndGet(1+resetQueue());needsKey=true;syncOutstanding=false;requestSync.set(true);continue}
                         lease=acquired
                         if(key)acquired.buffer.putInt(config.size).put(config)
                         acquired.buffer.put(b);acquired.buffer.flip()
@@ -901,7 +912,6 @@ class StreamService:Service() {
                     if((oldest!=null && enqueueNs-oldest.queuedNs>budget.sendAgeLimit(oldest.flags and Wire.KEY!=0)) || !sendQueue.offer(unit)) {
                         val epoch=sendEpoch.incrementAndGet()
                         val discarded=clearSendQueue()+if(key) 0 else 1;sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded); 
-                        localVideoPressure.incrementAndGet()
                         val drops=localDrops.incrementAndGet()
                         android.util.Log.w("UDP-RDP","Video send backlog reset: $drops")
                         needsKey=true;syncOutstanding=false
@@ -1050,7 +1060,7 @@ class StreamService:Service() {
                     }
                     if(now-lastStart>=250) {
                         val msg=current.json().put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
-                            .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",AudioPacketFec.VERSION)
+                            .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",AudioPacketFec.VERSION).put("audioOpus",OpusPacket.VERSION)
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
                         lastStart=now
@@ -1104,7 +1114,7 @@ class StreamService:Service() {
                                         sessionReport?.noteEncoder("Reconnect: control restored",current.generation)
                                     }
                                     acknowledgedGeneration=if(decoderReady)current.generation else 0
-                                    remoteAudioReady=j.optBoolean("audioReady",false);remoteAudioFec=j.optInt("audioFec")==AudioPacketFec.VERSION;reconnecting=remoteRecovering;connected=decoderReady && !remoteRecovering;lastAck=SystemClock.elapsedRealtime()
+                                    remoteAudioReady=j.optBoolean("audioReady",false);remoteAudioFec=j.optInt("audioFec")==AudioPacketFec.VERSION;remoteAudioOpus=j.optInt("audioOpus")==OpusPacket.VERSION;remoteAudioNegotiated=true;reconnecting=remoteRecovering;connected=decoderReady && !remoteRecovering;lastAck=SystemClock.elapsedRealtime()
                                     if(decoderReady)startupStatus=""
                                     val ackGeneration=j.optInt("generation")
                                     if(decoderReady && attachedGeneration!=ackGeneration)handler.post { if(acknowledged)attachCapture(ackGeneration) }
@@ -1149,8 +1159,7 @@ class StreamService:Service() {
                                     }
                                     if(j.optBoolean("networkLoss")) { fecPressure.set(true);link.loss(now) }
                                     if(j.optBoolean("fecPressure")) fecPressure.set(true)
-                                    // Decoder overload influences transport pressure only, never encoder quality.
-                                    if(j.optBoolean("overload"))receiverPressure=(receiverPressure+1).coerceAtMost(4)
+                                    // Decoder overload is recovered by the decoder/IDR path, not network pressure.
                                 }
                             }
                             if(j.optString("type")=="telemetry" && j.optInt("wire")==Wire.VERSION) sessionReport?.accept(j)
@@ -1190,6 +1199,7 @@ class StreamService:Service() {
         audioThread=thread(name="audio-capture") {
             var record:AudioRecord?=null
             var channel:java.nio.channels.DatagramChannel?=null
+            var opus:NativeOpus.Encoder?=null
             var retryable=true
             try {
                 runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
@@ -1207,6 +1217,12 @@ class StreamService:Service() {
                 val header=ByteBuffer.wrap(bytes)
                 val fec=AudioPacketFec.Sender()
                 val fecPacket=ByteBuffer.allocate(AudioPacketFec.HEADER+AudioPacketFec.BYTES)
+                val opusBytes=ByteArray(16+OpusPacket.BYTES)
+                val opusHeader=ByteBuffer.wrap(opusBytes)
+                val opusFec=AudioPacketFec.Sender(OpusPacket.BYTES)
+                val opusFecPacket=ByteBuffer.allocate(AudioPacketFec.HEADER+OpusPacket.BYTES)
+                var audioModeChosen=false
+                var pcmPeak=0
                 val fecToken=session.hashCode()
                 val target=InetSocketAddress(requireNotNull(host),Wire.AUDIO)
                 val tx=java.nio.channels.DatagramChannel.open()
@@ -1236,6 +1252,14 @@ class StreamService:Service() {
                     if(filled<AudioPacketFec.BYTES)continue
                     filled=0
                     capturedFrames+=240
+                    if(sessionReport!=null) {
+                        // Sparse diagnostic sampling of both PCM channels, no allocation.
+                        for(at in 16 until bytes.size-3 step 32) {
+                            val l=((bytes[at].toInt() and 255) or (bytes[at+1].toInt() shl 8)).toShort().toInt()
+                            val r=((bytes[at+2].toInt() and 255) or (bytes[at+3].toInt() shl 8)).toShort().toInt()
+                            pcmPeak=maxOf(pcmPeak,kotlin.math.abs(l),kotlin.math.abs(r))
+                        }
+                    }
                     if(!retryReset && capturedFrames>=240_000L){audioRetryAttempt.set(0);retryReset=true}
                     val readAt=SystemClock.elapsedRealtimeNanos()
                     if(lastCaptureNs>0)maxCaptureGapUs=maxOf(maxCaptureGapUs,(readAt-lastCaptureNs)/1000)
@@ -1254,20 +1278,38 @@ class StreamService:Service() {
                     // Audio is session-scoped. A short video renegotiation or
                     // missed heartbeat must not stop PCM on an established session.
                     val controlAlive=lastAck>0L && now-lastAck<RecoveryWatch.TIMEOUT_MS
-                    if(controlAlive) {
+                    if(controlAlive && remoteAudioNegotiated) {
+                        if(!audioModeChosen) {
+                            audioModeChosen=true
+                            if(remoteAudioOpus)opus=runCatching { NativeOpus.Encoder.open() }.getOrNull()
+                            sessionReport?.noteEncoder("Audio transport: "+(if(opus!=null)"Opus 160 kbit/s, 5 ms, stereo" else "PCM16 fallback"),spec?.generation ?: generation)
+                        }
+                        if(opus!=null && !remoteAudioOpus){
+                            opus?.close();opus=null;opusFec.reset()
+                            sessionReport?.noteEncoder("Audio transport: receiver declined Opus, PCM16 fallback",spec?.generation ?: generation)
+                        }
+                        val compressed=opus?.let { runCatching { it.encode(bytes,16,opusBytes,16) }.getOrDefault(false) }==true
+                        if(opus!=null && !compressed) {
+                            opus?.close();opus=null;opusFec.reset()
+                            sessionReport?.noteEncoder("Audio transport: Opus encode rejected, PCM16 fallback",spec?.generation ?: generation)
+                        }
                         val id=audioId.incrementAndGet()
-                        // AudioRecord already filled the payload area. No extra PCM copy.
-                        header.clear();header.putInt(Wire.MAGIC).putInt(id).putLong(captureAt)
-                        header.position(bytes.size);header.flip()
-                        val sent=runCatching { tx.send(header,target)==bytes.size }.getOrDefault(false)
-                        // Include failed original sends: parity can repair one missing
-                        // packet without ever retrying the original datagram.
-                        if(remoteAudioFec && !videoCongested){
-                            if(fec.add(id,bytes,16)){
-                                fecPacket.clear();fecPacket.putInt(AudioPacketFec.MAGIC).putInt(fec.groupBase).putInt(fecToken).putInt(AudioPacketFec.VERSION).put(fec.parity);fecPacket.flip()
-                                if(runCatching {tx.send(fecPacket,target)==bytes.size}.getOrDefault(false))paritySent++ else parityErrors++
+                        val payload=if(compressed)opusBytes else bytes
+                        val packetHeader=if(compressed)opusHeader else header
+                        packetHeader.clear();packetHeader.putInt(if(compressed)OpusPacket.MAGIC else Wire.MAGIC).putInt(id).putLong(captureAt)
+                        packetHeader.position(payload.size);packetHeader.flip()
+                        val sent=runCatching { tx.send(packetHeader,target)==payload.size }.getOrDefault(false)
+                        // Opus parity is inexpensive and independent of video congestion.
+                        // PCM compatibility retains the original bounded pressure policy.
+                        val fecState=if(compressed)opusFec else fec
+                        val parityPacket=if(compressed)opusFecPacket else fecPacket
+                        if(compressed)fec.reset() else opusFec.reset()
+                        if(remoteAudioFec && (compressed || !videoCongested)){
+                            if(fecState.add(id,payload,16)){
+                                parityPacket.clear();parityPacket.putInt(if(compressed)OpusPacket.FEC_MAGIC else AudioPacketFec.MAGIC).putInt(fecState.groupBase).putInt(fecToken).putInt(AudioPacketFec.VERSION).put(fecState.parity);parityPacket.flip()
+                                if(runCatching {tx.send(parityPacket,target)==payload.size}.getOrDefault(false))paritySent++ else parityErrors++
                             }
-                        }else fec.reset()
+                        }else fecState.reset()
                         if(!sent){failures++;windowErrors++}
                         else {
                             val sentAt=SystemClock.elapsedRealtimeNanos()
@@ -1276,8 +1318,8 @@ class StreamService:Service() {
                             if(sentAt-windowStart>=1_000_000_000L) {
                                 val stampOk=stampNs>0L
                                 val captureLagUs=if(stampOk) (sentAt-stampNs)/1000+(stampFrames-capturedFrames)*1_000_000L/48000 else -1L
-                                sessionReport?.noteEncoder("AudioTX dtMs=${(sentAt-windowStart)/1_000_000}; packets=$windowPackets; errors=$windowErrors; maxGapUs=$maxGapUs; maxReadUs=$maxReadUs; maxCaptureGapUs=$maxCaptureGapUs; captureTimestampValid=$stampOk; captureLagUs=$captureLagUs; capturedFrames=$capturedFrames; fecSent=$paritySent; fecErrors=$parityErrors",spec?.generation ?: generation)
-                                windowStart=sentAt;windowPackets=0;windowErrors=0;maxGapUs=0;maxReadUs=0;maxCaptureGapUs=0;paritySent=0;parityErrors=0
+                                sessionReport?.noteEncoder("AudioTX dtMs=${(sentAt-windowStart)/1_000_000}; packets=$windowPackets; errors=$windowErrors; maxGapUs=$maxGapUs; maxReadUs=$maxReadUs; maxCaptureGapUs=$maxCaptureGapUs; captureTimestampValid=$stampOk; captureLagUs=$captureLagUs; capturedFrames=$capturedFrames; fecSent=$paritySent; fecErrors=$parityErrors; audioCodec=${if(compressed)"opus" else "pcm"}; pcmPeak=$pcmPeak",spec?.generation ?: generation)
+                                windowStart=sentAt;windowPackets=0;windowErrors=0;maxGapUs=0;maxReadUs=0;maxCaptureGapUs=0;paritySent=0;parityErrors=0;pcmPeak=0
                             }
                         }
                     }
@@ -1286,6 +1328,7 @@ class StreamService:Service() {
             } catch(e:Exception) { retryable=e !is SecurityException;android.util.Log.w("UDP-RDP","Audio capture unavailable",e) }
             finally {
                 audioRecord=null
+                runCatching { opus?.close() }
                 runCatching { channel?.close() };runCatching { record?.stop() };runCatching { record?.release() }
                 if(retryable && active.get() && audioEnabled && audioToken==token){
                     val delay=1500L*(1L shl audioRetryAttempt.getAndIncrement().coerceIn(0,3))

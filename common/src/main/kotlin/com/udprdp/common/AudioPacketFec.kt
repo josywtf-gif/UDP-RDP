@@ -1,7 +1,7 @@
 package com.udprdp.common
 
 /**
- * Optional systematic XOR FEC for four 5 ms PCM packets. Data packets keep
+ * Optional systematic XOR FEC for four equal-sized 5 ms audio packets. Data packets keep
  * their old layout. Parity is one distinct 16+960 byte datagram, negotiated
  * through START/ACK. Only recover before the ordinary playout deadline.
  * All instances are confined to their audio network worker.
@@ -15,13 +15,14 @@ object AudioPacketFec {
     private const val ALL=15
     private fun base(id:Int)=id and -COUNT
     private fun xor(dst:ByteArray,src:ByteArray,offset:Int){
-        for(i in 0 until BYTES)dst[i]=(dst[i].toInt() xor src[offset+i].toInt()).toByte()
+        for(i in dst.indices)dst[i]=(dst[i].toInt() xor src[offset+i].toInt()).toByte()
     }
-    class Sender {
+    class Sender(payloadBytes:Int=BYTES) {
+        init { require(payloadBytes in 1..BYTES) }
         private var valid=false
         private var current=0
         private var mask=0
-        val parity=ByteArray(BYTES)
+        val parity=ByteArray(payloadBytes)
         var groupBase=0;private set
         fun reset(){valid=false;mask=0}
         fun add(id:Int,pcm:ByteArray,offset:Int=0):Boolean {
@@ -36,14 +37,15 @@ object AudioPacketFec {
         }
     }
     data class Repair(val id:Int,val pcm:ByteArray)
-    class Receiver {
-        private class Block {
+    class Receiver(payloadBytes:Int=BYTES) {
+        init { require(payloadBytes in 1..BYTES) }
+        private class Block(payloadBytes:Int) {
             var valid=false;var base=0;var first=0L;var mask=0;var parity=false
-            val xor=ByteArray(BYTES)
+            val xor=ByteArray(payloadBytes)
             fun reset(id:Int,now:Long){valid=true;base=id;first=now;mask=0;parity=false;xor.fill(0)}
         }
         // 4 blocks (80 ms), no unbounded history or dynamic packet buffers.
-        private val blocks=Array(4){Block()}
+        private val blocks=Array(4){Block(payloadBytes)}
         private var newest=0
         private var initialized=false
         private fun block(id:Int,now:Long):Block? {
