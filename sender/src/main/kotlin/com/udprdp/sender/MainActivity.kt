@@ -485,7 +485,7 @@ class MainActivity: Activity() {
     // The top and bottom chrome share one translucent palette; only the fade direction changes.
     private fun panelScrim(bottom:Boolean=false)=GradientDrawable().apply {
         orientation=if(bottom)GradientDrawable.Orientation.BOTTOM_TOP else GradientDrawable.Orientation.TOP_BOTTOM
-        setColors(intArrayOf(0x90080B0A,0x80080B0A,0x60080B0A,0x00080B0A),
+        setColors(intArrayOf(Color.argb(144,8,11,10),Color.argb(128,8,11,10),Color.argb(96,8,11,10),Color.argb(0,8,11,10)),
             floatArrayOf(0f,0.42f,0.74f,1f))
     }
     private fun header(parent:FrameLayout,body:LinearLayout,title:String,subtitle:String,buttonText:String,callback:()->Unit) {
