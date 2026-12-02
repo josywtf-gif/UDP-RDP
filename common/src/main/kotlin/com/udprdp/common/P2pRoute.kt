@@ -15,7 +15,8 @@ class P2pRoute(val local: Inet4Address, val interfaceName: String) {
         runCatching { DatagramSocket().use { NativeVideo.pinInterface(it, interfaceName) } }.getOrDefault(false)
     }
 
-    fun valid(peer: InetAddress? = null): Boolean = runCatching {
+    fun valid(peer: InetAddress? = null): Boolean {
+        return runCatching {
         val nic = NetworkInterface.getByName(interfaceName) ?: return false
         if (!nic.isUp) return false
         val subnet = nic.interfaceAddresses.firstOrNull { it.address == local } ?: return false
@@ -39,7 +40,8 @@ class P2pRoute(val local: Inet4Address, val interfaceName: String) {
             probe.connect(peer, Wire.CONTROL)
             probe.localAddress == local
         }
-    }.getOrDefault(false)
+        }.getOrDefault(false)
+    }
 
     /** Apply before bind/connect. No unrestricted socket if pinning failed. */
     fun prepare(socket: DatagramSocket, peer: InetAddress? = null) {
