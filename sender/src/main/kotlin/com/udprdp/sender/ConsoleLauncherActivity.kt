@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.StateListDrawable
 import android.os.BatteryManager
@@ -32,6 +33,7 @@ import kotlin.math.abs
 /** Local console UI. Game input and the capture/transport pipeline stay independent. */
 class ConsoleLauncherActivity:Activity() {
     companion object {
+        @Volatile var foreground=false; private set
         fun openIntent(context:Context)=Intent(context,ConsoleLauncherActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
@@ -47,6 +49,7 @@ class ConsoleLauncherActivity:Activity() {
     private var resumed=false
     private var lastStick=0L
     private var stickDirection=0
+    private val pressedActions=mutableSetOf<Pair<Int,Int>>()
     private var headerStatus:TextView?=null
     private var wallpaper:ConsoleWallpaper?=null
     private var preferredFocus:View?=null
@@ -88,13 +91,14 @@ class ConsoleLauncherActivity:Activity() {
         page=Page.HOME;render(prefs.getString("last_tile_v1",null))
     }
     override fun onResume() {
-        super.onResume();resumed=true;immersive()
+        super.onResume();resumed=true;foreground=true;immersive()
         if(seenSession && !sessionActive()){finish();return}
         main.removeCallbacks(refresh);main.post(refresh)
         updateAnimation()
     }
     override fun onPause() {
-        resumed=false;main.removeCallbacks(refresh);updateAnimation()
+        resumed=false;foreground=false;stickDirection=0;pressedActions.clear()
+        main.removeCallbacks(refresh);updateAnimation()
         super.onPause()
     }
     override fun onDestroy() {
@@ -111,6 +115,7 @@ class ConsoleLauncherActivity:Activity() {
     override fun onWindowFocusChanged(hasFocus:Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if(hasFocus){immersive();ensureFocus()}
+        else { stickDirection=0;pressedActions.clear() }
         updateAnimation()
     }
     private fun updateAnimation() {
@@ -187,9 +192,9 @@ class ConsoleLauncherActivity:Activity() {
     }
     private fun ensureFocus():View? {
         currentFocus?.takeIf { it.isEnabled && it in controls }?.let { return it }
-        val target=preferredFocus?.takeIf { it.isAttachedToWindow && it.isEnabled } ?: controls.firstOrNull()
-        target?.requestFocus()
-        return target
+        val target=preferredFocus?.takeIf { it.isAttachedToWindow && it.isEnabled && it.isShown }
+            ?: controls.firstOrNull { it.isAttachedToWindow && it.isEnabled && it.isShown }
+        return target?.takeIf { it.requestFocus() }
     }
     private fun moveFocus(direction:Int) {
         val from=ensureFocus() ?: return
@@ -201,7 +206,9 @@ class ConsoleLauncherActivity:Activity() {
             else -> View.NO_ID
         }
         val target=if(explicit!=View.NO_ID)findViewById<View>(explicit) else from.focusSearch(direction)
-        target?.takeIf { it in controls && it.isEnabled }?.requestFocus()
+        target?.takeIf { it in controls && it.isEnabled && it.isShown }?.let {
+            if(it.requestFocus())it.requestRectangleOnScreen(Rect(0,0,it.width,it.height),false)
+        }
     }
     private fun profile():View=LinearLayout(this).apply {
         orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
@@ -309,7 +316,7 @@ class ConsoleLauncherActivity:Activity() {
                 tiles.add(glyphTile("add","Добавить","+") { navigate(Page.LIBRARY) })
                 horizontalTiles(root,tiles,176,182)
                 root.addView(View(this),LinearLayout.LayoutParams(-1,0,0.12f))
-                root.addView(text("A  Выбрать     X  Убрать     ↑  Профиль",13f,0xFFC9D2CD.toInt()))
+                root.addView(text("A  Выбрать     X  Убрать     ↑  Профиль     B  Завершить",13f,0xFFC9D2CD.toInt()))
             }
             Page.PROFILE -> {
                 title(root,"Профиль")
@@ -397,8 +404,23 @@ class ConsoleLauncherActivity:Activity() {
     }
     private fun showConfirmation(title:String,message:String,positive:String,action:()->Unit) {
         if(dialog?.isShowing==true)return
-        val d=AlertDialog.Builder(this).setTitle(title).setMessage(message)
-            .setNegativeButton("Отмена",null).setPositiveButton(positive) { _,_ -> action() }.create()
+        var dialogDirection=0
+        val d=object:AlertDialog(this) {
+            override fun dispatchGenericMotionEvent(event:MotionEvent):Boolean {
+                if(!isPadMotion(event))return super.dispatchGenericMotionEvent(event)
+                val direction=motionDirection(event,dialogDirection)
+                if(direction!=0 && direction!=dialogDirection) {
+                    val which=if(direction==View.FOCUS_LEFT || direction==View.FOCUS_UP)BUTTON_NEGATIVE else BUTTON_POSITIVE
+                    getButton(which)?.requestFocus()
+                }
+                dialogDirection=direction
+                return true
+            }
+        }.apply {
+            setTitle(title);setMessage(message)
+            setButton(AlertDialog.BUTTON_NEGATIVE,"Отмена",null as android.content.DialogInterface.OnClickListener?)
+            setButton(AlertDialog.BUTTON_POSITIVE,positive,android.content.DialogInterface.OnClickListener { _,_ -> action() })
+        }
         dialog=d
         d.setOnDismissListener { if(dialog===d)dialog=null;ensureFocus() }
         Ui.showDialog(this,d)
@@ -408,14 +430,18 @@ class ConsoleLauncherActivity:Activity() {
         d.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
         d.setOnKeyListener { _,key,event ->
             when(key) {
-                KeyEvent.KEYCODE_BUTTON_B -> { if(event.action==KeyEvent.ACTION_UP)d.dismiss();true }
-                KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> {
-                    if(event.action==KeyEvent.ACTION_UP)(d.currentFocus as? Button)?.performClick()
+                KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BACK -> {
+                    if(event.action==KeyEvent.ACTION_UP && !event.isCanceled)d.dismiss()
                     true
                 }
-                KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if(event.action==KeyEvent.ACTION_UP && !event.isCanceled)
+                        ((d.currentFocus as? Button) ?: d.getButton(AlertDialog.BUTTON_NEGATIVE))?.performClick()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT,KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_DOWN -> {
                     if(event.action==KeyEvent.ACTION_DOWN) {
-                        val target=if(key==KeyEvent.KEYCODE_DPAD_LEFT)AlertDialog.BUTTON_NEGATIVE else AlertDialog.BUTTON_POSITIVE
+                        val target=if(key==KeyEvent.KEYCODE_DPAD_LEFT || key==KeyEvent.KEYCODE_DPAD_UP)AlertDialog.BUTTON_NEGATIVE else AlertDialog.BUTTON_POSITIVE
                         d.getButton(target)?.requestFocus()
                     }
                     true
@@ -444,9 +470,16 @@ class ConsoleLauncherActivity:Activity() {
             finish()
         }
     }
+    private fun sendMenu(action:String) {
+        if(sessionActive())startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action",action))
+    }
+    private fun navigateDirection(direction:Int) {
+        if(StreamService.consoleMenuId>0L)
+            sendMenu(if(direction==View.FOCUS_UP || direction==View.FOCUS_LEFT)"up" else "down")
+        else moveFocus(direction)
+    }
     override fun dispatchKeyEvent(event:KeyEvent):Boolean {
         val key=event.keyCode
-        if(StreamService.consoleMenuId>0L)return super.dispatchKeyEvent(event)
         val direction=when(key) {
             KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
             KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
@@ -455,38 +488,56 @@ class ConsoleLauncherActivity:Activity() {
             else -> 0
         }
         if(direction!=0) {
-            if(event.action==KeyEvent.ACTION_DOWN)moveFocus(direction)
+            if(event.action==KeyEvent.ACTION_DOWN)navigateDirection(direction)
             return true
         }
-        if(key in setOf(KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BUTTON_X,
-                KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_BUTTON_START)) {
-            if(event.action==KeyEvent.ACTION_UP && !event.isCanceled)when(key) {
-                KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> ensureFocus()?.performClick()
-                KeyEvent.KEYCODE_BUTTON_START -> if(sessionActive())startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action","open"))
-                KeyEvent.KEYCODE_BUTTON_B -> onBackPressed()
-                KeyEvent.KEYCODE_BUTTON_X -> {
-                    val app=ensureFocus()?.let { appTag[it] }
-                    if(app!=null){if(page==Page.LIBRARY)togglePinned(app) else if(page==Page.HOME)remove(app)}
+        when(key) {
+            KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BUTTON_X,
+            KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_BACK,KeyEvent.KEYCODE_BUTTON_START -> {
+                val token=event.deviceId to key
+                if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0)pressedActions.add(token)
+                if(event.action==KeyEvent.ACTION_UP && pressedActions.remove(token) && !event.isCanceled) {
+                    if(StreamService.consoleMenuId>0L) {
+                        when(key) {
+                            KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER -> sendMenu("select")
+                            KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BACK,KeyEvent.KEYCODE_BUTTON_START -> sendMenu("cancel")
+                        }
+                    } else when(key) {
+                        KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_NUMPAD_ENTER -> ensureFocus()?.performClick()
+                        KeyEvent.KEYCODE_BUTTON_START -> sendMenu("open")
+                        KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BACK -> onBackPressed()
+                        KeyEvent.KEYCODE_BUTTON_X -> {
+                            val app=ensureFocus()?.let { appTag[it] }
+                            if(app!=null){if(page==Page.LIBRARY)togglePinned(app) else if(page==Page.HOME)remove(app)}
+                        }
+                    }
                 }
+                return true
             }
-            return true
         }
         return super.dispatchKeyEvent(event)
     }
+    private fun isPadMotion(event:MotionEvent)=event.actionMasked==MotionEvent.ACTION_MOVE &&
+        (event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.isFromSource(InputDevice.SOURCE_GAMEPAD))
+    private fun motionDirection(event:MotionEvent,previous:Int):Int {
+        val hx=event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hy=event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        val hat=abs(hx)>0.5f || abs(hy)>0.5f
+        val x=if(hat)hx else event.getAxisValue(MotionEvent.AXIS_X)
+        val y=if(hat)hy else event.getAxisValue(MotionEvent.AXIS_Y)
+        val threshold=if(previous==0)0.55f else 0.35f
+        return when {
+            abs(x)>threshold && abs(x)>=abs(y) -> if(x>0)View.FOCUS_RIGHT else View.FOCUS_LEFT
+            abs(y)>threshold -> if(y>0)View.FOCUS_DOWN else View.FOCUS_UP
+            else -> 0
+        }
+    }
     override fun dispatchGenericMotionEvent(event:MotionEvent):Boolean {
-        if(StreamService.consoleMenuId>0L)return super.dispatchGenericMotionEvent(event)
-        if(event.actionMasked==MotionEvent.ACTION_MOVE && (event.isFromSource(InputDevice.SOURCE_JOYSTICK)||event.isFromSource(InputDevice.SOURCE_GAMEPAD))) {
-            val hx=event.getAxisValue(MotionEvent.AXIS_HAT_X)
-            val hy=event.getAxisValue(MotionEvent.AXIS_HAT_Y)
-            val x=if(abs(hx)>0.5f)hx else event.getAxisValue(MotionEvent.AXIS_X)
-            val y=if(abs(hy)>0.5f)hy else event.getAxisValue(MotionEvent.AXIS_Y)
-            val dir=when {
-                abs(x)>0.55f && abs(x)>=abs(y) -> if(x>0)View.FOCUS_RIGHT else View.FOCUS_LEFT
-                abs(y)>0.55f -> if(y>0)View.FOCUS_DOWN else View.FOCUS_UP
-                else -> 0
-            }
+        if(isPadMotion(event)) {
+            val dir=motionDirection(event,stickDirection)
             val now=SystemClock.elapsedRealtime()
-            if(dir!=0 && (dir!=stickDirection || now-lastStick>=220L)){moveFocus(dir);lastStick=now}
+            if(dir!=0 && (dir!=stickDirection || now-lastStick>=220L)){navigateDirection(dir);lastStick=now}
             stickDirection=dir
             return true
         }
@@ -497,7 +548,7 @@ class ConsoleLauncherActivity:Activity() {
         when(page) {
             Page.LIBRARY,Page.WALLPAPERS -> navigate(Page.PROFILE)
             Page.PROFILE -> navigate(Page.HOME)
-            Page.HOME -> if(sessionActive()) { GamepadHomeService.leavingLibrary();moveTaskToBack(true) } else finish()
+            Page.HOME -> if(sessionActive())confirmStop() else finish()
         }
     }
 }

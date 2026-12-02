@@ -11,7 +11,7 @@
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
 </activity>
 <activity android:name=".ConsoleLauncherActivity" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden|density|screenLayout|smallestScreenSize"/>
-<service android:name=".GamepadHomeService" android:label="UDP-RDP · Режим консоли / Home" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+<service android:name=".GamepadHomeService" android:label="UDP-RDP · Режим консоли" android:exported="true" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
 <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
 <meta-data android:name="android.accessibilityservice" android:resource="@xml/gamepad_home_service"/>
 </service>

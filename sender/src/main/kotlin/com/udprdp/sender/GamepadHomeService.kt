@@ -2,6 +2,8 @@ package com.udprdp.sender
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Handler
@@ -10,84 +12,103 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
 
-/** User-enabled console shortcut. Never consumes input, changes the HOME role
- * or requests accessibility node/window contents. */
+/** Session-scoped home activity automation. No HOME key interception or launcher role change.
+ * Keep the existing service component so users retain their accessibility permission. */
 class GamepadHomeService:AccessibilityService() {
     companion object {
         private var instance:GamepadHomeService?=null
-        fun isEnabled(context:android.content.Context):Boolean {
-            val expected=android.content.ComponentName(context,GamepadHomeService::class.java)
-            val manager=context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        fun isEnabled(context:Context):Boolean {
+            val expected=ComponentName(context,GamepadHomeService::class.java)
+            val manager=context.getSystemService(AccessibilityManager::class.java)
             return manager.isEnabled && manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
                 val info=it.resolveInfo?.serviceInfo
-                info!=null && android.content.ComponentName(info.packageName,info.name)==expected
+                info!=null && ComponentName(info.packageName,info.name)==expected
             }
         }
-        fun sessionChanged(active:Boolean) { instance?.configure(active) }
-        fun leavingLibrary() { instance?.ignoreHomeUntil=SystemClock.elapsedRealtime()+800L }
-    }
-    private val main=Handler(Looper.getMainLooper())
-    private var homePackage:String?=null
-    private var ignoreHomeUntil=0L
-    private var lastOpen=0L
-    private var heldKey=0
-    private var heldDevice=0
-    private var heldLong=false
-    private val menuKeys=mutableSetOf<Int>()
-    private fun menu(action:String) {
-        if(consoleActive())runCatching { startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action",action)) }
-    }
-    private val longHome=Runnable {
-        if(heldKey!=0 && consoleActive()) {
-            heldLong=true;main.removeCallbacks(open);ignoreHomeUntil=SystemClock.elapsedRealtime()+1200L
-            menu("open")
+        fun sessionChanged(active:Boolean) {
+            val service=instance ?: return
+            if(Looper.myLooper()==Looper.getMainLooper())service.configure(active)
+            else service.main.post { if(instance===service)service.configure(active) }
         }
     }
-    private fun clearHeld() { main.removeCallbacks(longHome);heldKey=0;heldLong=false;menuKeys.clear() }
-    private fun consoleActive()=StreamService.running && StreamService.screenControlEnabled
-    private val open=Runnable {
-        val now=SystemClock.elapsedRealtime()
-        if(consoleActive() && now-lastOpen>=600L) {
-            lastOpen=now
-            runCatching { startActivity(ConsoleLauncherActivity.openIntent(this)) }
-                .onFailure { android.util.Log.w("UDP-RDP","Console Home shortcut",it) }
+
+    private val main=Handler(Looper.getMainLooper())
+    private var monitoring=false
+    private var homes=emptySet<ComponentName>()
+    private var lastOpen=-1000L
+    private var startDevice:Int?=null
+    private val menuKeys=mutableSetOf<Pair<Int,Int>>()
+    private fun consoleActive()=monitoring && StreamService.running && StreamService.screenControlEnabled
+    private fun menu(action:String) {
+        if(consoleActive())runCatching {
+            startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action",action))
+        }
+    }
+    private val longStart=Runnable {
+        if(startDevice!=null && consoleActive() && !ConsoleLauncherActivity.foreground)menu("open")
+    }
+    private fun clearStart() { main.removeCallbacks(longStart);startDevice=null }
+
+    @Suppress("DEPRECATION")
+    private fun resolveHomes():Set<ComponentName> {
+        val intent=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val preferred=packageManager.resolveActivity(intent,PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo
+        val pkg=preferred?.packageName?.takeUnless { it=="android" || it==packageName }
+        val candidates=packageManager.queryIntentActivities(intent,PackageManager.MATCH_DEFAULT_ONLY)
+            .mapNotNull { it.activityInfo }
+            .filter { it.packageName!="android" && it.packageName!=packageName && (pkg==null || it.packageName==pkg) }
+            .toMutableList()
+        if(pkg!=null && preferred!=null)candidates.add(preferred)
+        return buildSet {
+            candidates.forEach {
+                add(ComponentName(it.packageName,it.name))
+                it.targetActivity?.let { target -> add(ComponentName(it.packageName,target)) }
+            }
         }
     }
     override fun onServiceConnected() {
         super.onServiceConnected();instance=this
-        configure(StreamService.screenControlEnabled)
+        configure(StreamService.running && StreamService.screenControlEnabled)
     }
     private fun configure(active:Boolean) {
-        main.removeCallbacks(open);clearHeld()
-        ignoreHomeUntil=0L;lastOpen=0L
-        homePackage=null
-        if(active) {
-            // Resolve the existing default home activity; do not make UDP-RDP
-            // the default launcher or react to unrelated activities/recents.
-            val home=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-            @Suppress("DEPRECATION")
-            val resolved=runCatching { packageManager.resolveActivity(home,PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo }.getOrNull()
-            if(resolved!=null && resolved.packageName!="android" && resolved.packageName!=packageName) {
-                homePackage=resolved.packageName
-            }
-        }
+        monitoring=active
+        clearStart();menuKeys.clear();lastOpen=-1000L
+        homes=if(active)runCatching { resolveHomes() }.getOrDefault(emptySet()) else emptySet()
         val info=serviceInfo ?: return
         val flag=AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS
+        // Key filtering remains solely for the separate TV menu and its Start shortcut.
         info.flags=if(active)info.flags or flag else info.flags and flag.inv()
-        val pkg=homePackage
-        info.eventTypes=if(active && pkg!=null)AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
-        info.packageNames=if(active && pkg!=null)arrayOf(pkg) else null
+        info.eventTypes=if(active && homes.isNotEmpty())AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED else 0
+        info.packageNames=homes.map { it.packageName }.distinct().toTypedArray().takeIf { it.isNotEmpty() }
         serviceInfo=info
     }
+    override fun onAccessibilityEvent(event:AccessibilityEvent?) {
+        if(event==null || !consoleActive() || event.eventType!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)return
+        val pkg=event.packageName?.toString() ?: return
+        val raw=event.className?.toString() ?: return
+        val cls=if(raw.startsWith("."))pkg+raw else raw
+        // Match a real HOME activity, not Recents or a system dialog in the same package.
+        if(ComponentName(pkg,cls) !in homes)return
+        val now=SystemClock.elapsedRealtime()
+        if(now-lastOpen<400L)return
+        lastOpen=now
+        clearStart()
+        if(StreamService.consoleMenuId>0L)menu("cancel")
+        runCatching { startActivity(ConsoleLauncherActivity.openIntent(this)) }
+            .onFailure { android.util.Log.w("UDP-RDP","Return from system home",it) }
+    }
     override fun onKeyEvent(event:KeyEvent):Boolean {
-        val key=event.keyCode
-        val device=event.device
-        val pad=device!=null && (device.supportsSource(InputDevice.SOURCE_GAMEPAD) || device.supportsSource(InputDevice.SOURCE_JOYSTICK))
-        if(pad && event.action==KeyEvent.ACTION_UP && menuKeys.remove(key))return true
+        val token=event.deviceId to event.keyCode
+        if(event.action==KeyEvent.ACTION_UP && menuKeys.remove(token))return true
         if(!consoleActive())return false
-        if(pad && StreamService.consoleMenuId>0L) {
-            val action=when(key) {
+        val device=event.device ?: return false
+        if(!device.supportsSource(InputDevice.SOURCE_GAMEPAD) && !device.supportsSource(InputDevice.SOURCE_JOYSTICK))return false
+        // The local launcher owns its input, including its confirmation dialogs.
+        if(ConsoleLauncherActivity.foreground){clearStart();return false}
+        if(StreamService.consoleMenuId>0L) {
+            val action=when(event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP,KeyEvent.KEYCODE_DPAD_LEFT -> "up"
                 KeyEvent.KEYCODE_DPAD_DOWN,KeyEvent.KEYCODE_DPAD_RIGHT -> "down"
                 KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> "select"
@@ -95,50 +116,23 @@ class GamepadHomeService:AccessibilityService() {
                 else -> null
             }
             if(action!=null && event.action==KeyEvent.ACTION_DOWN) {
-                menuKeys.add(key)
+                menuKeys.add(token)
                 if(event.repeatCount==0)menu(action)
                 return true
             }
         }
-        val startFallback=pad && key==KeyEvent.KEYCODE_BUTTON_START
-        if(key==KeyEvent.KEYCODE_HOME || (pad && key==KeyEvent.KEYCODE_BUTTON_MODE) || startFallback) {
+        // Preserve the existing optional long-Start shortcut in games. Never consume Start.
+        if(event.keyCode==KeyEvent.KEYCODE_BUTTON_START) {
             if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) {
-                heldKey=key;heldDevice=event.deviceId;heldLong=false
-                main.removeCallbacks(open);main.removeCallbacks(longHome);main.postDelayed(longHome,if(startFallback)1000L else 700L)
-            } else if(event.action==KeyEvent.ACTION_UP) {
-                val tracked=heldKey==key && heldDevice==event.deviceId
-                val wasLong=tracked && (heldLong || event.eventTime-event.downTime>=(if(startFallback)1000L else 700L))
-                val sent=tracked && heldLong
-                main.removeCallbacks(longHome);heldKey=0;heldLong=false
-                if(!event.isCanceled) {
-                    if(wasLong) {
-                        main.removeCallbacks(open);ignoreHomeUntil=SystemClock.elapsedRealtime()+1200L
-                        if(!sent)menu("open")
-                    } else if(!startFallback && (pad || (tracked && key==KeyEvent.KEYCODE_HOME)) && StreamService.consoleMenuId==0L) {
-                        main.removeCallbacks(open);main.postDelayed(open,220L)
-                    }
-                }
-            }
+                clearStart();startDevice=event.deviceId;main.postDelayed(longStart,1000L)
+            } else if(event.action==KeyEvent.ACTION_UP && startDevice==event.deviceId)clearStart()
         }
-        // Never consume the actual Home key.
         return false
     }
-    override fun onAccessibilityEvent(event:AccessibilityEvent?) {
-        if(event==null || !consoleActive() || event.eventType!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)return
-        if(StreamService.consoleMenuId>0L || SystemClock.elapsedRealtime()<ignoreHomeUntil)return
-        if(heldKey!=0) {
-            // Some Android builds deliver DOWN but consume UP. Do not lose Home navigation.
-            if(heldLong)return
-            main.removeCallbacks(longHome);heldKey=0;heldLong=false
-        }
-        val pkg=homePackage ?: return
-        if(event.packageName?.toString()!=pkg)return
-        val cls=event.className?.toString().orEmpty()
-        if(cls.startsWith("android.widget.") || cls.startsWith("android.app."))return
-        // A normal Home gesture has already opened the system launcher.
-        // Launch our separate activity without intercepting the gesture.
-        main.removeCallbacks(open);main.postDelayed(open,300L)
+    override fun onInterrupt() { clearStart();menuKeys.clear() }
+    override fun onDestroy() {
+        configure(false)
+        if(instance===this)instance=null
+        super.onDestroy()
     }
-    override fun onInterrupt() { main.removeCallbacks(open);clearHeld() }
-    override fun onDestroy() { main.removeCallbacks(open);clearHeld();if(instance===this)instance=null;super.onDestroy() }
 }

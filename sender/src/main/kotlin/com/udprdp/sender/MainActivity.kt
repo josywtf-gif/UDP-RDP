@@ -144,7 +144,7 @@ class MainActivity: Activity() {
         setConsolePreference(false)
         consolePermissionStage=2
         refreshConnection()
-        Toast.makeText(this,"Включите «UDP-RDP · Режим консоли / Home» в специальных возможностях и вернитесь назад",Toast.LENGTH_LONG).show()
+        Toast.makeText(this,"Включите «UDP-RDP · Режим консоли» в специальных возможностях и вернитесь назад",Toast.LENGTH_LONG).show()
         runCatching { startActivityForResult(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS),42) }
             .onFailure { finishConsolePermission(false,"Не удалось открыть специальные возможности") }
     }
