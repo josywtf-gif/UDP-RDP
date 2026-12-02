@@ -16,12 +16,19 @@ import android.view.accessibility.AccessibilityEvent
 class GamepadHomeService:AccessibilityService() {
     companion object {
         private var instance:GamepadHomeService?=null
+        fun isEnabled(context:android.content.Context):Boolean {
+            val expected=android.content.ComponentName(context,GamepadHomeService::class.java)
+            val manager=context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+            return manager.isEnabled && manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any {
+                val info=it.resolveInfo?.serviceInfo
+                info!=null && android.content.ComponentName(info.packageName,info.name)==expected
+            }
+        }
         fun sessionChanged(active:Boolean) { instance?.configure(active) }
         fun leavingLibrary() { instance?.ignoreHomeUntil=SystemClock.elapsedRealtime()+800L }
     }
     private val main=Handler(Looper.getMainLooper())
     private var homePackage:String?=null
-    private var homeClasses=emptySet<String>()
     private var ignoreHomeUntil=0L
     private var lastOpen=0L
     private var heldKey=0
@@ -54,7 +61,7 @@ class GamepadHomeService:AccessibilityService() {
     private fun configure(active:Boolean) {
         main.removeCallbacks(open);clearHeld()
         ignoreHomeUntil=0L;lastOpen=0L
-        homePackage=null;homeClasses=emptySet()
+        homePackage=null
         if(active) {
             // Resolve the existing default home activity; do not make UDP-RDP
             // the default launcher or react to unrelated activities/recents.
@@ -63,7 +70,6 @@ class GamepadHomeService:AccessibilityService() {
             val resolved=runCatching { packageManager.resolveActivity(home,PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo }.getOrNull()
             if(resolved!=null && resolved.packageName!="android" && resolved.packageName!=packageName) {
                 homePackage=resolved.packageName
-                homeClasses=listOfNotNull(resolved.name,resolved.targetActivity).toSet()
             }
         }
         val info=serviceInfo ?: return
@@ -94,20 +100,21 @@ class GamepadHomeService:AccessibilityService() {
                 return true
             }
         }
-        if(key==KeyEvent.KEYCODE_HOME || (pad && key==KeyEvent.KEYCODE_BUTTON_MODE)) {
+        val startFallback=pad && key==KeyEvent.KEYCODE_BUTTON_START
+        if(key==KeyEvent.KEYCODE_HOME || (pad && key==KeyEvent.KEYCODE_BUTTON_MODE) || startFallback) {
             if(event.action==KeyEvent.ACTION_DOWN && event.repeatCount==0) {
                 heldKey=key;heldDevice=event.deviceId;heldLong=false
-                main.removeCallbacks(open);main.removeCallbacks(longHome);main.postDelayed(longHome,700L)
+                main.removeCallbacks(open);main.removeCallbacks(longHome);main.postDelayed(longHome,if(startFallback)1000L else 700L)
             } else if(event.action==KeyEvent.ACTION_UP) {
                 val tracked=heldKey==key && heldDevice==event.deviceId
-                val wasLong=tracked && (heldLong || event.eventTime-event.downTime>=700L)
+                val wasLong=tracked && (heldLong || event.eventTime-event.downTime>=(if(startFallback)1000L else 700L))
                 val sent=tracked && heldLong
                 main.removeCallbacks(longHome);heldKey=0;heldLong=false
                 if(!event.isCanceled) {
                     if(wasLong) {
                         main.removeCallbacks(open);ignoreHomeUntil=SystemClock.elapsedRealtime()+1200L
                         if(!sent)menu("open")
-                    } else if((pad || (tracked && key==KeyEvent.KEYCODE_HOME)) && StreamService.consoleMenuId==0L) {
+                    } else if(!startFallback && (pad || (tracked && key==KeyEvent.KEYCODE_HOME)) && StreamService.consoleMenuId==0L) {
                         main.removeCallbacks(open);main.postDelayed(open,220L)
                     }
                 }
@@ -118,12 +125,19 @@ class GamepadHomeService:AccessibilityService() {
     }
     override fun onAccessibilityEvent(event:AccessibilityEvent?) {
         if(event==null || !consoleActive() || event.eventType!=AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED)return
-        if(heldKey!=0 || StreamService.consoleMenuId>0L || SystemClock.elapsedRealtime()<ignoreHomeUntil)return
+        if(StreamService.consoleMenuId>0L || SystemClock.elapsedRealtime()<ignoreHomeUntil)return
+        if(heldKey!=0) {
+            // Some Android builds deliver DOWN but consume UP. Do not lose Home navigation.
+            if(heldLong)return
+            main.removeCallbacks(longHome);heldKey=0;heldLong=false
+        }
         val pkg=homePackage ?: return
-        if(event.packageName?.toString()!=pkg || event.className?.toString() !in homeClasses)return
+        if(event.packageName?.toString()!=pkg)return
+        val cls=event.className?.toString().orEmpty()
+        if(cls.startsWith("android.widget.") || cls.startsWith("android.app."))return
         // A normal Home gesture has already opened the system launcher.
         // Launch our separate activity without intercepting the gesture.
-        main.removeCallbacks(open);main.postDelayed(open,150L)
+        main.removeCallbacks(open);main.postDelayed(open,300L)
     }
     override fun onInterrupt() { main.removeCallbacks(open);clearHeld() }
     override fun onDestroy() { main.removeCallbacks(open);clearHeld();if(instance===this)instance=null;super.onDestroy() }

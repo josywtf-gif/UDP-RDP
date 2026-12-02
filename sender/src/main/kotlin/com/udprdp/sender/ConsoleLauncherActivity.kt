@@ -44,6 +44,18 @@ class ConsoleLauncherActivity:Activity() {
     private var displayButton:Button?=null
     private var addTile:View?=null
     private var focusedApp:App?=null
+    private var preferredFocus:View?=null
+    private fun ensureFocus():View? {
+        val current=currentFocus
+        if(current!=null && current.isClickable && current.isEnabled)return current
+        val target=preferredFocus?.takeIf { it.isAttachedToWindow && it.isEnabled } ?: addTile
+        target?.requestFocus()
+        return target
+    }
+    private fun moveFocus(direction:Int) {
+        val from=ensureFocus() ?: return
+        from.focusSearch(direction)?.takeIf { it.isEnabled }?.requestFocus()
+    }
     private var dialog:AlertDialog?=null
     private val backgroundColor=Color.rgb(18,24,21)
     private val tileColor=Color.rgb(28,42,35)
@@ -99,7 +111,8 @@ class ConsoleLauncherActivity:Activity() {
         immersive()
     }
     override fun onWindowFocusChanged(hasFocus:Boolean) {
-        super.onWindowFocusChanged(hasFocus);if(hasFocus)immersive()
+        super.onWindowFocusChanged(hasFocus)
+        if(hasFocus){immersive();ensureFocus()}
     }
     @Suppress("DEPRECATION")
     private fun immersive() {
@@ -112,7 +125,7 @@ class ConsoleLauncherActivity:Activity() {
     private fun line()=View(this).apply { setBackgroundColor(Ui.outline) }
     private fun action(title:String,primary:Boolean=false,onClick:()->Unit)=Button(this).apply {
         text=title;textSize=14f;Ui.styleButton(this@ConsoleLauncherActivity,this,primary)
-        isFocusable=true;setOnClickListener { onClick() }
+        isFocusable=true;isFocusableInTouchMode=true;setOnClickListener { onClick() }
     }
 
     @Suppress("DEPRECATION")
@@ -122,13 +135,24 @@ class ConsoleLauncherActivity:Activity() {
             val info=item.activityInfo ?: return@mapNotNull null
             if(info.packageName==packageName)return@mapNotNull null
             App(ComponentName(info.packageName,info.name),item.loadLabel(packageManager).toString())
-        }.distinctBy { it.component }.sortedBy { it.title.lowercase(Locale.ROOT) }
-    private fun saved():MutableList<String> = runCatching {
-        val array=JSONArray(prefs.getString("apps","[]"))
-        MutableList(array.length()) { array.getString(it) }.distinct().toMutableList()
-    }.getOrDefault(mutableListOf())
-    private fun store(items:List<String>) {
-        prefs.edit().putString("apps",JSONArray(items).toString()).apply()
+        }.distinctBy { it.component.packageName }.sortedBy { it.title.lowercase(Locale.ROOT) }
+    private fun saved():MutableList<String> {
+        val raw=prefs.getString("packages_v2",null) ?: prefs.getString("apps","[]")
+        val packages=runCatching {
+            val array=JSONArray(raw)
+            MutableList(array.length()) {
+                val value=array.getString(it)
+                ComponentName.unflattenFromString(value)?.packageName ?: value
+            }.filter { it.isNotBlank() && it!=packageName }.distinct().toMutableList()
+        }.getOrDefault(mutableListOf())
+        if(!prefs.contains("packages_v2"))store(packages)
+        return packages
+    }
+    private fun store(items:List<String>):Boolean {
+        // Persist on selection before rebuilding UI, including abrupt session exit.
+        val ok=prefs.edit().putString("packages_v2",JSONArray(items.distinct()).toString()).commit()
+        if(!ok)Toast.makeText(this,"Не удалось сохранить библиотеку",Toast.LENGTH_LONG).show()
+        return ok
     }
     private fun tileBackground()=StateListDrawable().apply {
         addState(intArrayOf(android.R.attr.state_pressed),Ui.shape(this@ConsoleLauncherActivity,Ui.accent,16,Ui.mint))
@@ -138,7 +162,8 @@ class ConsoleLauncherActivity:Activity() {
     private fun tile(app:App?):View = LinearLayout(this).apply {
         orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
         setPadding(dp(12),dp(12),dp(12),dp(12))
-        background=tileBackground();isClickable=true;isFocusable=true
+        background=tileBackground();isClickable=true;isFocusable=true;isFocusableInTouchMode=true
+        descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         contentDescription=app?.title ?: "Добавить игру"
         if(app==null) {
             addView(text("+",44f,Ui.mint).apply { gravity=Gravity.CENTER },LinearLayout.LayoutParams(-1,dp(70)))
@@ -152,7 +177,7 @@ class ConsoleLauncherActivity:Activity() {
             gravity=Gravity.CENTER;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
             setPadding(0,dp(10),0,0)
         },LinearLayout.LayoutParams(-1,-2))
-        setOnFocusChangeListener { _,focused -> if(focused)focusedApp=app }
+        setOnFocusChangeListener { view,focused -> if(focused){focusedApp=app;preferredFocus=view} }
         setOnClickListener { if(app==null)pickApp() else launch(app) }
         if(app!=null)setOnLongClickListener { remove(app);true }
     }
@@ -176,7 +201,7 @@ class ConsoleLauncherActivity:Activity() {
             descendantFocusability=android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
         val row=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER }
-        val available=apps().associateBy { it.component.flattenToString() }
+        val available=apps().associateBy { it.component.packageName }
         val games=saved().mapNotNull { available[it] }
         var focus:View?=null
         for(game in games) {
@@ -205,17 +230,19 @@ class ConsoleLauncherActivity:Activity() {
         footer.addView(action("Завершить") { confirmStop() },LinearLayout.LayoutParams(-2,dp(48)))
         root.addView(footer,LinearLayout.LayoutParams(-1,-2))
         setContentView(root)
-        (focus ?: plus).requestFocus()
+        preferredFocus=focus ?: plus
+        preferredFocus?.requestFocus()
+        root.post { if(root.isAttachedToWindow && dialog?.isShowing!=true)ensureFocus() }
     }
     private fun pickApp() {
         if(dialog?.isShowing==true)return
         val current=saved()
-        val choices=apps().filter { it.component.flattenToString() !in current }
+        val choices=apps().filter { it.component.packageName !in current }
         if(choices.isEmpty()) { Toast.makeText(this,"Нет других приложений для добавления",Toast.LENGTH_SHORT).show();return }
         val d=AlertDialog.Builder(this).setTitle("Добавить игру или приложение")
             .setItems(choices.map { it.title }.toTypedArray()) { _,which ->
                 val app=choices[which]
-                current.add(app.component.flattenToString());store(current);render(app.component)
+                current.add(app.component.packageName);if(store(current))render(app.component)
             }.setNegativeButton("Назад",null).create()
         showListDialog(d)
     }
@@ -224,14 +251,14 @@ class ConsoleLauncherActivity:Activity() {
         d.setOnDismissListener { if(dialog===d)dialog=null }
         Ui.showDialog(this,d)
         d.listView?.let { list ->
-            list.isFocusable=true;list.requestFocus();list.setSelection(0)
+            list.isFocusable=true;list.isFocusableInTouchMode=true;list.requestFocus();list.setSelection(0)
             d.setOnKeyListener { _,key,event ->
                 if(key==KeyEvent.KEYCODE_BUTTON_B) {
                     if(event.action==KeyEvent.ACTION_UP)d.dismiss()
                     true
-                } else if(key==KeyEvent.KEYCODE_BUTTON_A && list.hasFocus()) {
+                } else if(key==KeyEvent.KEYCODE_BUTTON_A || key==KeyEvent.KEYCODE_BUTTON_X || key==KeyEvent.KEYCODE_DPAD_CENTER || key==KeyEvent.KEYCODE_ENTER) {
                     if(event.action==KeyEvent.ACTION_UP) {
-                        val pos=list.selectedItemPosition
+                        val pos=list.selectedItemPosition.takeIf { it>=0 } ?: list.firstVisiblePosition
                         val child=list.getChildAt(pos-list.firstVisiblePosition)
                         if(pos>=0 && child!=null)list.performItemClick(child,pos,list.adapter.getItemId(pos))
                     }
@@ -245,7 +272,7 @@ class ConsoleLauncherActivity:Activity() {
         val d=AlertDialog.Builder(this).setTitle("Убрать из библиотеки?")
             .setMessage(app.title+" останется установленным на смартфоне.")
             .setNegativeButton("Отмена",null).setPositiveButton("Убрать") { _,_ ->
-                val items=saved();items.remove(app.component.flattenToString());store(items);render(null)
+                val items=saved();items.remove(app.component.packageName);if(store(items))render(null)
             }.create()
         dialog=d;d.setOnDismissListener { if(dialog===d)dialog=null };Ui.showDialog(this,d)
     }
@@ -268,9 +295,21 @@ class ConsoleLauncherActivity:Activity() {
     }
     override fun dispatchKeyEvent(event:KeyEvent):Boolean {
         val key=event.keyCode
-        if(key in setOf(KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BUTTON_X)) {
+        val direction=when(key) {
+            KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
+            KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
+            KeyEvent.KEYCODE_DPAD_LEFT -> View.FOCUS_LEFT
+            KeyEvent.KEYCODE_DPAD_RIGHT -> View.FOCUS_RIGHT
+            else -> 0
+        }
+        if(direction!=0) {
+            if(event.action==KeyEvent.ACTION_DOWN)moveFocus(direction)
+            return true
+        }
+        if(key in setOf(KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BUTTON_X,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_BUTTON_START)) {
             if(event.action==KeyEvent.ACTION_UP)when(key) {
-                KeyEvent.KEYCODE_BUTTON_A -> currentFocus?.performClick()
+                KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> ensureFocus()?.performClick()
+                KeyEvent.KEYCODE_BUTTON_START -> if(StreamService.consoleMenuId==0L)startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action","open"))
                 KeyEvent.KEYCODE_BUTTON_B -> onBackPressed()
                 KeyEvent.KEYCODE_BUTTON_X -> focusedApp?.let { remove(it) } ?: pickApp()
             }
@@ -278,8 +317,8 @@ class ConsoleLauncherActivity:Activity() {
         }
         return super.dispatchKeyEvent(event)
     }
-    override fun onGenericMotionEvent(event:MotionEvent):Boolean {
-        if(event.actionMasked==MotionEvent.ACTION_MOVE && event.isFromSource(InputDevice.SOURCE_JOYSTICK)) {
+    override fun dispatchGenericMotionEvent(event:MotionEvent):Boolean {
+        if(event.actionMasked==MotionEvent.ACTION_MOVE && (event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.isFromSource(InputDevice.SOURCE_GAMEPAD))) {
             val hx=event.getAxisValue(MotionEvent.AXIS_HAT_X)
             val hy=event.getAxisValue(MotionEvent.AXIS_HAT_Y)
             val x=if(abs(hx)>0.5f)hx else event.getAxisValue(MotionEvent.AXIS_X)
@@ -291,12 +330,12 @@ class ConsoleLauncherActivity:Activity() {
             }
             val now=SystemClock.elapsedRealtime()
             if(dir!=0 && (dir!=stickDirection || now-lastStick>=220L)) {
-                currentFocus?.focusSearch(dir)?.requestFocus();lastStick=now
+                moveFocus(dir);lastStick=now
             }
             stickDirection=dir
             return true
         }
-        return super.onGenericMotionEvent(event)
+        return super.dispatchGenericMotionEvent(event)
     }
     @Deprecated("Gamepad Back")
     override fun onBackPressed() {

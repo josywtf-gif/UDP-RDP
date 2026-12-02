@@ -101,11 +101,58 @@ class MainActivity: Activity() {
     private lateinit var libraryButton:Button
     private var qualityResolutionLabel:TextView?=null
     private var changingScreenOff=false
+    // 0 = idle; 1 = Shizuku request; 2 = accessibility settings.
+    private var consolePermissionStage=0
+    private fun setConsolePreference(enabled:Boolean) {
+        changingScreenOff=true
+        screenOff.isChecked=enabled
+        changingScreenOff=false
+        prefs.edit().putBoolean("console_mode_v1",enabled).apply()
+        refreshSummary()
+    }
+    private fun finishConsolePermission(enabled:Boolean,message:String?=null) {
+        consolePermissionStage=0
+        setConsolePreference(enabled)
+        refreshConnection()
+        if(message!=null)Toast.makeText(this,message,Toast.LENGTH_LONG).show()
+    }
+    private fun requestConsolePermissions() {
+        if(consolePermissionStage!=0 || StreamService.running)return
+        if(Build.VERSION.SDK_INT<35) {
+            finishConsolePermission(false,"Режим консоли требует Android 15+");return
+        }
+        if(DisplayPowerController.authorized()) {
+            requestConsoleAccessibility();return
+        }
+        setConsolePreference(false)
+        consolePermissionStage=1
+        refreshConnection()
+        val requested=runCatching {
+            if(Shizuku.pingBinder() && !Shizuku.isPreV11() && !Shizuku.shouldShowRequestPermissionRationale()) {
+                Shizuku.requestPermission(41);true
+            } else false
+        }.getOrDefault(false)
+        if(!requested)finishConsolePermission(false,"Запустите Shizuku и предоставьте доступ UDP-RDP")
+    }
+    private fun requestConsoleAccessibility() {
+        if(!DisplayPowerController.authorized()) {
+            finishConsolePermission(false,"Нет разрешения Shizuku");return
+        }
+        if(GamepadHomeService.isEnabled(this)) {
+            finishConsolePermission(true);return
+        }
+        setConsolePreference(false)
+        consolePermissionStage=2
+        refreshConnection()
+        Toast.makeText(this,"Включите «UDP-RDP · Режим консоли / Home» в специальных возможностях и вернитесь назад",Toast.LENGTH_LONG).show()
+        runCatching { startActivityForResult(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS),42) }
+            .onFailure { finishConsolePermission(false,"Не удалось открыть специальные возможности") }
+    }
     private val screenPermissionListener=Shizuku.OnRequestPermissionResultListener { code, result ->
         if(code==41) handler.post {
-            if(!isDestroyed && ::screenOff.isInitialized) {
-                if(result==PackageManager.PERMISSION_GRANTED) screenOff.isChecked=true
-                else Toast.makeText(this,"Нет разрешения Shizuku",Toast.LENGTH_LONG).show()
+            if(!isDestroyed && ::screenOff.isInitialized && consolePermissionStage==1) {
+                if(result==PackageManager.PERMISSION_GRANTED && DisplayPowerController.authorized())requestConsoleAccessibility()
+                else finishConsolePermission(false,"Нет разрешения Shizuku")
             }
         }
     }
@@ -651,28 +698,17 @@ class MainActivity: Activity() {
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         screenOff = toggle(playback, "Режим консоли", "console_mode_v1", false)
         screenOff.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. Для кнопки Home смартфона и геймпада разрешите службу UDP-RDP. Удержание Home совместимого геймпада открывает меню на ТВ. Системный лаунчер не заменяется. Не блокируйте смартфон кнопкой питания.",12f,mutedColor))
-        playback.full(button("Настроить кнопку Home") { startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+        playback.full(label("Android 15+ · Требуется Shizuku. Для кнопки Home смартфона и геймпада разрешите службу UDP-RDP. Удержание Home совместимого геймпада открывает меню на ТВ. Если Home недоступна, удерживайте Start. Системный лаунчер не заменяется. Не блокируйте смартфон кнопкой питания.",12f,mutedColor))
+        playback.full(button("Настроить кнопку Home") { if(!StreamService.running && consolePermissionStage==0)requestConsolePermissions() })
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         screenOff.setOnCheckedChangeListener { _, checked ->
             if(!changingScreenOff) {
-                if(checked && !DisplayPowerController.authorized()) {
-                    changingScreenOff=true
-                    screenOff.isChecked=false
-                    changingScreenOff=false
-                    prefs.edit().putBoolean("console_mode_v1",false).apply()
-                    val requested=runCatching {
-                        if(Build.VERSION.SDK_INT>=35 && Shizuku.pingBinder() && !Shizuku.isPreV11() && !Shizuku.shouldShowRequestPermissionRationale()) {
-                            Shizuku.requestPermission(41);true
-                        } else false
-                    }.getOrDefault(false)
-                    if(!requested)Toast.makeText(this,"Запустите Shizuku и разрешите доступ UDP-RDP",Toast.LENGTH_LONG).show()
-                } else {
-                    prefs.edit().putBoolean("console_mode_v1",checked).apply()
-                }
-                refreshSummary()
+                if(checked)requestConsolePermissions()
+                else setConsolePreference(false)
             }
         }
+        if(screenOff.isChecked && (!DisplayPowerController.authorized() || !GamepadHomeService.isEnabled(this)) && !StreamService.running)
+            setConsolePreference(false)
         val footer=stack().apply { setPadding(dp(18),dp(8),dp(18),dp(16)) }
         footer.full(button("Проверить обновления",true) { updater.check() })
         ((appOptions.parent as ScrollView).parent as LinearLayout).full(footer)
@@ -685,6 +721,7 @@ class MainActivity: Activity() {
         screen.requestFocus()
         pendingAddress=savedInstanceState?.getString("pendingAddress")
         captureRequested=savedInstanceState?.getBoolean("captureRequested") ?: false
+        consolePermissionStage=savedInstanceState?.getInt("consolePermissionStage",0) ?: 0
         refreshSummary()
         refreshConnection()
         discovery = Discovery(this, false) { tv -> runOnUiThread {
@@ -773,7 +810,7 @@ class MainActivity: Activity() {
         val running=StreamService.running
         if(::screenOff.isInitialized) {
             if(screenOff.isChecked && !prefs.getBoolean("console_mode_v1",false))screenOff.isChecked=false
-            screenOff.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
+            screenOff.isEnabled=Build.VERSION.SDK_INT>=35 && !running && consolePermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
         }
         if(::libraryButton.isInitialized)libraryButton.visibility=if(running && StreamService.screenControlEnabled)View.VISIBLE else View.GONE
         if(::displayButton.isInitialized) {
@@ -850,6 +887,7 @@ class MainActivity: Activity() {
     override fun onSaveInstanceState(outState:Bundle) {
         outState.putString("pendingAddress",pendingAddress)
         outState.putBoolean("captureRequested",captureRequested)
+        outState.putInt("consolePermissionStage",consolePermissionStage)
         super.onSaveInstanceState(outState)
     }
     override fun onStart() { super.onStart(); discovery.start(); handler.post(refreshTask) }
@@ -914,8 +952,9 @@ class MainActivity: Activity() {
             Toast.makeText(this,"Телевизор больше недоступен",Toast.LENGTH_SHORT).show();return
         }
         if(supported.isEmpty()) { Toast.makeText(this,"Аппаратный кодер не найден",Toast.LENGTH_LONG).show();return }
-        if(screenOff.isChecked && !DisplayPowerController.authorized()) {
-            Toast.makeText(this,"Для режима консоли запустите Shizuku и предоставьте разрешение",Toast.LENGTH_LONG).show();return
+        if(consolePermissionStage!=0)return
+        if(screenOff.isChecked && (!DisplayPowerController.authorized() || !GamepadHomeService.isEnabled(this))) {
+            requestConsolePermissions();return
         }
         prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
         save()
@@ -936,11 +975,21 @@ class MainActivity: Activity() {
     }
     override fun onActivityResult(requestCode:Int,resultCode:Int,data:Intent?) {
         super.onActivityResult(requestCode,resultCode,data)
+        if(requestCode==42) {
+            if(consolePermissionStage==2) {
+                val granted=DisplayPowerController.authorized() && GamepadHomeService.isEnabled(this)
+                finishConsolePermission(granted,if(granted)null else "Для режима консоли необходимы оба разрешения")
+            }
+            return
+        }
         if(requestCode!=20) return
         captureRequested = false
         if(resultCode!=RESULT_OK || data==null) { pendingAddress = null; refreshConnection(); return }
         val address=pendingAddress ?: return
         if(supported.isEmpty()) { pendingAddress=null;refreshConnection();return }
+        if(screenOff.isChecked && (!DisplayPowerController.authorized() || !GamepadHomeService.isEnabled(this))) {
+            pendingAddress=null;requestConsolePermissions();refreshConnection();return
+        }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address)
             .putExtra("transport",listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(screenOff.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
