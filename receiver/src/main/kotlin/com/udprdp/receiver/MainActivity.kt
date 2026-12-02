@@ -385,7 +385,7 @@ class MainActivity:Activity() {
                     if(j.optString("type")=="capabilities") {
                         val id=j.optString("session")
                         if(drainingSessions.get()==0 && id.isNotBlank() && j.optInt("wire")==Wire.VERSION && j.optInt("capSchema")==CodecNegotiation.SCHEMA &&
-                            (session==null || (session==id && peer==from))) {
+                            (session==null || (session==id && peer?.address==from.address))) {
                             val answer=CodecNegotiation.answer(j,decoders)
                             runCatching {
                                 @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode

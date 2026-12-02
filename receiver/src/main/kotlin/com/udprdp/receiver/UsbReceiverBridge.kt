@@ -150,7 +150,7 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                     } finally {
                         if (s != null) { channels.remove(port, s); s.close() }
                     }
-                    if (wanted(port) && h.alive) Thread.sleep(250)
+                    if (wanted(port) && h.alive) Thread.sleep(if(port==UsbTunnel.VIDEO)50L else 250L)
                 }
                 }
                 workers[port]=worker;worker.start()

@@ -243,16 +243,19 @@ class StreamService:Service() {
             val buffer=ByteArray(2048)
             val deadline=SystemClock.elapsedRealtime()+(if(usbSession)6000L else 4500L)
             var lastSend=0L
+            var requests=0;var received=0;var wrongEndpoint=0;var rejected=0;var sendErrors=0
             while(active.get() && SystemClock.elapsedRealtime()<deadline) {
                 val now=SystemClock.elapsedRealtime()
-                if(now-lastSend>=250) { runCatching { Wire.send(socket,target,Wire.CONTROL,query) }.onFailure { android.util.Log.w("UDP-RDP","Capabilities request failed",it) };lastSend=now }
+                if(now-lastSend>=250) { requests++;runCatching { Wire.send(socket,target,Wire.CONTROL,query) }.onFailure { sendErrors++;android.util.Log.w("UDP-RDP","Capabilities request failed",it) };lastSend=now }
                 val packet=DatagramPacket(buffer,buffer.size)
                 try { socket.receive(packet) } catch(_:SocketTimeoutException) { continue } catch(_:java.io.IOException) { continue }
-                if(packet.address!=target || packet.port!=Wire.CONTROL)continue
-                val reply=Wire.parse(buffer,packet.length) ?: continue
+                received++
+                if(packet.address!=target || packet.port!=Wire.CONTROL){wrongEndpoint++;continue}
+                val reply=Wire.parse(buffer,packet.length) ?: run { null }
+                if(reply==null){rejected++;continue}
                 if(reply.optString("session")!=session || reply.optString("type")!="capabilitiesAck" ||
                     reply.optString("nonce")!=nonce || reply.optInt("wire")!=Wire.VERSION ||
-                    reply.optInt("capSchema")!=CodecNegotiation.SCHEMA)continue
+                    reply.optInt("capSchema")!=CodecNegotiation.SCHEMA){rejected++;continue}
                 val accepted=reply.optJSONArray("accepted") ?: continue
                 val indices=(0 until accepted.length()).map { accepted.optInt(it,-1) }.filter { it in available.indices }.toSet()
                 val acceptedIndices=available.indices.filter { it in indices }
@@ -271,6 +274,7 @@ class StreamService:Service() {
                 }
                 return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}")
             }
+            sessionReport?.noteEncoder("Capabilities timeout: target=$target:${Wire.CONTROL}; requests=$requests; received=$received; wrongEndpoint=$wrongEndpoint; rejected=$rejected; sendErrors=$sendErrors; bytes=${query.size}",generation)
         }
         error("ТВ не ответил на запрос видеорежимов. Проверьте подключение и одинаковую версию UDP-RDP на обоих устройствах.")
     }
@@ -506,7 +510,7 @@ class StreamService:Service() {
         copyMaxUs.set(0);drainToQueueMaxUs.set(0)
         videoSequence.set(0)
         firstSourceOutputGeneration=0
-        attachedGeneration=0;attachedAtMs=0L
+        attachedGeneration=0;attachedAtMs=0L;usbVideoWaitSince=0L
         spec=null;encoderToken++; acknowledgedGeneration=0;remoteAudioReady=false; connected=false; requestSync.set(false); confirmedLossSync.set(false); clockOffsetUs=null; clockRttUs=Long.MAX_VALUE; bestClockRttUs=Long.MAX_VALUE; ageWindow.snapshot()
         display?.surface=null
         activeNativeTx?.cancel()
@@ -547,7 +551,7 @@ class StreamService:Service() {
             setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,fps.toFloat()+1f)
             // Native streaming does not need synthetic repeats of a static screen.
             // Avoid feeding potentially old timestamps back through the source age guard.
-            if(!usbSession && i.getStringExtra("transport") in listOf("tcp","legacy"))
+            if(i.getStringExtra("transport") in listOf("tcp","legacy"))
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
             setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,i.getFloatExtra("key",10f))
             val mode=if(i.getBooleanExtra("cbr",true)) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
@@ -664,8 +668,16 @@ class StreamService:Service() {
     }
     // Do not feed the first picture into an encoder whose receiver is not ready yet.
     // Attach once per generation, on the projection owner thread.
+    private var usbVideoWaitSince=0L
     private fun attachCapture(gen:Int) {
         if(!active.get() || spec?.generation!=gen || attachedGeneration==gen)return
+        if(usbSession && !UsbSenderBridge.videoListenerReady()) {
+            val now=SystemClock.elapsedRealtime()
+            if(usbVideoWaitSince==0L)usbVideoWaitSince=now
+            if(now-usbVideoWaitSince>5000L)fail(IllegalStateException("ADB USB: видеоканал не готов"))
+            return
+        }
+        usbVideoWaitSince=0L
         runCatching {
             val d=requireNotNull(display);val input=requireNotNull(surface)
             check(input.isValid) { "Недействительная Surface кодера" }
@@ -722,7 +734,7 @@ class StreamService:Service() {
         var syncOutstanding=false
         val legacy=currentSpec.transport=="legacy"
         val budget=PipelineBudget(currentSpec.fps)
-        val guardEnabled=currentSpec.isNativeUdp
+        val guardEnabled=currentSpec.isNativeUdp || usbSession
         val sourceHealth=SourceHealthMonitor()
         var startupRecoveryCheckAt=0L
         val reportEnabled=sessionReport!=null

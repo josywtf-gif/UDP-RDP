@@ -40,6 +40,7 @@ internal object UsbSenderBridge {
     }
 
     fun connectionId(): String? = runner?.controlId
+    fun videoListenerReady():Boolean = runner?.awaitingVideo==true
 
     fun advertisedConnectionId(): String? {
         val id=connectionId() ?: return null
@@ -52,6 +53,7 @@ internal object UsbSenderBridge {
         @Volatile var tv: Tv? = null
         @Volatile var lastBeacon = 0L
         @Volatile var controlId: String? = null
+        @Volatile var awaitingVideo=false
 
         private fun <T : Closeable> track(c: T): T {
             resources.add(c)
@@ -162,7 +164,8 @@ internal object UsbSenderBridge {
             val server = track(UsbTunnel.tcpListener(Wire.VIDEO))
             val watcher = watchRemote(remote, server)
             try {
-                val local = track(server.accept())
+                awaitingVideo=true
+                val local = try { track(server.accept()) } finally { awaitingVideo=false }
                 try {
                     UsbTunnel.prepare(local);local.soTimeout=250
                     val input = local.getInputStream()
@@ -178,7 +181,7 @@ internal object UsbSenderBridge {
         }
         override fun close() {
             if (!alive.compareAndSet(true, false)) return
-            tv = null; controlId = null
+            tv = null; controlId = null; awaitingVideo=false
             resources.toList().forEach(::forget)
         }
     }
