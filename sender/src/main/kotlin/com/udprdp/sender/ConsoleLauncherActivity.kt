@@ -1,5 +1,6 @@
 package com.udprdp.sender
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ComponentName
@@ -14,11 +15,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.*
 import com.udprdp.common.Ui
@@ -26,117 +29,120 @@ import org.json.JSONArray
 import java.util.Locale
 import kotlin.math.abs
 
-/** Local game library. No launcher role, overlay, or interception of in-game input. */
+/** Local console UI. Game input and the capture/transport pipeline stay independent. */
 class ConsoleLauncherActivity:Activity() {
     companion object {
         fun openIntent(context:Context)=Intent(context,ConsoleLauncherActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
-    private data class App(val component:ComponentName,val title:String)
+    private enum class Page { HOME, PROFILE, LIBRARY, WALLPAPERS }
+    private data class App(val component:ComponentName,val title:String) {
+        val pkg:String get()=component.packageName
+    }
     private val prefs by lazy { getSharedPreferences("console_library",MODE_PRIVATE) }
     private val main=Handler(Looper.getMainLooper())
+    private var page=Page.HOME
     private var seenSession=false
     private var startedAt=0L
+    private var resumed=false
     private var lastStick=0L
     private var stickDirection=0
-    private var status:TextView?=null
     private var headerStatus:TextView?=null
-    private var displayButton:Button?=null
-    private var addTile:View?=null
-    private var focusedApp:App?=null
+    private var wallpaper:ConsoleWallpaper?=null
     private var preferredFocus:View?=null
-    private fun ensureFocus():View? {
-        val current=currentFocus
-        if(current!=null && current.isClickable && current.isEnabled)return current
-        val target=preferredFocus?.takeIf { it.isAttachedToWindow && it.isEnabled } ?: addTile
-        target?.requestFocus()
-        return target
-    }
-    private fun moveFocus(direction:Int) {
-        val from=ensureFocus() ?: return
-        from.focusSearch(direction)?.takeIf { it.isEnabled }?.requestFocus()
-    }
+    private var profileButton:View?=null
     private var dialog:AlertDialog?=null
-    private val backgroundColor=Color.rgb(18,24,21)
-    private val tileColor=Color.rgb(28,42,35)
+    private var installed:List<App> = emptyList()
+    private var pinned=mutableListOf<String>()
+    private var theme=ConsoleTheme.GREEN_STATIC
+    private var libraryScroll:ScrollView?=null
+    private var libraryOffset=0
+    private val appTag=mutableMapOf<View,App>()
+    private val controls=mutableListOf<View>()
     private fun dp(value:Int)=Ui.dp(this,value)
+    private fun sessionActive()=StreamService.running && StreamService.screenControlEnabled
     private val refresh=object:Runnable {
         override fun run() {
-            if(isFinishing||isDestroyed)return
-            if(StreamService.running && StreamService.screenControlEnabled)seenSession=true
+            if(isFinishing||isDestroyed||!resumed)return
+            if(sessionActive())seenSession=true
             else if(seenSession || SystemClock.elapsedRealtime()-startedAt>8000L) { finish();return }
-            val summary=StreamService.lockedSummary
-            val caption=when {
-                !StreamService.running -> "Запуск режима консоли…"
-                StreamService.reconnecting -> "Восстановление соединения…"
-                !StreamService.connected -> StreamService.startupStatus.ifBlank { "Подключение к ТВ…" }
-                else -> summary.ifBlank { "Трансляция активна" }
-            }
-            if(status?.text?.toString()!=caption)status?.text=caption
-            val pads=InputDevice.getDeviceIds().any { id -> InputDevice.getDevice(id)?.let {
-                it.supportsSource(InputDevice.SOURCE_GAMEPAD)||it.supportsSource(InputDevice.SOURCE_JOYSTICK)
-            }==true }
-            val charge=getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-            val info=(if(StreamService.connected)"● Wi-Fi" else "○ Wi-Fi")+"    "+(if(pads)"● Геймпад" else "○ Геймпад")+
-                (if(charge in 0..100)"    $charge%" else "")
-            if(headerStatus?.text?.toString()!=info)headerStatus?.text=info
-            displayButton?.let {
-                val text=if(StreamService.screenOffWanted)"Включить экран" else "Выключить экран"
-                if(it.text.toString()!=text)it.text=text
-                it.isEnabled=StreamService.running && StreamService.screenControlEnabled
-            }
-            main.postDelayed(this,750L)
+            updateStatus()
+            main.postDelayed(this,1500L)
         }
     }
 
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         startedAt=SystemClock.elapsedRealtime()
-        seenSession=StreamService.running && StreamService.screenControlEnabled
+        seenSession=sessionActive()
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        immersive()
-        render()
+        theme=ConsoleTheme.fromId(prefs.getString("wallpaper_v1",null))
+        pinned=readPinned()
+        installed=apps()
+        immersive();render(prefs.getString("last_tile_v1",null))
+    }
+    override fun onNewIntent(intent:Intent) {
+        super.onNewIntent(intent);setIntent(intent)
+        dialog?.dismiss();dialog=null
+        installed=apps();pinned=readPinned()
+        page=Page.HOME;render(prefs.getString("last_tile_v1",null))
     }
     override fun onResume() {
-        super.onResume();immersive()
-        if(seenSession && (!StreamService.running||!StreamService.screenControlEnabled)){finish();return}
+        super.onResume();resumed=true;immersive()
+        if(seenSession && !sessionActive()){finish();return}
         main.removeCallbacks(refresh);main.post(refresh)
+        updateAnimation()
     }
-    override fun onPause() { main.removeCallbacks(refresh);super.onPause() }
-    override fun onDestroy() { main.removeCallbacks(refresh);dialog?.dismiss();super.onDestroy() }
+    override fun onPause() {
+        resumed=false;main.removeCallbacks(refresh);updateAnimation()
+        super.onPause()
+    }
+    override fun onDestroy() {
+        resumed=false;wallpaper?.setAnimating(false);wallpaper=null
+        main.removeCallbacks(refresh);dialog?.dismiss();super.onDestroy()
+    }
     override fun onConfigurationChanged(config:Configuration) {
         super.onConfigurationChanged(config)
+        val focus=currentFocus?.tag as? String
+        libraryOffset=libraryScroll?.scrollY ?: libraryOffset
         dialog?.dismiss();dialog=null
-        render()
-        immersive()
+        render(focus);immersive()
     }
     override fun onWindowFocusChanged(hasFocus:Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if(hasFocus){immersive();ensureFocus()}
+        updateAnimation()
+    }
+    private fun updateAnimation() {
+        wallpaper?.setAnimating(resumed && hasWindowFocus() && theme.dynamic && ValueAnimator.areAnimatorsEnabled())
     }
     @Suppress("DEPRECATION")
     private fun immersive() {
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
+    private fun updateStatus() {
+        val pads=InputDevice.getDeviceIds().any { id -> InputDevice.getDevice(id)?.let {
+            it.supportsSource(InputDevice.SOURCE_GAMEPAD)||it.supportsSource(InputDevice.SOURCE_JOYSTICK)
+        }==true }
+        val charge=getSystemService(BatteryManager::class.java).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val info=(if(StreamService.connected)"● Wi-Fi" else "○ Wi-Fi")+"    "+(if(pads)"● Геймпад" else "○ Геймпад")+
+            (if(charge in 0..100)"    $charge%" else "")
+        if(headerStatus?.text?.toString()!=info)headerStatus?.text=info
+    }
     private fun text(value:String,size:Float,color:Int=Color.WHITE,bold:Boolean=false)=TextView(this).apply {
-        text=value;textSize=size;setTextColor(color)
+        text=value;textSize=size;setTextColor(color);includeFontPadding=false
         if(bold)typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
     }
-    private fun line()=View(this).apply { setBackgroundColor(Ui.outline) }
-    private fun action(title:String,primary:Boolean=false,onClick:()->Unit)=Button(this).apply {
-        text=title;textSize=14f;Ui.styleButton(this@ConsoleLauncherActivity,this,primary)
-        isFocusable=true;isFocusableInTouchMode=true;setOnClickListener { onClick() }
-    }
-
     @Suppress("DEPRECATION")
-    private fun apps():List<App> = packageManager.queryIntentActivities(
-        Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER),0)
-        .mapNotNull { item ->
+    private fun apps():List<App> {
+        val intent=Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        return packageManager.queryIntentActivities(intent,0).mapNotNull { item ->
             val info=item.activityInfo ?: return@mapNotNull null
-            if(info.packageName==packageName)return@mapNotNull null
+            if(info.packageName==packageName || !info.enabled || !info.exported)return@mapNotNull null
             App(ComponentName(info.packageName,info.name),item.loadLabel(packageManager).toString())
-        }.distinctBy { it.component.packageName }.sortedBy { it.title.lowercase(Locale.ROOT) }
-    private fun saved():MutableList<String> {
+        }.distinctBy { it.pkg }.sortedBy { it.title.lowercase(Locale.ROOT) }
+    }
+    private fun readPinned():MutableList<String> {
         val raw=prefs.getString("packages_v2",null) ?: prefs.getString("apps","[]")
         val packages=runCatching {
             val array=JSONArray(raw)
@@ -145,156 +151,302 @@ class ConsoleLauncherActivity:Activity() {
                 ComponentName.unflattenFromString(value)?.packageName ?: value
             }.filter { it.isNotBlank() && it!=packageName }.distinct().toMutableList()
         }.getOrDefault(mutableListOf())
-        if(!prefs.contains("packages_v2"))store(packages)
+        if(!prefs.contains("packages_v2"))prefs.edit().putString("packages_v2",JSONArray(packages).toString()).apply()
         return packages
     }
-    private fun store(items:List<String>):Boolean {
-        // Persist on selection before rebuilding UI, including abrupt session exit.
-        val ok=prefs.edit().putString("packages_v2",JSONArray(items.distinct()).toString()).commit()
-        if(!ok)Toast.makeText(this,"Не удалось сохранить библиотеку",Toast.LENGTH_LONG).show()
-        return ok
+    private fun savePinned(items:List<String>):Boolean {
+        val clean=items.distinct()
+        if(!prefs.edit().putString("packages_v2",JSONArray(clean).toString()).commit()) {
+            Toast.makeText(this,"Не удалось сохранить библиотеку",Toast.LENGTH_LONG).show();return false
+        }
+        pinned=clean.toMutableList()
+        return true
     }
-    private fun tileBackground()=StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_pressed),Ui.shape(this@ConsoleLauncherActivity,Ui.accent,16,Ui.mint))
-        addState(intArrayOf(android.R.attr.state_focused),Ui.shape(this@ConsoleLauncherActivity,tileColor,16,Ui.mint).apply { setStroke(dp(3),Ui.mint) })
-        addState(intArrayOf(),Ui.shape(this@ConsoleLauncherActivity,tileColor,16,Ui.outline))
+    private fun togglePinned(app:App) {
+        val items=pinned.toMutableList()
+        if(!items.remove(app.pkg))items.add(app.pkg)
+        val offset=libraryScroll?.scrollY ?: 0
+        if(savePinned(items)){libraryOffset=offset;render(app.pkg)}
     }
-    private fun tile(app:App?):View = LinearLayout(this).apply {
+    private fun tileBackground(fill:Int=theme.tileColor,selected:Boolean=false)=StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed),Ui.shape(this@ConsoleLauncherActivity,theme.focusColor,8,Ui.mint))
+        addState(intArrayOf(android.R.attr.state_focused),Ui.shape(this@ConsoleLauncherActivity,fill,8,Ui.mint).apply { setStroke(dp(3),Ui.mint) })
+        addState(intArrayOf(),Ui.shape(this@ConsoleLauncherActivity,fill,8,if(selected)Ui.mint else null))
+    }
+    private fun register(view:View,key:String,onClick:()->Unit) {
+        view.id=View.generateViewId();view.tag=key
+        view.isClickable=true;view.isFocusable=true;view.isFocusableInTouchMode=true
+        view.setOnClickListener { onClick() }
+        view.setOnFocusChangeListener { v,focused ->
+            if(focused) {
+                preferredFocus=v
+                if(page==Page.HOME && appTag.containsKey(v))prefs.edit().putString("last_tile_v1",key).apply()
+            }
+        }
+        controls.add(view)
+    }
+    private fun ensureFocus():View? {
+        currentFocus?.takeIf { it.isEnabled && it in controls }?.let { return it }
+        val target=preferredFocus?.takeIf { it.isAttachedToWindow && it.isEnabled } ?: controls.firstOrNull()
+        target?.requestFocus()
+        return target
+    }
+    private fun moveFocus(direction:Int) {
+        val from=ensureFocus() ?: return
+        val explicit=when(direction) {
+            View.FOCUS_LEFT -> from.nextFocusLeftId
+            View.FOCUS_RIGHT -> from.nextFocusRightId
+            View.FOCUS_UP -> from.nextFocusUpId
+            View.FOCUS_DOWN -> from.nextFocusDownId
+            else -> View.NO_ID
+        }
+        val target=if(explicit!=View.NO_ID)findViewById<View>(explicit) else from.focusSearch(direction)
+        target?.takeIf { it in controls && it.isEnabled }?.requestFocus()
+    }
+    private fun profile():View=LinearLayout(this).apply {
+        orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL
+        setPadding(dp(8),dp(4),dp(12),dp(4))
+        descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        background=tileBackground(Color.TRANSPARENT)
+        addView(ImageView(this@ConsoleLauncherActivity).apply {
+            setImageResource(R.drawable.console_profile);scaleType=ImageView.ScaleType.FIT_CENTER
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        },LinearLayout.LayoutParams(dp(42),dp(42)))
+        addView(text("Профиль",16f,Color.WHITE,true),LinearLayout.LayoutParams(-2,-2).apply { leftMargin=dp(10) })
+        contentDescription="Профиль пользователя"
+        register(this,"profile") { navigate(if(page==Page.PROFILE)Page.HOME else Page.PROFILE) }
+    }
+    private fun glyphTile(key:String,title:String,glyph:String,action:()->Unit):View=LinearLayout(this).apply {
         orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
-        setPadding(dp(12),dp(12),dp(12),dp(12))
-        background=tileBackground();isClickable=true;isFocusable=true;isFocusableInTouchMode=true
-        descendantFocusability=android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-        contentDescription=app?.title ?: "Добавить игру"
-        if(app==null) {
-            addView(text("+",44f,Ui.mint).apply { gravity=Gravity.CENTER },LinearLayout.LayoutParams(-1,dp(70)))
-        } else {
-            addView(ImageView(this@ConsoleLauncherActivity).apply {
-                scaleType=ImageView.ScaleType.FIT_CENTER
-                setImageDrawable(runCatching { packageManager.getActivityIcon(app.component) }.getOrNull())
-            },LinearLayout.LayoutParams(dp(82),dp(82)))
-        }
-        addView(text(app?.title ?: "Добавить игру",17f,Color.WHITE,true).apply {
-            gravity=Gravity.CENTER;maxLines=2;ellipsize=android.text.TextUtils.TruncateAt.END
-            setPadding(0,dp(10),0,0)
-        },LinearLayout.LayoutParams(-1,-2))
-        setOnFocusChangeListener { view,focused -> if(focused){focusedApp=app;preferredFocus=view} }
-        setOnClickListener { if(app==null)pickApp() else launch(app) }
-        if(app!=null)setOnLongClickListener { remove(app);true }
+        setPadding(dp(12),dp(10),dp(12),dp(10))
+        descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        background=tileBackground()
+        addView(text(glyph,42f,Ui.mint).apply { gravity=Gravity.CENTER },LinearLayout.LayoutParams(-1,0,1f))
+        addView(text(title,17f,Color.WHITE,true).apply { gravity=Gravity.CENTER;maxLines=2 },LinearLayout.LayoutParams(-1,dp(42)))
+        contentDescription=title
+        register(this,key,action)
     }
-    private fun render(focusComponent:ComponentName?=focusedApp?.component) {
-        val root=LinearLayout(this).apply {
-            orientation=LinearLayout.VERTICAL;setBackgroundColor(backgroundColor)
-            setPadding(dp(28),dp(16),dp(28),dp(16))
+    private fun appTile(app:App,library:Boolean):View=LinearLayout(this).apply {
+        orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
+        setPadding(dp(10),dp(10),dp(10),dp(10))
+        descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+        val selected=app.pkg in pinned
+        background=tileBackground(selected=library && selected)
+        val icon=ImageView(this@ConsoleLauncherActivity).apply {
+            scaleType=ImageView.ScaleType.FIT_CENTER
+            setImageDrawable(runCatching { packageManager.getActivityIcon(app.component) }.getOrNull())
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
-        header.addView(ImageView(this).apply { setImageResource(R.drawable.console_gamepad);importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO },
-            LinearLayout.LayoutParams(dp(32),dp(32)).apply { rightMargin=dp(10) })
-        header.addView(text("UDP-RDP",24f,Color.WHITE,true),LinearLayout.LayoutParams(0,-2,1f))
-        headerStatus=text("○ Wi-Fi",13f,Ui.mint)
-        header.addView(headerStatus,LinearLayout.LayoutParams(-2,-2))
-        root.addView(header,LinearLayout.LayoutParams(-1,dp(44)))
-        root.addView(line(),LinearLayout.LayoutParams(-1,dp(1)).apply { topMargin=dp(8);bottomMargin=dp(14) })
-        root.addView(text("РЕЖИМ КОНСОЛИ",14f,Ui.mint))
-        root.addView(text("Моя библиотека",28f,Color.WHITE,true),LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(5) })
+        val image=FrameLayout(this@ConsoleLauncherActivity)
+        image.addView(icon,FrameLayout.LayoutParams(dp(if(library)54 else 92),dp(if(library)54 else 92),Gravity.CENTER))
+        if(library) {
+            image.addView(text(if(selected)"✓" else "+",19f,Ui.mint,true).apply { gravity=Gravity.CENTER },
+                FrameLayout.LayoutParams(dp(28),dp(28),Gravity.TOP or Gravity.END))
+        }
+        addView(image,LinearLayout.LayoutParams(-1,0,1f))
+        addView(text(app.title,if(library)14f else 17f,Color.WHITE,true).apply {
+            gravity=Gravity.CENTER;maxLines=2;ellipsize=TextUtils.TruncateAt.END
+        },LinearLayout.LayoutParams(-1,dp(if(library)36 else 44)))
+        contentDescription=app.title+if(library)if(selected)", на главном экране" else ", добавить на главный экран" else ""
+        appTag[this]=app
+        register(this,app.pkg) { if(library)togglePinned(app) else launch(app) }
+        if(!library)setOnLongClickListener { remove(app);true }
+    }
+    private fun linkRow(row:List<View>,above:View?) {
+        row.forEachIndexed { index,v ->
+            v.nextFocusLeftId=row.getOrNull(index-1)?.id ?: v.id
+            v.nextFocusRightId=row.getOrNull(index+1)?.id ?: v.id
+            if(above!=null)v.nextFocusUpId=above.id
+        }
+        if(above!=null && row.isNotEmpty())above.nextFocusDownId=row.first().id
+    }
+    private fun horizontalTiles(parent:LinearLayout,tiles:List<View>,size:Int,height:Int) {
         val scroll=HorizontalScrollView(this).apply {
             isFillViewport=true;isHorizontalScrollBarEnabled=false
-            descendantFocusability=android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS
+            descendantFocusability=ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
-        val row=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER }
-        val available=apps().associateBy { it.component.packageName }
-        val games=saved().mapNotNull { available[it] }
-        var focus:View?=null
-        for(game in games) {
-            val view=tile(game)
-            row.addView(view,LinearLayout.LayoutParams(dp(164),dp(162)).apply { rightMargin=dp(12) })
-            if(game.component==focusComponent)focus=view
+        val row=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
+        tiles.forEachIndexed { index,tile ->
+            row.addView(tile,LinearLayout.LayoutParams(dp(size),dp(height)).apply { if(index<tiles.lastIndex)rightMargin=dp(14) })
         }
-        val plus=tile(null)
-        row.addView(plus,LinearLayout.LayoutParams(dp(164),dp(162)))
-        addTile=plus
         scroll.addView(row,FrameLayout.LayoutParams(-2,-1))
-        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
-        status=text("Подключение…",15f,Ui.muted).apply { gravity=Gravity.CENTER }
-        root.addView(status,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
-        root.addView(line(),LinearLayout.LayoutParams(-1,dp(1)).apply { bottomMargin=dp(8) })
-        val footer=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
-        footer.addView(text("A  Выбрать     B  Назад     X  Удалить",13f,Ui.mint),LinearLayout.LayoutParams(0,-2,1f))
-        displayButton=action(if(StreamService.screenOffWanted)"Включить экран" else "Выключить экран") {
-            if(StreamService.running && StreamService.screenControlEnabled)
-                startService(Intent(this,StreamService::class.java).setAction(StreamService.DISPLAY_POWER_SET).putExtra("screenOff",!StreamService.screenOffWanted))
+        parent.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        linkRow(tiles,profileButton)
+    }
+    private fun title(parent:LinearLayout,value:String) {
+        parent.addView(text(value,26f,Color.WHITE,true),LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(12);bottomMargin=dp(10) })
+    }
+    private fun navigate(next:Page) {
+        if(next==Page.LIBRARY && page!=Page.LIBRARY){installed=apps();libraryOffset=0}
+        page=next
+        render(if(next==Page.HOME)prefs.getString("last_tile_v1",null) else null)
+    }
+    private fun render(focusKey:String?=null) {
+        wallpaper?.setAnimating(false)
+        controls.clear();appTag.clear();preferredFocus=null;profileButton=null;libraryScroll=null
+        val root=LinearLayout(this).apply {
+            orientation=LinearLayout.VERTICAL
+            setPadding(dp(28),dp(18),dp(28),dp(18))
+            descendantFocusability=ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
-        footer.addView(displayButton,LinearLayout.LayoutParams(-2,dp(48)).apply { rightMargin=dp(8) })
-        footer.addView(action("Меню") {
-            if(StreamService.running && StreamService.screenControlEnabled)startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action","open"))
-        },LinearLayout.LayoutParams(-2,dp(48)).apply { rightMargin=dp(8) })
-        footer.addView(action("Завершить") { confirmStop() },LinearLayout.LayoutParams(-2,dp(48)))
-        root.addView(footer,LinearLayout.LayoutParams(-1,-2))
+        wallpaper=ConsoleWallpaper(theme)
+        root.background=wallpaper
+        val header=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL }
+        val profile=profile()
+        profileButton=profile
+        header.addView(profile,LinearLayout.LayoutParams(-2,dp(52)))
+        header.addView(View(this),LinearLayout.LayoutParams(0,1,1f))
+        headerStatus=text("",13f,0xFFC9D2CD.toInt())
+        header.addView(headerStatus,LinearLayout.LayoutParams(-2,-2))
+        root.addView(header,LinearLayout.LayoutParams(-1,dp(52)))
+        when(page) {
+            Page.HOME -> {
+                // Leave the wallpaper visible; the tiles are the only primary content.
+                root.addView(View(this),LinearLayout.LayoutParams(-1,0,0.28f))
+                title(root,"Мои игры и приложения")
+                val available=installed.associateBy { it.pkg }
+                val tiles=pinned.mapNotNull { available[it] }.map { appTile(it,false) }.toMutableList()
+                tiles.add(glyphTile("add","Добавить","+") { navigate(Page.LIBRARY) })
+                horizontalTiles(root,tiles,176,182)
+                root.addView(View(this),LinearLayout.LayoutParams(-1,0,0.12f))
+                root.addView(text("A  Выбрать     X  Убрать     ↑  Профиль",13f,0xFFC9D2CD.toInt()))
+            }
+            Page.PROFILE -> {
+                title(root,"Профиль")
+                horizontalTiles(root,listOf(
+                    glyphTile("library","Библиотека","▦") { navigate(Page.LIBRARY) },
+                    glyphTile("wallpapers","Обои","◈") { navigate(Page.WALLPAPERS) },
+                    glyphTile("stop","Завершить","⏻") { confirmStop() }
+                ),192,176)
+                root.addView(text("A  Выбрать     B  Назад",13f,0xFFC9D2CD.toInt()))
+            }
+            Page.LIBRARY -> renderLibrary(root)
+            Page.WALLPAPERS -> renderWallpapers(root)
+        }
         setContentView(root)
-        preferredFocus=focus ?: plus
-        preferredFocus?.requestFocus()
-        root.post { if(root.isAttachedToWindow && dialog?.isShowing!=true)ensureFocus() }
+        val desired=controls.firstOrNull { it.tag==focusKey }
+            ?: when(page) {
+                Page.HOME -> controls.firstOrNull { it!=profile }
+                Page.WALLPAPERS -> controls.firstOrNull { it.tag==theme.id }
+                else -> controls.firstOrNull { it!=profile }
+            } ?: profile
+        preferredFocus=desired
+        desired.requestFocus()
+        root.post {
+            if(root.isAttachedToWindow && !isFinishing) {
+                if(page==Page.LIBRARY && focusKey==null && libraryOffset>0)libraryScroll?.scrollTo(0,libraryOffset)
+                ensureFocus()
+            }
+        }
+        updateStatus();updateAnimation()
     }
-    private fun pickApp() {
+    private fun renderLibrary(root:LinearLayout) {
+        title(root,"Библиотека")
+        val scroll=ScrollView(this).apply {
+            isFillViewport=true;isVerticalScrollBarEnabled=false
+            descendantFocusability=ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+        libraryScroll=scroll
+        val grid=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
+        val cols=6
+        val rows=installed.chunked(cols).map { group -> group.map { appTile(it,true) } }
+        if(rows.isEmpty())grid.addView(text("Нет доступных приложений",16f,Ui.muted))
+        rows.forEachIndexed { index,tiles ->
+            val row=LinearLayout(this).apply { orientation=LinearLayout.HORIZONTAL }
+            tiles.forEachIndexed { col,tile ->
+                row.addView(tile,LinearLayout.LayoutParams(0,dp(110),1f).apply { if(col>0)leftMargin=dp(10) })
+                tile.nextFocusLeftId=tiles.getOrNull(col-1)?.id ?: tile.id
+                tile.nextFocusRightId=tiles.getOrNull(col+1)?.id ?: tile.id
+                tile.nextFocusUpId=rows.getOrNull(index-1)?.let { it[minOf(col,it.lastIndex)].id } ?: profileButton?.id ?: View.NO_ID
+                tile.nextFocusDownId=rows.getOrNull(index+1)?.let { it[minOf(col,it.lastIndex)].id } ?: tile.id
+            }
+            repeat(cols-tiles.size){ row.addView(View(this),LinearLayout.LayoutParams(0,1,1f).apply { leftMargin=dp(10) }) }
+            grid.addView(row,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin=dp(10) })
+        }
+        profileButton?.nextFocusDownId=rows.firstOrNull()?.firstOrNull()?.id ?: View.NO_ID
+        scroll.addView(grid,FrameLayout.LayoutParams(-1,-2))
+        root.addView(scroll,LinearLayout.LayoutParams(-1,0,1f))
+        root.addView(text("A  Добавить / убрать     B  Назад",13f,0xFFC9D2CD.toInt()))
+    }
+    private fun renderWallpapers(root:LinearLayout) {
+        title(root,"Обои")
+        val tiles=ConsoleTheme.entries.map { option ->
+            LinearLayout(this).apply {
+                orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
+                setPadding(dp(6),dp(6),dp(6),dp(6))
+                descendantFocusability=ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                background=tileBackground(selected=theme==option)
+                val preview=FrameLayout(this@ConsoleLauncherActivity).apply {
+                    background=ConsoleWallpaper(option)
+                    if(option.dynamic)addView(text("≈",30f,Ui.mint,true).apply { gravity=Gravity.CENTER },
+                        FrameLayout.LayoutParams(dp(38),dp(38),Gravity.END or Gravity.TOP))
+                }
+                addView(preview,LinearLayout.LayoutParams(-1,0,1f))
+                addView(text(option.label,15f,Color.WHITE,true).apply { gravity=Gravity.CENTER;maxLines=2 },
+                    LinearLayout.LayoutParams(-1,dp(48)))
+                contentDescription=option.label+if(theme==option)", выбрано" else ""
+                register(this,option.id) {
+                    if(prefs.edit().putString("wallpaper_v1",option.id).commit()) {
+                        theme=option;render(option.id)
+                    } else Toast.makeText(this@ConsoleLauncherActivity,"Не удалось сохранить обои",Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        horizontalTiles(root,tiles,184,158)
+        root.addView(text("A  Применить     B  Назад",13f,0xFFC9D2CD.toInt()))
+    }
+    private fun showConfirmation(title:String,message:String,positive:String,action:()->Unit) {
         if(dialog?.isShowing==true)return
-        val current=saved()
-        val choices=apps().filter { it.component.packageName !in current }
-        if(choices.isEmpty()) { Toast.makeText(this,"Нет других приложений для добавления",Toast.LENGTH_SHORT).show();return }
-        val d=AlertDialog.Builder(this).setTitle("Добавить игру или приложение")
-            .setItems(choices.map { it.title }.toTypedArray()) { _,which ->
-                val app=choices[which]
-                current.add(app.component.packageName);if(store(current))render(app.component)
-            }.setNegativeButton("Назад",null).create()
-        showListDialog(d)
-    }
-    private fun showListDialog(d:AlertDialog) {
+        val d=AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setNegativeButton("Отмена",null).setPositiveButton(positive) { _,_ -> action() }.create()
         dialog=d
-        d.setOnDismissListener { if(dialog===d)dialog=null }
+        d.setOnDismissListener { if(dialog===d)dialog=null;ensureFocus() }
         Ui.showDialog(this,d)
-        d.listView?.let { list ->
-            list.isFocusable=true;list.isFocusableInTouchMode=true;list.requestFocus();list.setSelection(0)
-            d.setOnKeyListener { _,key,event ->
-                if(key==KeyEvent.KEYCODE_BUTTON_B) {
-                    if(event.action==KeyEvent.ACTION_UP)d.dismiss()
+        listOf(AlertDialog.BUTTON_NEGATIVE,AlertDialog.BUTTON_POSITIVE).forEach {
+            d.getButton(it)?.isFocusableInTouchMode=true
+        }
+        d.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
+        d.setOnKeyListener { _,key,event ->
+            when(key) {
+                KeyEvent.KEYCODE_BUTTON_B -> { if(event.action==KeyEvent.ACTION_UP)d.dismiss();true }
+                KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> {
+                    if(event.action==KeyEvent.ACTION_UP)(d.currentFocus as? Button)?.performClick()
                     true
-                } else if(key==KeyEvent.KEYCODE_BUTTON_A || key==KeyEvent.KEYCODE_BUTTON_X || key==KeyEvent.KEYCODE_DPAD_CENTER || key==KeyEvent.KEYCODE_ENTER) {
-                    if(event.action==KeyEvent.ACTION_UP) {
-                        val pos=list.selectedItemPosition.takeIf { it>=0 } ?: list.firstVisiblePosition
-                        val child=list.getChildAt(pos-list.firstVisiblePosition)
-                        if(pos>=0 && child!=null)list.performItemClick(child,pos,list.adapter.getItemId(pos))
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT,KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if(event.action==KeyEvent.ACTION_DOWN) {
+                        val target=if(key==KeyEvent.KEYCODE_DPAD_LEFT)AlertDialog.BUTTON_NEGATIVE else AlertDialog.BUTTON_POSITIVE
+                        d.getButton(target)?.requestFocus()
                     }
                     true
-                } else false
+                }
+                else -> false
             }
         }
     }
     private fun remove(app:App) {
-        if(dialog?.isShowing==true)return
-        val d=AlertDialog.Builder(this).setTitle("Убрать из библиотеки?")
-            .setMessage(app.title+" останется установленным на смартфоне.")
-            .setNegativeButton("Отмена",null).setPositiveButton("Убрать") { _,_ ->
-                val items=saved();items.remove(app.component.packageName);if(store(items))render(null)
-            }.create()
-        dialog=d;d.setOnDismissListener { if(dialog===d)dialog=null };Ui.showDialog(this,d)
+        showConfirmation("Убрать с главного экрана?",app.title+" останется установленным на смартфоне.","Убрать") {
+            if(savePinned(pinned.filter { it!=app.pkg }))render()
+        }
     }
     private fun launch(app:App) {
-        if(!StreamService.running || !StreamService.consoleReady) {
-            Toast.makeText(this,"Дождитесь подготовки режима консоли",Toast.LENGTH_SHORT).show();return
+        if(!sessionActive() || !StreamService.consoleReady) {
+            Toast.makeText(this,"Дождитесь подключения к телевизору",Toast.LENGTH_SHORT).show();return
         }
+        prefs.edit().putString("last_tile_v1",app.pkg).apply()
         runCatching { startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             .setComponent(app.component).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)) }
             .onFailure { Toast.makeText(this,"Не удалось открыть приложение",Toast.LENGTH_SHORT).show() }
     }
     private fun confirmStop() {
-        if(dialog?.isShowing==true)return
-        val d=AlertDialog.Builder(this).setTitle("Завершить режим консоли?")
-            .setNegativeButton("Продолжить",null).setPositiveButton("Завершить") { _,_ ->
-                if(StreamService.running)startService(Intent(this,StreamService::class.java).setAction(StreamService.STOP))
-                finish()
-            }.create()
-        dialog=d;d.setOnDismissListener { if(dialog===d)dialog=null };Ui.showDialog(this,d)
+        showConfirmation("Завершить трансляцию?","Экран и исходные настройки смартфона будут восстановлены.","Завершить") {
+            if(StreamService.running)startService(Intent(this,StreamService::class.java).setAction(StreamService.STOP))
+            finish()
+        }
     }
     override fun dispatchKeyEvent(event:KeyEvent):Boolean {
         val key=event.keyCode
+        if(StreamService.consoleMenuId>0L)return super.dispatchKeyEvent(event)
         val direction=when(key) {
             KeyEvent.KEYCODE_DPAD_UP -> View.FOCUS_UP
             KeyEvent.KEYCODE_DPAD_DOWN -> View.FOCUS_DOWN
@@ -306,19 +458,24 @@ class ConsoleLauncherActivity:Activity() {
             if(event.action==KeyEvent.ACTION_DOWN)moveFocus(direction)
             return true
         }
-        if(key in setOf(KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BUTTON_X,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_BUTTON_START)) {
-            if(event.action==KeyEvent.ACTION_UP)when(key) {
+        if(key in setOf(KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_BUTTON_B,KeyEvent.KEYCODE_BUTTON_X,
+                KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER,KeyEvent.KEYCODE_BUTTON_START)) {
+            if(event.action==KeyEvent.ACTION_UP && !event.isCanceled)when(key) {
                 KeyEvent.KEYCODE_BUTTON_A,KeyEvent.KEYCODE_DPAD_CENTER,KeyEvent.KEYCODE_ENTER -> ensureFocus()?.performClick()
-                KeyEvent.KEYCODE_BUTTON_START -> if(StreamService.consoleMenuId==0L)startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action","open"))
+                KeyEvent.KEYCODE_BUTTON_START -> if(sessionActive())startService(Intent(this,StreamService::class.java).setAction(StreamService.CONSOLE_MENU).putExtra("action","open"))
                 KeyEvent.KEYCODE_BUTTON_B -> onBackPressed()
-                KeyEvent.KEYCODE_BUTTON_X -> focusedApp?.let { remove(it) } ?: pickApp()
+                KeyEvent.KEYCODE_BUTTON_X -> {
+                    val app=ensureFocus()?.let { appTag[it] }
+                    if(app!=null){if(page==Page.LIBRARY)togglePinned(app) else if(page==Page.HOME)remove(app)}
+                }
             }
             return true
         }
         return super.dispatchKeyEvent(event)
     }
     override fun dispatchGenericMotionEvent(event:MotionEvent):Boolean {
-        if(event.actionMasked==MotionEvent.ACTION_MOVE && (event.isFromSource(InputDevice.SOURCE_JOYSTICK) || event.isFromSource(InputDevice.SOURCE_GAMEPAD))) {
+        if(StreamService.consoleMenuId>0L)return super.dispatchGenericMotionEvent(event)
+        if(event.actionMasked==MotionEvent.ACTION_MOVE && (event.isFromSource(InputDevice.SOURCE_JOYSTICK)||event.isFromSource(InputDevice.SOURCE_GAMEPAD))) {
             val hx=event.getAxisValue(MotionEvent.AXIS_HAT_X)
             val hy=event.getAxisValue(MotionEvent.AXIS_HAT_Y)
             val x=if(abs(hx)>0.5f)hx else event.getAxisValue(MotionEvent.AXIS_X)
@@ -329,9 +486,7 @@ class ConsoleLauncherActivity:Activity() {
                 else -> 0
             }
             val now=SystemClock.elapsedRealtime()
-            if(dir!=0 && (dir!=stickDirection || now-lastStick>=220L)) {
-                moveFocus(dir);lastStick=now
-            }
+            if(dir!=0 && (dir!=stickDirection || now-lastStick>=220L)){moveFocus(dir);lastStick=now}
             stickDirection=dir
             return true
         }
@@ -339,9 +494,10 @@ class ConsoleLauncherActivity:Activity() {
     }
     @Deprecated("Gamepad Back")
     override fun onBackPressed() {
-        if(StreamService.running && StreamService.screenControlEnabled) {
-            GamepadHomeService.leavingLibrary()
-            moveTaskToBack(true)
-        } else finish()
+        when(page) {
+            Page.LIBRARY,Page.WALLPAPERS -> navigate(Page.PROFILE)
+            Page.PROFILE -> navigate(Page.HOME)
+            Page.HOME -> if(sessionActive()) { GamepadHomeService.leavingLibrary();moveTaskToBack(true) } else finish()
+        }
     }
 }
