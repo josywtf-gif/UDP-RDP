@@ -5,6 +5,10 @@ import android.animation.ValueAnimator
 import android.content.*
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.BlurMaskFilter
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.graphics.SurfaceTexture
 import android.os.*
 import android.view.*
@@ -35,19 +39,39 @@ class MainActivity:Activity() {
     private lateinit var updater:Updater
     private val homeAmbient=AmbientBackground()
     private var homeResumed=false
-    private var beaconIcon:View?=null
+    private var beaconGlow:View?=null
     private var beaconPulse:ValueAnimator?=null
     private fun updateBeaconPulse() {
         beaconPulse?.cancel();beaconPulse=null
-        val icon=beaconIcon ?: return
-        icon.alpha=1f
+        val glow=beaconGlow ?: return
+        glow.alpha=0f
         if(homeResumed && session==null && ValueAnimator.areAnimatorsEnabled()) {
-            beaconPulse=ValueAnimator.ofFloat(1f,0.25f).apply {
-                duration=700L;repeatCount=ValueAnimator.INFINITE;repeatMode=ValueAnimator.REVERSE
-                addUpdateListener { icon.alpha=it.animatedValue as Float }
+            beaconPulse=ValueAnimator.ofFloat(0.10f,0.95f).apply {
+                duration=950L;repeatCount=ValueAnimator.INFINITE;repeatMode=ValueAnimator.REVERSE
+                addUpdateListener { glow.alpha=it.animatedValue as Float }
                 start()
             }
         }
+    }
+    // Rasterize the existing vector once, then blur its alpha mask. Only the
+    // separate halo's opacity changes; the foreground icon never fades.
+    private fun beaconGlowBitmap(size:Int,iconSize:Int):Bitmap {
+        val source=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
+        val inset=(size-iconSize)/2
+        requireNotNull(getDrawable(com.udprdp.receiver.R.drawable.beacon_wifi)).mutate().apply {
+            setBounds(inset,inset,inset+iconSize,inset+iconSize)
+            draw(Canvas(source))
+        }
+        val offsets=IntArray(2)
+        val mask=source.extractAlpha(Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            maskFilter=BlurMaskFilter(Ui.dp(this@MainActivity,7).toFloat().coerceAtLeast(1f),BlurMaskFilter.Blur.NORMAL)
+        },offsets)
+        val result=Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888)
+        Canvas(result).drawBitmap(mask,offsets[0].toFloat(),offsets[1].toFloat(),Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color=0xFF35E49D.toInt()
+        })
+        source.recycle();mask.recycle()
+        return result
     }
     private var receiverOptions=ReceiverOptions()
     private enum class ControlKind(val tag:String) { LAN("lan"), USB("usb") }
@@ -318,13 +342,26 @@ class MainActivity:Activity() {
             scaleType=ImageView.ScaleType.FIT_CENTER
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        card.addView(logo,LinearLayout.LayoutParams(Ui.dp(this,96),Ui.dp(this,96)))
+        val iconSize=Ui.dp(this,96)
+        val haloSize=Ui.dp(this,124)
+        val glow=ImageView(this).apply {
+            setImageBitmap(beaconGlowBitmap(haloSize,iconSize))
+            scaleType=ImageView.ScaleType.FIT_CENTER
+            alpha=0f
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        val iconBox=FrameLayout(this).apply {
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            addView(glow,FrameLayout.LayoutParams(haloSize,haloSize,Gravity.CENTER))
+            addView(logo,FrameLayout.LayoutParams(iconSize,iconSize,Gravity.CENTER))
+        }
+        card.addView(iconBox,LinearLayout.LayoutParams(haloSize,haloSize))
         card.addView(Ui.text(this,"Готов к подключению",24f).apply {
             gravity=Gravity.CENTER;setTextColor(Color.WHITE)
             typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
         },LinearLayout.LayoutParams(-1,-2))
         center.addView(card,FrameLayout.LayoutParams(Ui.dp(this,360),-2,Gravity.CENTER))
-        beaconIcon=logo
+        beaconGlow=glow
         page.addView(center,LinearLayout.LayoutParams(-1,0,1f))
         root.addView(page,FrameLayout.LayoutParams(-1,-1))
         setContentView(root)
@@ -558,7 +595,7 @@ class MainActivity:Activity() {
         if(oldPlayer!=null)oldPlayer.close(done) else Playback.afterLifecycle(done)
     }
     private fun showPlayer() {
-        beaconPulse?.cancel();beaconPulse=null;beaconIcon=null
+        beaconPulse?.cancel();beaconPulse=null;beaconGlow=null
         homeAmbient.setAnimating(false)
         spec?.let { requestDisplayCadence(it.fps) }
         fullscreen(true)
