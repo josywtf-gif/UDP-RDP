@@ -72,7 +72,7 @@ object LanRoute {
         Regex("(?i)(wlan|swlan|wifi|ap|softap|sap|eth|en)[a-z0-9_.-]*").matches(name) &&
             !name.contains("p2p",true)
 
-    fun candidates(context:Context,previous:LocalRoute?=null):List<LocalRoute> {
+    private fun routes(context:Context,previous:LocalRoute?):List<LocalRoute> {
         val addresses=linkedSetOf<Pair<Inet4Address,String>>()
         val excluded=mutableSetOf<String>()
         runCatching {
@@ -105,9 +105,12 @@ object LanRoute {
         }
         return addresses.map { (ip,iface) ->
             previous?.takeIf { it.local==ip && it.interfaceName==iface } ?: LocalRoute(ip,iface)
-        }.filter { it.valid() }
+        }
     }
 
+    fun candidates(context:Context,previous:LocalRoute?=null):List<LocalRoute> =
+        routes(context,previous).filter { it.valid() }
+
     fun find(context:Context, peer:InetAddress?=null, previous:LocalRoute?=null):LocalRoute? =
-        candidates(context,previous).firstOrNull { it.valid(peer) }
+        routes(context,previous).firstOrNull { it.valid(peer) }
 }

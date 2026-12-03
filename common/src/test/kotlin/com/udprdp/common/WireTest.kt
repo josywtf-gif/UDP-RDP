@@ -3,6 +3,31 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class WireTest {
+    @Test fun independentControlBindingsAndStableSenderEndpoint() {
+        val usb=java.net.InetAddress.getByName("127.0.0.1")
+        val lan=java.net.InetAddress.getByName("127.0.0.2")
+        Wire.socket(bindLocal=usb).use { usbControl ->
+            Wire.socket(usbControl.localPort,bindLocal=lan).use { lanControl ->
+                Wire.socket(bindLocal=lan).use { sender ->
+                    val endpoint=sender.localPort
+                    repeat(2) { n ->
+                        Wire.send(sender,lan,lanControl.localPort,byteArrayOf(n.toByte()))
+                        val request=java.net.DatagramPacket(ByteArray(16),16)
+                        lanControl.receive(request)
+                        assertEquals(lan,request.address);assertEquals(endpoint,request.port)
+                        assertEquals(n.toByte(),request.data[0])
+                        Wire.send(lanControl,request.address,request.port,byteArrayOf(n.toByte()))
+                        val reply=java.net.DatagramPacket(ByteArray(16),16)
+                        sender.receive(reply)
+                        assertEquals(lan,reply.address);assertEquals(lanControl.localPort,reply.port)
+                        assertEquals(n.toByte(),reply.data[0])
+                    }
+                    usbControl.soTimeout=50
+                    assertTrue(runCatching { usbControl.receive(java.net.DatagramPacket(ByteArray(16),16)) }.exceptionOrNull() is java.net.SocketTimeoutException)
+                }
+            }
+        }
+    }
     private fun parts(id:Int,flags:Int,data:ByteArray,fec:Boolean=false) =
         Wire.packets(id,flags,data,fec).map { assertTrue(it.size<=Wire.MTU); Wire.part(it,it.size)!! }.toList()
 

@@ -260,8 +260,12 @@ class MainActivity:Activity() {
         syncControl(lanControl,active.get() && lanRoute!=null,lanRoute)
         syncControl(usbControl,active.get())
         usb.update(idle && usbControl.socket?.isClosed==false,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
-        val lanIdle=idle && lanControl.socket?.isClosed==false
-        if(lanIdle && discovery==null)discovery=Discovery(this,true).apply { quietWhen={session!=null || drainingSessions.get()>0};start(lanBinding=lanRoute) }
+        val lanSocket=lanControl.socket
+        val lanIdle=idle && lanSocket?.isClosed==false
+        if(lanIdle && discovery==null)discovery=Discovery(this,true).apply {
+            quietWhen={!active.get() || session!=null || drainingSessions.get()>0 || lanControl.socket!==lanSocket || lanSocket?.isClosed!=false}
+            start(lanBinding=lanRoute)
+        }
         else if(!lanIdle){discovery?.stop();discovery=null}
     }
     override fun onStop() {
@@ -404,9 +408,13 @@ class MainActivity:Activity() {
                     val established=sessionControl===s && peer==from
                     when(slot.kind) {
                         ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from))continue
-                        ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address)))continue
+                        ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address))) {
+                            if(j.optString("type") in listOf("ready","capabilities"))android.util.Log.w("UDP-RDP","LAN handshake rejected by route: peer=$from; local=${s.localSocketAddress}; interface=${route?.interfaceName}; pinned=${route?.pinned}")
+                            continue
+                        }
                     }
                     val arrivedUs=System.nanoTime()/1000
+                    // Compatibility only: older senders still use the separate READY probe.
                     if(slot.kind!=ControlKind.USB && j.optString("type")=="ready") {
                         val id=j.optString("session")
                         if(id.isBlank() || j.optString("connection")!=kind)continue
@@ -417,7 +425,8 @@ class MainActivity:Activity() {
                         }
                         val answer=org.json.JSONObject().put("wire",Wire.VERSION).put("connection",kind).put("status",status)
                         runCatching { Wire.send(s,from.address,from.port,Wire.control("readyAck",id,answer)) }
-                        android.util.Log.i("UDP-RDP","Wireless ready $kind $from: $status")
+                            .onSuccess { android.util.Log.i("UDP-RDP","Wireless ready $kind $from: $status") }
+                            .onFailure { android.util.Log.w("UDP-RDP","Wireless ready reply failed: $from",it) }
                         continue
                     }
                     if(j.optString("type")=="capabilities") {
@@ -434,6 +443,7 @@ class MainActivity:Activity() {
                             val answer=org.json.JSONObject().put("nonce",j.optString("nonce")).put("status",status)
                                 .put("connection",j.optString("connection",kind)).put("wire",Wire.VERSION).put("capSchema",CodecNegotiation.SCHEMA)
                             runCatching { Wire.send(s,from.address,from.port,Wire.control("capabilitiesAck",id,answer)) }
+                                .onFailure { android.util.Log.w("UDP-RDP","Capabilities $status reply failed: $kind $from",it) }
                             continue
                         }
                         if(status=="ok") {
@@ -441,6 +451,7 @@ class MainActivity:Activity() {
                             val previous=cachedAnswer
                             if(requestKey!=null && requestKey==cachedRequest && previous!=null) {
                                 runCatching { Wire.send(s,from.address,from.port,previous) }
+                                    .onFailure { android.util.Log.w("UDP-RDP","Cached capabilities reply failed: $from",it) }
                                 continue
                             }
                             val answer=(if(slot.kind==ControlKind.USB)CodecNegotiation.answer(j,decoders)
@@ -793,7 +804,7 @@ class MainActivity:Activity() {
         if(notification!=null)thread(name="stop-notify-join",isDaemon=true){notification.join();done()} else done()
     }
     private fun finishSessionDrain(token:Long,started:Long=SystemClock.elapsedRealtime()) {
-        if(!usb.mediaIdle()) {
+        if(closingUsb && !usb.mediaIdle()) {
             if(SystemClock.elapsedRealtime()-started>=3000L)usb.abortMedia()
             handler.postDelayed({finishSessionDrain(token,started)},50);return
         }
