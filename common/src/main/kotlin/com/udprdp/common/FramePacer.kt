@@ -2,7 +2,7 @@ package com.udprdp.common
 
 /** Source-clock pacing with a bounded delay, never accumulating vsync rounding error.
  * Learn actual capture cadence from PTS, not network arrival times. */
-class FramePacer(private val fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
+class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
     private val maxWaitNs=minOf((1_000_000_000L/fps.coerceAtLeast(1)+333_334L).coerceIn(5_000_000L,17_000_000L),maxPacingNs.coerceIn(1L,17_000_000L))
     private val minBudgetNs=minOf(8_000_000L,maxWaitNs)
     private var displayPeriodNs=0L
@@ -80,7 +80,7 @@ class FramePacer(private val fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_0
     var estimatedFps=0f
         private set
     fun reset(){count=0;cursor=0;lastPts=-1;estimatedFps=0f;fastRun=0;lastDirect=false;resetTimeline()}
-    fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean,late:Boolean=false,remainingNs:Long=Long.MAX_VALUE,adaptiveDirect:Boolean=false):Long {
+    fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean,late:Boolean=false,remainingNs:Long=Long.MAX_VALUE):Long {
         val step=if(lastPts>=0)ptsUs-lastPts else 0L
         if(step<=0 || step>250_000) {
             resetTimeline();fastRun=0
@@ -108,12 +108,9 @@ class FramePacer(private val fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_0
             }
         }
         lastPts=ptsUs
-        // Interactive content must not compete for a second software VSync slot.
-        // Learn cadence even while releasing immediately, so films can switch to
-        // bounded PTS pacing and then return to direct output without a restart.
-        val direct=!balanced || (adaptiveDirect && (late || remainingNs<=1_000_000L ||
-            estimatedFps>=50f || (estimatedFps==0f && fps>=50)))
-        if(direct) {
+        // Learn cadence even when the caller selects immediate output.
+        // Only the existing caller-selected mode controls pacing.
+        if(!balanced) {
             if(!lastDirect || transitCount!=0)resetTimeline()
             lastDirect=true;lastAligned=false;lastBypassed=late;lastWaitNs=0L;lastTarget=now
             if(late)lateFrames++

@@ -9,28 +9,27 @@ class AdaptiveRenderTest {
         repeat(180){i->
             val pts=1_000_000L+i*16_667L
             val now=pts*1000+15_000_000L+(i%3)*2_000_000L
-            assertEquals(now,p.target(now,pts,now-1_000_000L,true,adaptiveDirect=true))
+            assertEquals(now,p.target(now,pts,now-1_000_000L,false))
             assertTrue(p.lastDirect)
             assertFalse(p.lastAligned)
         }
         assertEquals(60f,p.estimatedFps,0.1f)
     }
-    @Test fun filmToGameAndRefreshSwitchStayBounded() {
+    @Test fun filmPacingToDirectGameAndRefreshSwitchStayBounded() {
         val p=FramePacer(60,60f)
         var pts=1_000_000L
         repeat(32){
             pts+=41_667
             val now=pts*1000+15_000_000L
-            assertTrue(p.target(now,pts,0,true,adaptiveDirect=true) in now..now+17_000_000L)
+            assertTrue(p.target(now,pts,0,true) in now..now+17_000_000L)
         }
         assertEquals(24f,p.estimatedFps,0.1f)
         assertFalse(p.lastDirect)
         p.updateRefreshRate(120f)
-        repeat(20){i->
+        repeat(20){
             pts+=16_667
             val now=pts*1000+15_000_000L
-            val target=p.target(now,pts,now-1_000_000L,true,adaptiveDirect=true)
-            if(i>=3)assertEquals(now,target)
+            assertEquals(now,p.target(now,pts,now-1_000_000L,false))
         }
         assertEquals(60f,p.estimatedFps,0.1f)
         assertTrue(p.lastDirect)
