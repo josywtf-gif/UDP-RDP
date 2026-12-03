@@ -39,6 +39,27 @@ class SourceHealthMonitorTest {
         val w=samples(SourceHealthMonitor(),160,20_000,{if(it%30==0)400_000 else 25_000})
         assertTrue(w.all{it.severeWindows==0})
     }
+    @Test fun elevatedAgeRequiresFourCoherentWindows() {
+        val w=samples(SourceHealthMonitor(),260,16_667,{90_000})
+        assertEquals(listOf(1,2,3,4),w.take(4).map{it.elevatedWindows})
+        assertTrue(w.take(3).none{it.needsRecovery()})
+        assertTrue(w[3].needsRecovery())
+        assertFalse(w[0].healthy())
+    }
+    @Test fun gameLoadAndIsolatedSpikesDoNotRestartSource() {
+        val w=samples(SourceHealthMonitor(),400,16_667,{if(it%60==0)120_000 else 32_000})
+        assertTrue(w.none{it.needsRecovery()})
+        assertTrue(samples(SourceHealthMonitor(),300,16_667,{90_000},-1).none{it.needsRecovery()})
+        assertTrue(samples(SourceHealthMonitor(),300,16_667,{90_000},12_000).none{it.needsRecovery()})
+    }
+    @Test fun distinguishPtsGapFromExcessOutputGap() {
+        val m=SourceHealthMonitor()
+        m.observe(2_000_000,1_990_000,100)
+        val w=m.observe(3_000_000,2_950_000,100)!!
+        assertEquals(1_000_000L,w.maxOutputGapUs)
+        assertEquals(960_000L,w.maxPtsGapUs)
+        assertEquals(40_000L,w.maxExcessGapUs)
+    }
     @Test fun slowCallback() {
         assertTrue(samples(SourceHealthMonitor(),100,48_000,{750_000},30_000).all{it.severeWindows==0})
     }
