@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import com.udprdp.common.SessionMetrics
+import com.udprdp.common.ReportFileName
 import com.udprdp.common.StreamSpec
 import com.udprdp.common.StreamResolution
 import com.udprdp.common.SourceAgeWindow
@@ -32,7 +33,8 @@ import kotlin.concurrent.thread
 internal class SessionReport private constructor(
     private val context: Context,
     private val uri: Uri,
-    val name: String,
+    private val initialName: String,
+    private val naming: Naming,
     private val writer: BufferedWriter
 ) {
     companion object {
@@ -42,14 +44,9 @@ internal class SessionReport private constructor(
         fun open(context: Context, options: Intent): SessionReport {
             val app = context.applicationContext
             val date = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss-SSS", Locale.US).format(Date())
-            val transport = when(options.getStringExtra("transport") ?: "native") {
-                "native" -> "Adaptive-RTP-UDP-RS-FEC"
-                "native_smooth" -> "RTP-Smooth-UDP-RS-FEC"
-                "tcp" -> "TCP"
-                "legacy" -> "UDP-XOR"
-                else -> "Unknown-transport"
-            }
-            val name = "UDP-RDP_${transport}_$date.txt"
+            val version=app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "unknown"
+            val naming=Naming(version,date,options)
+            val name=naming.fileName()
             val resolver = app.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -66,6 +63,8 @@ internal class SessionReport private constructor(
                 w.appendLine("Начало: $date")
                 w.appendLine("Sender: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?"}")
                 w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; разрешение ${StreamResolution.fromShortEdge(options.getIntExtra("shortEdge",1080)).label}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
+                w.appendLine("Filename: S=запрошенные настройки смартфона; TV=запрошенные настройки ТВ; E=фактическая конфигурация кодера; MIXED=параметр менялся; REQ=поток не согласован.")
+                w.appendLine("Filename flags: LL=low latency; NB=no B frames; RT=realtime; HR=headroom; QP=QP guard; A=async; AF=AF41; SV=SurfaceView; VS=balanced; WH=Wi-Fi high performance; M=mute; OSD=overlay; V=vendor latency; R=operating rate.")
                 w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; выбранный битрейт — фиксированная цель кодера; UDP адаптирует FEC и pacing, но не целевой битрейт; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
                 w.appendLine("Connection: "+(when { options.getBooleanExtra("adbUsb",false)->"ADB USB"; else->"LAN" }))
                 w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; Adaptive RTP pacing")
@@ -85,7 +84,7 @@ internal class SessionReport private constructor(
                 w.appendLine()
                 w.appendLine("№; время (с); интервал (мс); поколение; " + SessionMetrics.labels.joinToString("; "))
                 w.flush()
-                return SessionReport(app, uri, name, w)
+                return SessionReport(app, uri, name, naming, w)
             } catch(t: Throwable) {
                 runCatching { out?.close() }
                 runCatching { resolver.delete(uri, null, null) }
@@ -93,6 +92,59 @@ internal class SessionReport private constructor(
             }
         }
     }
+    /** Only the report I/O worker updates this snapshot after open(). */
+    private class Naming(private val version:String,private val date:String,options:Intent) {
+        private fun flag(value:Boolean)=ReportFileName.flag(value)
+        private fun bool(options:Intent,key:String,default:Boolean)=flag(options.getBooleanExtra(key,default))
+        private val connection=if(options.getBooleanExtra("adbUsb",false))"ADB-USB" else "WIFI"
+        private val requestedTransport=ReportFileName.transport(options.getStringExtra("transport") ?: "native")
+        private val requestedCodec=ReportFileName.codec(options.getStringExtra("codec") ?: "")
+        private val requestedFps=options.getIntExtra("fps",60)
+        private val shortEdge=options.getIntExtra("shortEdge",1080)
+        private val resolution=if(shortEdge==0)"NATIVE" else "${shortEdge}p"
+        private val bitrate=fmt(options.getIntExtra("bitrate",12000000)/1e6)+"Mbps"
+        private val requestedRate=if(options.getBooleanExtra("cbr",true))"CBR" else "VBR"
+        private val key="IDR"+fmt(options.getFloatExtra("key",10f).toDouble())+"s"
+        private val requestedFit=options.getBooleanExtra("fitDisplayResolution",false)
+        private val requestedAudio=options.getBooleanExtra("audio",false)
+        private val senderFlags="S-LL"+bool(options,"low",true)+"-NB"+bool(options,"noB",true)+
+            "-RT"+bool(options,"realtime",true)+"-HR"+bool(options,"encoder_headroom",false)+
+            "-QP"+bool(options,"qpGuard",true)+"-A"+bool(options,"asyncEncoder",true)+"-AF"+bool(options,"videoQos",false)
+        private val tvFlags="TV-LL"+bool(options,"tvLow",true)+"-SV"+bool(options,"tvSurface",true)+
+            "-VS"+bool(options,"tvBalanced",false)+"-WH"+bool(options,"tvWifiHigh",false)+
+            "-M"+bool(options,"tvMute",false)+"-OSD"+bool(options,"tvOverlay",true)
+        private val dimensions=mutableSetOf<String>()
+        private val codecs=mutableSetOf<String>()
+        private val fps=mutableSetOf<String>()
+        private val transports=mutableSetOf<String>()
+        private val encoderModes=mutableSetOf<String>()
+        private val rateModes=mutableSetOf<String>()
+        private val audioModes=mutableSetOf<String>()
+        private var fitApplied:Boolean?=null
+        private var audioEnabled=requestedAudio
+        fun stream(spec:StreamSpec,fit:Boolean,encoderMode:String,rateMode:String) {
+            dimensions.add(ReportFileName.dimensions(spec.width,spec.height))
+            codecs.add(ReportFileName.codec(spec.codec));fps.add("${spec.fps}fps")
+            transports.add(ReportFileName.transport(spec.transport))
+            encoderModes.add(encoderMode);rateModes.add(rateMode);fitApplied=fit
+            audioEnabled(spec.audio)
+        }
+        fun audioEnabled(enabled:Boolean) {
+            audioEnabled=enabled
+            if(!enabled)audioModes.add("OFF")
+        }
+        fun audioMode(mode:String){audioModes.add(mode)}
+        fun fileName():String {
+            fun one(values:Set<String>,fallback:String)=ReportFileName.oneOrMixed(values,fallback)
+            val fit=when(fitApplied){true->"FIT-ON";false->"FIT-OFF";null->if(requestedFit)"FIT-REQON" else "FIT-REQOFF"}
+            val audio=one(audioModes,if(audioEnabled)"UNCONF" else "OFF")
+            return ReportFileName.build(version,date,listOf(connection,one(transports,requestedTransport),resolution,
+                one(dimensions,"REQ"),one(fps,"${requestedFps}fps"),bitrate,one(codecs,requestedCodec),
+                fit,one(rateModes,requestedRate+"req"),key,"AUD-"+audio,senderFlags,
+                "E-"+one(encoderModes,"REQ"),tvFlags))
+        }
+    }
+
     private val start = SystemClock.elapsedRealtime()
     private val metrics = SessionMetrics.Accumulator()
     private data class Finish(val reason:String,val at:Long,val callback:(String?)->Unit)
@@ -108,13 +160,17 @@ internal class SessionReport private constructor(
         if(!events.offer(action))dropped.incrementAndGet()
     }
 
-    fun setStream(spec: StreamSpec)=enqueue {
+    fun setStream(spec: StreamSpec,fit:Boolean,async:Boolean,qp:Boolean,vendor:Boolean,rate:Int,rateMode:String)=enqueue {
         if(failed || spec.generation == lastGeneration)return@enqueue
         lastGeneration = spec.generation
+        naming.stream(spec,fit,"A"+ReportFileName.flag(async)+"-QP"+ReportFileName.flag(qp)+"-V"+ReportFileName.flag(vendor)+"-R"+rate,rateMode)
         writeSafely {
             writer.appendLine("# Поток ${spec.generation}: ${spec.width}x${spec.height}, ${spec.fps} FPS, ${spec.codec}, ${spec.transport}, audio=${spec.audio}")
         }
     }
+
+    fun noteAudioEnabled(enabled:Boolean)=enqueue { naming.audioEnabled(enabled) }
+    fun noteAudioMode(mode:String)=enqueue { naming.audioMode(mode) }
 
     private var resourceSampler:ProcessResourceSampler?=null // I/O worker only
     private var resourceAt=0L
@@ -246,11 +302,25 @@ internal class SessionReport private constructor(
             runCatching { writer.close() }.onFailure { failed = true }
         }
         return try {
-            val updated = context.contentResolver.update(uri, ContentValues().apply {
+            val resolver=context.contentResolver
+            val finalName=naming.fileName()
+            // Renaming is best effort; a storage-provider failure must not
+            // prevent the original pending report from being published.
+            if(finalName!=initialName)runCatching {
+                check(resolver.update(uri,ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME,finalName)
+                },null,null)>0)
+            }.onFailure { Log.w("UDP-RDP","Report rename failed",it) }
+            val updated = resolver.update(uri, ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }, null, null)
             check(updated > 0)
-            if(failed) "$name (неполный)" else name
+            val savedName=runCatching {
+                resolver.query(uri,arrayOf(MediaStore.MediaColumns.DISPLAY_NAME),null,null,null)?.use { cursor ->
+                    if(cursor.moveToFirst())cursor.getString(0) else null
+                }
+            }.getOrNull() ?: initialName
+            if(failed) "$savedName (неполный)" else savedName
         } catch(e: Exception) {
             Log.e("UDP-RDP", "Could not publish report", e)
             null

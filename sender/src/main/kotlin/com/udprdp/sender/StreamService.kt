@@ -400,6 +400,7 @@ class StreamService:Service() {
                 if(audioEnabled!=enabled) {
                     audioEnabled=enabled;audioRetryAttempt.set(0)
                     spec=spec?.copy(audio=enabled)
+                    sessionReport?.noteAudioEnabled(enabled)
                     sessionReport?.noteEncoder("Audio transmission enabled=$enabled",spec?.generation ?: generation)
                     restartAudio()
                 }
@@ -731,7 +732,14 @@ class StreamService:Service() {
         // does not need another DisplayManager resize transaction.
         virtualWidth=width;virtualHeight=height;virtualDpi=dpi
         spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
-        spec?.let { sessionReport?.setStream(it) }
+        spec?.let { stream ->
+            val configuredMode=when(runCatching { format.getInteger(MediaFormat.KEY_BITRATE_MODE) }.getOrNull()) {
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR -> "CBR"
+                MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR -> "VBR"
+                else -> "RATE-AUTO"
+            }
+            sessionReport?.setStream(stream,fitProfile!=null,callbacks!=null,qpConfigured,vendorLatencyConfigured,configuredOperatingRate,configuredMode)
+        }
         sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
         sessionReport?.let { report ->
@@ -1535,6 +1543,7 @@ class StreamService:Service() {
                 val opusFec=AudioPacketFec.Sender(OpusPacket.BYTES)
                 val opusFecPacket=ByteBuffer.allocate(AudioPacketFec.HEADER+OpusPacket.BYTES)
                 var audioModeChosen=false
+                var reportedAudioMode:String?=null
                 var pcmPeak=0
                 val fecToken=session.hashCode()
                 val target=InetSocketAddress(requireNotNull(host),Wire.AUDIO)
@@ -1629,6 +1638,8 @@ class StreamService:Service() {
                         }else fecState.reset()
                         if(!sent){failures++;windowErrors++}
                         else {
+                            val mode=if(compressed)"OPUS" else "PCM16"
+                            if(reportedAudioMode!=mode){reportedAudioMode=mode;sessionReport?.noteAudioMode(mode)}
                             val sentAt=SystemClock.elapsedRealtimeNanos()
                             if(lastSendNs>0)maxGapUs=maxOf(maxGapUs,(sentAt-lastSendNs)/1000)
                             lastSendNs=sentAt;windowPackets++
