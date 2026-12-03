@@ -365,14 +365,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val phase=if(!wantsDisplayPhase)0L else if(gamePhase)displayVsyncNs
                                         else DecoderRecoveryPolicy.filmPhase(pacer.estimatedFps,currentRefreshRate,displayVsyncNs)
                                     val proposed=pacer.target(now,sourcePts,phase,paced,late,available)
-                                    // 30 FPS is a presentation limit, separate from the
-                                    // encoder cap. Preserve decoded references and the old
-                                    // path for every other rate and decoder fallback.
-                                    val limit30=spec.fps==30 && (spec.isNativeUdp || spec.transport=="tcp") && !compatibility && !runtimeFallback
-                                    val target=if(limit30)surfaceTimeline.target30(now,proposed,if(late)0L else available)
-                                        else surfaceTimeline.target(now,if(paced)proposed else now)
-                                    if(pacer.lastAligned && (!limit30 || target==proposed))alignedFrames.incrementAndGet()
-                                    val timed=target!=null && target>now+1_000_000L
+                                    if(pacer.lastAligned)alignedFrames.incrementAndGet()
+                                    val target=surfaceTimeline.target(now,if(paced)proposed else now)
+                                    val timed=target>now+1_000_000L
                                     sourceCadence.set(pacer.estimatedFps.toInt())
                                     val didRelease=synchronized(codecLock) {
                                         if(picture.serial!=codecSerial)false // flush already reclaimed the index
@@ -381,8 +376,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         } else {
                                             renderLock.withLock {
                                                 if(!active.get() || !surface.isValid) {
-                                                    d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();false
-                                                } else if(target==null) {
                                                     d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();false
                                                 } else {
                                                     renderTiming.schedule(pts,now,target,recordReady=false)
@@ -393,7 +386,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         }
                                     }
                                     
-                                    if(!didRelease || target==null)return true
+                                    if(!didRelease)return true
                                     renderTiming.released(System.nanoTime())
                                     if(timed)timedFrames.incrementAndGet() else directFrames.incrementAndGet()
                                     pacingTiming.add(target,(target-now).coerceAtLeast(0),pacer.lastBypassed)

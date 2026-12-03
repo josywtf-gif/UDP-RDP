@@ -8,7 +8,7 @@ import org.json.JSONObject
 /** Exact dimensions and frame rate, not independent maxima from MediaCodec. */
 data class VideoMode(val mime:String,val width:Int,val height:Int,val fps:Int) {
     /** Startup-only Surface encoder throttle, separate from the negotiated FPS. */
-    val encoderMaxFps:Float get()=when(fps) { 30 -> 35f; 60 -> 70f; else -> fps.toFloat()+1f }
+    val encoderMaxFps:Float get()=if(fps==60)70f else fps.toFloat()+1f
     fun json()=JSONArray().put(if(mime=="video/avc") 0 else 1).put(width).put(height).put(fps)
     companion object {
         fun from(a:JSONArray?):VideoMode? {

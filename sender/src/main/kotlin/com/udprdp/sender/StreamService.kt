@@ -583,7 +583,7 @@ class StreamService:Service() {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE,initialBitrate)
             setInteger(MediaFormat.KEY_FRAME_RATE,fps); setInteger(MediaFormat.KEY_OPERATING_RATE,requestedOperatingRate)
-            // Cap35/70 leave timestamp headroom for 30/60 FPS without changing the negotiated rate.
+            // Cap70 leaves timestamp headroom for 60 FPS without changing the negotiated rate.
             // Other rates and the existing reduced-format compatibility fallback stay unchanged.
             setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,choice.mode.encoderMaxFps)
             // Native streaming does not need synthetic repeats of a static screen.
