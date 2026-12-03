@@ -43,6 +43,19 @@ class PipelineModernizationTest {
         assertEquals(120000,b.nativeSendBudgetUs(true,false,0))
         assertEquals(80000,b.nativeSendBudgetUs(true,true,100_000_000L))
     }
+    @Test fun isolatedLargeDeltaUsesBoundedRecoveryWithoutChangingNormalFrames(){
+        val b=PipelineBudget(60)
+        assertFalse(b.opensDeltaWindow(false,128*1024-1,false,true))
+        assertTrue(b.opensDeltaWindow(false,128*1024,false,true))
+        assertFalse(b.opensDeltaWindow(false,128*1024,true,true))
+        assertFalse(b.opensDeltaWindow(false,128*1024,false,false))
+        assertFalse(b.opensDeltaWindow(true,128*1024,false,true))
+        assertEquals(45000,b.nativeSendBudgetUs(false,false,0,500000))
+        assertEquals(90000,b.nativeSendBudgetUs(false,true,0,500000))
+        assertEquals(20000,b.nativeSendBudgetUs(false,true,100_000_000L,500000))
+        assertEquals(0,b.nativeSendBudgetUs(false,true,120_000_000L,500000))
+        assertEquals(45000,b.nativeSendBudgetUs(false,true,0,10000))
+    }
     @Test fun largeKeyRecoveryHasFixedBudget(){
         val b=PipelineBudget(60)
         assertEquals(8,b.recoveryQueueCapacity)

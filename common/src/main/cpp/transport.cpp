@@ -27,6 +27,8 @@ using namespace std::chrono_literals;
 constexpr size_t HEADER=40, MAX_FRAME=4*1024*1024;
 constexpr size_t MAX_PENDING_FRAMES=16, MAX_PENDING_BYTES=32*1024*1024;
 constexpr size_t RX_BATCH=16, TX_BATCH=8;
+constexpr size_t LARGE_DELTA_BYTES=128*1024;
+int udpSendCapUs(bool key,size_t bytes){return key?120000:bytes>=LARGE_DELTA_BYTES?90000:45000;}
 constexpr auto QUEUED_DATAGRAM_GRACE=8ms;
 // Recovery-only deadlines: clean frames still leave immediately.
 constexpr auto MISSING_FRAME_WAIT=50ms;
@@ -285,12 +287,13 @@ struct Engine {
     std::chrono::milliseconds partialWait(const Pending& f,Clock::time_point now)const {
         const bool key=(f.flags&KEY)!=0;
         auto wait=recoveryWait(key,false,now);
-        if(assemblySamples<12)return wait;
+        const bool largeDelta=!key&&f.total>=LARGE_DELTA_BYTES;
+        if(assemblySamples<12&&!largeDelta)return wait;
         if(key && f.count>=128)wait=std::max(wait,120ms);
-        if(!key && f.count>=128)wait=std::max(wait,70ms);
+        if(!key && (f.count>=128||largeDelta))wait=std::max(wait,70ms);
         const auto cap=key?140ms:deltaRecoveryCap();
         if(now-f.lastProgress<=8ms && f.lastProgress>f.first)
-            wait=std::min(cap,wait+12ms);
+            wait=std::min(cap,std::max(wait+12ms,largeDelta?95ms:0ms));
         return std::min(cap,wait);
     }
     // Sender-only state: never restart the burst budget at frame boundaries.
@@ -395,8 +398,9 @@ struct Engine {
         header[0]=0x80;p32(header.data()+4,uint32_t((pts/1000)*90));p32(header.data()+8,token);
         p32(header.data()+12,id);p32(header.data()+16,uint32_t(n));p64(header.data()+20,pts);p32(header.data()+28,uint32_t(enc));
         header[34]=uint8_t(flags);p32(header.data()+36,checksum);
-        const int capUs=(flags&KEY)?120000:45000;
-        auto deadline=started+std::chrono::microseconds(budgetUs>0?std::min(capUs,budgetUs):capUs);
+        const int capUs=udpSendCapUs((flags&KEY)!=0,n);
+        // Only the explicit sender budget may grant a large delta extra time.
+        auto deadline=started+std::chrono::microseconds(budgetUs>0?std::min(capUs,budgetUs):((flags&KEY)?120000:45000));
         // FEC policy owns the redundancy budget for both key and delta AUs.
         const int parityCount=std::clamp(fec,2,3);
         const int groups=(count+k-1)/k;

@@ -24,6 +24,15 @@ class SyncRequestPolicyTest {
         assertTrue(SyncRequestPolicy.allowed(1450,1000,1100,true,false,true,pressure=true))
         assertFalse(SyncRequestPolicy.allowed(1450,1000,1100,true,true,true,pressure=true))
     }
+    @Test fun localCascadeAfterSentIdrIsRateLimited(){
+        assertTrue(SyncRequestPolicy.nativeRecoveryReady(1000,0,0,false,false,true))
+        assertFalse(SyncRequestPolicy.nativeRecoveryReady(1599,1000,1100,false,false,true))
+        assertTrue(SyncRequestPolicy.nativeRecoveryReady(1600,1000,1100,false,false,true))
+        assertFalse(SyncRequestPolicy.nativeRecoveryReady(1749,1000,1100,false,true,true))
+        assertTrue(SyncRequestPolicy.nativeRecoveryReady(1750,1000,1100,false,true,true))
+        assertTrue(SyncRequestPolicy.nativeRecoveryReady(1350,1000,0,false,false,true))
+        assertFalse(SyncRequestPolicy.nativeRecoveryReady(2000,1000,1100,true,false,true))
+    }
     @Test fun suppressesRemoteIdrStorm(){
         assertFalse(SyncRequestPolicy.allowed(1100,900,1000,false,false,true))
         assertFalse(SyncRequestPolicy.allowed(1349,900,1000,false,false,true))

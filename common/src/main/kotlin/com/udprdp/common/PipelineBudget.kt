@@ -15,9 +15,13 @@ class PipelineBudget(fps:Int) {
     fun recoverySendAgeLimit(key:Boolean,recovering:Boolean):Long =
         if(!key && recovering)120_000_000L else sendAgeLimit(key)
     // Queue age consumes the same deadline as native TX; recovery retains its bounded window.
-    fun nativeSendBudgetUs(key:Boolean,recovering:Boolean,ageNs:Long):Int {
-        val total=if(key || recovering)recoveryWindowNs else sendQueueNs+32_000_000L
-        val native=if(key)120_000_000L else 45_000_000L
+    fun largeDelta(key:Boolean,bytes:Int):Boolean = !key && bytes>=128*1024
+    fun opensDeltaWindow(key:Boolean,bytes:Int,recovering:Boolean,queueEmpty:Boolean):Boolean =
+        largeDelta(key,bytes) && !recovering && queueEmpty
+    fun nativeSendBudgetUs(key:Boolean,recovering:Boolean,ageNs:Long,bytes:Int=0):Int {
+        val large=recovering && largeDelta(key,bytes)
+        val total=if(large)120_000_000L else if(key || recovering)recoveryWindowNs else sendQueueNs+32_000_000L
+        val native=if(key)120_000_000L else if(large)90_000_000L else 45_000_000L
         return (minOf(native,total-ageNs.coerceAtLeast(0)).coerceAtLeast(0)/1000).toInt()
     }
     // TCP cannot abandon part of an AU and continue the same byte stream.

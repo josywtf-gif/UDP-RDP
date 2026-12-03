@@ -15,6 +15,10 @@ object SyncRequestPolicy {
      * The TCP/legacy paths continue using their existing policy. */
     fun nativeRecoveryReady(now:Long,lastRequest:Long,lastSent:Long,pending:Boolean,pressure:Boolean,localReset:Boolean):Boolean {
         if(!transportReady(now,lastRequest,lastSent,pending,pressure,localReset))return false
+        // A second local reset immediately after a requested IDR was sent is
+        // a recovery cascade, not a new remote loss. Bound its retry rate.
+        if(localReset && lastRequest>0L && lastSent>=lastRequest && lastSent-lastRequest<=250L &&
+            now-lastRequest<(if(pressure)750L else 600L))return false
         if(lastRequest>0L && now-lastRequest<(if(pressure)450L else 350L))return false
         return lastSent<=0L || now-lastSent>=(if(pressure)450L else 250L)
     }

@@ -286,7 +286,10 @@ static void partialProgressDoesNotExtendForever(){
     auto now=Clock::now();
     Pending large(1,0,rs::SHARD*150,1000,10);
     large.first=now-75ms;large.lastProgress=now-2ms;
-    assert(rx.partialWait(large,now)==82ms);
+    assert(rx.partialWait(large,now)==95ms);
+    rx.assemblySamples=0;
+    assert(rx.partialWait(large,now)==95ms);
+    rx.assemblySamples=20;
     large.lastProgress=now-15ms;
     assert(rx.partialWait(large,now)==70ms);
     rx.assemblyEwmaUs=80000;large.lastProgress=now-1ms;
@@ -481,7 +484,26 @@ static void highCadenceBudgetReservesTimeForDecode(){
     rx.rxCadenceUs=33333;
     assert(rx.recoveryWait(false,false,now)==105ms);
 }
+static void largeDeltaBudgetRoundTrip(){
+    assert(udpSendCapUs(false,LARGE_DELTA_BYTES-1)==45000);
+    assert(udpSendCapUs(false,LARGE_DELTA_BYTES)==90000);
+    assert(udpSendCapUs(true,LARGE_DELTA_BYTES)==120000);
+    Engine rx,tx;rx.receiver=true;rx.token=tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);rx.peerLen=sizeof(*a);
+    assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+    assert(tx.init());
+    std::vector<uint8_t> large(360000,42),small(4096,17);std::vector<Frame> frames;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<3)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
+    assert(tx.sendFrame(1,KEY,1000000,0,small.data(),small.size(),12000000,2,false));
+    assert(tx.sendFrame(2,0,1016667,0,large.data(),large.size(),12000000,2,false,90000));
+    assert(tx.sendFrame(3,0,1033334,0,small.data(),small.size(),12000000,2,false));
+    reader.join();assert(frames.size()==3&&frames[1].data==large&&frames[2].data==small&&rx.losses==0);
+}
 int main(){
+    largeDeltaBudgetRoundTrip();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
     explicitDiscontinuityResumesWithoutWaitingForOldReferences();
     highCadenceBudgetReservesTimeForDecode();

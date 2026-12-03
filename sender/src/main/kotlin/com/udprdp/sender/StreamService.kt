@@ -906,7 +906,7 @@ class StreamService:Service() {
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
                     val sent=try {
                         if(native!=null) {
-                            val remaining=if(reliableTcp)budget.tcpSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else if(guardEnabled)budget.nativeSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else 0
+                            val remaining=if(reliableTcp)budget.tcpSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else if(guardEnabled)budget.nativeSendBudgetUs(key,catchUp(start),start-unit.queuedNs,unit.payload.size) else 0
                             (!guardEnabled || remaining>0) && native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,
                                 unit.payload.buffer,unit.payload.size,actualBitrate,fecLevel,videoCongested || smoothPackets,remaining)
                         }
@@ -1151,11 +1151,19 @@ class StreamService:Service() {
                             pendingKeyEpoch.set(epoch)
                             if(payload.size>=64*1024)keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
                         }
+                        // A single large delta AU can occupy several cadence slots too.
+                        // Only open a fresh bounded window from an empty FIFO; never
+                        // extend an active one on each dependent picture. TCP unchanged.
+                        if(currentSpec.isNativeUdp && budget.opensDeltaWindow(key,payload.size,catchUp(enqueueNs),oldest==null)) {
+                            keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
+                            if(reportEnabled)sessionReport?.noteEncoder("LargeDeltaWindow: bytes=${payload.size}",currentSpec.generation)
+                        }
                         val catchingUp=catchUp(enqueueNs)
                         val limit=if(catchingUp)budget.recoveryQueueCapacity else 3
                         if((oldest!=null && enqueueNs-oldest.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp) else budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp))) ||
                             sendQueue.size()>=limit || !sendQueue.offer(unit)) {
                             if(adaptive)rateFailure.set(true)
+                            if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("LocalQueueReset: key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
                             needsKey=true;syncOutstanding=false;requestSync.set(true)
                             if(!key && pendingKeyEpoch.get()==epoch) {
                                 sourceDrops.incrementAndGet();queueDrops.incrementAndGet()
