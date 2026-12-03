@@ -65,6 +65,28 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
     return std::max<int64_t>(1,std::min(hardLimit,
         std::max(deadlineFloor,std::min(desired,cap))));
 }
+// The encoder target is an average payload rate, not an AU transmission
+// ceiling. For a large AU, include parity and headers in the rate floor.
+// Small pictures retain the old pacing; actual socket pressure gets a
+// longer target and a lower burst ceiling, never an unbounded catch-up.
+int64_t accessUnitPacingRate(int64_t normal,int64_t wireBits,int bitrate,int64_t cadenceUs,
+                            bool key,bool gentle,bool socketPressure,int64_t remainingUs,size_t bytes){
+    const int64_t baseline=boundedPacingRate(normal,wireBits,bitrate,key,gentle);
+    if(bytes<64*1024)return baseline;
+    const int64_t targetUs=key?
+        (socketPressure?std::clamp<int64_t>(cadenceUs*4,45000,70000):std::clamp<int64_t>(cadenceUs*3,30000,50000)):
+        (socketPressure?std::clamp<int64_t>(cadenceUs*3/2,18000,32000):std::clamp<int64_t>(cadenceUs,12000,24000));
+    const int64_t marginUs=key?8000:5000;
+    // Do not increase the rate in response to a blocked socket or spend
+    // extra time waiting for a soft pacing target beyond the AU deadline.
+    const int64_t windowUs=socketPressure?targetUs:std::max<int64_t>(1000,std::min(targetUs,remainingUs-marginUs));
+    const int64_t floor=(wireBits*1000000+windowUs-1)/windowUs;
+    const int64_t base=std::max<int64_t>(1,bitrate);
+    const int64_t hard=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
+                           std::clamp<int64_t>(base*12/5,80000000,120000000);
+    const int64_t cap=socketPressure?std::min<int64_t>(hard,key?80000000:60000000):hard;
+    return std::min(hard,std::max(baseline,std::min(cap,floor)));
+}
 int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
     const int64_t budgetUs=key?std::clamp<int64_t>(cadenceUs*3/4,12000,30000):std::clamp<int64_t>(cadenceUs*3/5,7000,24000);
     // Include repair overhead and leave room for encoder peaks, but avoid the 180/240 Mbps bursts.
@@ -434,7 +456,11 @@ struct Engine {
         const int64_t pressureCap=key?140000000:100000000;
         const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         const bool capped=gentle && !(largeKey && !smooth && !adaptiveSmooth && !pressure && !slowCadence);
-        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped);
+        const int64_t remainingUs=std::chrono::duration_cast<std::chrono::microseconds>(deadline-Clock::now()).count();
+        const int64_t rate=accessUnitPacingRate(desiredRate,wireBits,bitrate,cadenceUs,key,capped,pressure,remainingUs,n);
+        // Select the pressure rate once per AU; a subsequent partial send may
+        // lower it, but never raises it while the socket is blocked.
+        const int64_t pressureRate=std::min(rate,accessUnitPacingRate(desiredRate,wireBits,bitrate,cadenceUs,key,true,true,remainingUs,n));
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing rate/deadline/FEC, but interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
@@ -462,7 +488,7 @@ struct Engine {
             const auto begin=Clock::now();
             txMaxPaceUs=std::max<int64_t>(txMaxPaceUs,std::chrono::duration_cast<std::chrono::microseconds>(begin-before).count());
             if(begin>=deadline)return false;
-            burstRate=Clock::now()<socketPressureUntil?std::min(rate,boundedPacingRate(rate,wireBits,bitrate,key,true)):rate;burstStarted=begin;
+            burstRate=Clock::now()<socketPressureUntil?pressureRate:rate;burstStarted=begin;
             size_t done=0;
             auto progressAt=begin;
             const auto stallLimit=key?30ms:18ms;
@@ -471,7 +497,7 @@ struct Engine {
                 const int sent=sendmmsg(fd,messages.data()+done,unsigned(attempt),MSG_DONTWAIT|MSG_NOSIGNAL);
                 txCalls++;
                 if(sent>0){
-                    if(size_t(sent)<attempt){txPartial++;socketPressureUntil=Clock::now()+500ms;}
+                    if(size_t(sent)<attempt){txPartial++;socketPressureUntil=Clock::now()+500ms;burstRate=std::min(burstRate,pressureRate);}
                     const auto now=Clock::now();
                     if(lastTx!=Clock::time_point{})txMaxGapUs=std::max<int64_t>(txMaxGapUs,std::chrono::duration_cast<std::chrono::microseconds>(now-lastTx).count());
                     lastTx=now;progressAt=now;txDatagrams+=sent;
@@ -485,7 +511,7 @@ struct Engine {
                 }
                 if(sent<0&&errno==EINTR)continue;
                 if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==ENOBUFS)){
-                    const int err=errno;txBlocked++;socketPressureUntil=Clock::now()+500ms;
+                    const int err=errno;txBlocked++;socketPressureUntil=Clock::now()+500ms;burstRate=std::min(burstRate,pressureRate);
                     // A blocked socket must not monopolize the only TX worker.
                     if(Clock::now()-progressAt>=stallLimit)break;
                     pollfd p{fd,POLLOUT,0};const int ready=poll(&p,1,1);
