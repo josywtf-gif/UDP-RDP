@@ -27,6 +27,8 @@ jobs:
           java -cp /tmp/probe-test com.udprdp.codecprobe.LayerEvidenceTest
           javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/SourceProbeWindow.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeWindowTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceProbeWindowTest
+          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/SourceProbeProfile.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeProfileTest.java
+          java -cp /tmp/probe-test com.udprdp.codecprobe.SourceProbeProfileTest
       - name: Build separate diagnostic APK
         run: |
           SDKMANAGER="$(command -v sdkmanager || true)"

@@ -14,8 +14,7 @@ import java.util.Arrays;
 /** Opt-in, bounded foreground test. No network, decoder, audio or saved pixels. */
 public final class SourceProbeService extends Service {
     static final String STOP="com.udprdp.codecprobe.STOP_SOURCE";
-    static final String[] MODES={"baseline","sync","rate60","noFpsCap","noVendor","720p","captureOnly"};
-    static final String[] LABELS={"База AVC 1080p60 — текущие параметры","Синхронный drain вместо callback","Operating rate 60 вместо 90","Без ограничения MAX_FPS_TO_ENCODER","Без Qualcomm low-latency hint","720p60 (1560×720), тот же битрейт","Только захват ImageReader, без кодера"};
+    static final String[] LABELS=SourceProbeProfile.labels();
     static volatile boolean running;
     static volatile String status="Готов к тесту";
     private HandlerThread thread;
@@ -28,7 +27,8 @@ public final class SourceProbeService extends Service {
     private PrintWriter out;
     private final SourceProbeWindow window=new SourceProbeWindow();
     private long start,last;
-    private int profile,duration,width,height;
+    private SourceProbeProfile profile;
+    private int duration,width,height;
     private boolean done,codecStarted;
     private final MediaProjection.Callback projectionCallback=new MediaProjection.Callback(){
         @Override public void onStop(){finish("projection stopped");}
@@ -41,8 +41,8 @@ public final class SourceProbeService extends Service {
         if(STOP.equals(i.getAction())){if(h!=null)h.post(()->finish("user stop"));else stopSelf();return START_NOT_STICKY;}
         if(running)return START_NOT_STICKY;
         Intent permission=i.getParcelableExtra("permission");
-        profile=i.getIntExtra("profile",0);duration=i.getIntExtra("duration",360);
-        if(permission==null||profile<0||profile>=MODES.length||(duration!=90&&duration!=360)){stopSelf();return START_NOT_STICKY;}
+        profile=SourceProbeProfile.fromIndex(i.getIntExtra("profile",0));duration=i.getIntExtra("duration",360);
+        if(permission==null||profile==null||(duration!=90&&duration!=360)){stopSelf();return START_NOT_STICKY;}
         try{
             NotificationManager nm=getSystemService(NotificationManager.class);
             nm.createNotificationChannel(new NotificationChannel("source-probe","Source probe",NotificationManager.IMPORTANCE_LOW));
@@ -52,7 +52,7 @@ public final class SourceProbeService extends Service {
                 .setContentTitle("UDP-RDP: тест задержки").setContentText("Откройте игру. Видео не сохраняется.")
                 .setOngoing(true).setContentIntent(open).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Остановить",stop).build()).build();
             startForeground(61,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            running=true;status="Подготовка "+MODES[profile];
+            running=true;status="Подготовка "+profile.id;
             thread=new HandlerThread("source-probe",android.os.Process.THREAD_PRIORITY_DISPLAY);thread.start();h=new Handler(thread.getLooper());
             h.post(()->begin(permission));
         }catch(Exception e){android.util.Log.e("SourceProbe","start failed",e);status="FAILED "+e;running=false;stopSelf();}
@@ -62,15 +62,15 @@ public final class SourceProbeService extends Service {
         try{
             File dir=new File(getFilesDir(),"source-reports");
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("report directory");
-            out=new PrintWriter(new BufferedWriter(new FileWriter(new File(dir,"source-"+MODES[profile]+"-"+System.currentTimeMillis()+".txt"))));
-            width=profile==5?1560:CodecProbe.WIDTH;height=profile==5?720:CodecProbe.HEIGHT;
+            out=new PrintWriter(new BufferedWriter(new FileWriter(new File(dir,"source-"+profile.id+"-"+System.currentTimeMillis()+".txt"))));
+            width=profile==SourceProbeProfile.P720?1560:CodecProbe.WIDTH;height=profile==SourceProbeProfile.P720?720:CodecProbe.HEIGHT;
             int dpi=getResources().getDisplayMetrics().densityDpi;
-            note("W05-DIAG-001 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile="+MODES[profile]+" duration="+duration+" size="+width+"x"+height+" dpi="+dpi);
+            note("W05-DIAG-001 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile="+profile.id+" duration="+duration+" size="+width+"x"+height+" dpi="+dpi);
             note("PTS age assumes nanoTime clock as in sender; includes capture/encode/callback. No saved pixels or source recovery. Fixed canvas; use landscape.");
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,permission);
             if(projection==null)throw new IllegalStateException("MediaProjection unavailable");
             projection.registerCallback(projectionCallback,h);
-            if(profile==6){
+            if(profile==SourceProbeProfile.CAPTURE_ONLY){
                 reader=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2);
                 reader.setOnImageAvailableListener(r->{
                     if(done)return;
@@ -89,7 +89,7 @@ public final class SourceProbeService extends Service {
             if(display==null)throw new IllegalStateException("VirtualDisplay unavailable");
             start=last=SystemClock.elapsedRealtime();display.setSurface(input);
             note("ATTACHED virtualHz="+display.getDisplay().getRefreshRate()+" attachElapsedMs="+(SystemClock.elapsedRealtime()-start));
-            h.postDelayed(tick,1000);if(profile==1)h.post(poll);
+            h.postDelayed(tick,1000);if(profile==SourceProbeProfile.SYNC)h.post(poll);
         }catch(Exception e){finish("FAILED "+e);}
     }
     private void configureEncoder() throws Exception {
@@ -104,25 +104,25 @@ public final class SourceProbeService extends Service {
         }
         if(selected==null)throw new IllegalStateException("No exact hardware AVC Surface encoder");
         MediaCodecInfo.CodecCapabilities caps=selected.getCapabilitiesForType("video/avc");
-        int rate=profile==2?60:(caps.getVideoCapabilities().areSizeAndRateSupported(width,height,90)?90:60);
+        int rate=profile==SourceProbeProfile.RATE60?60:(caps.getVideoCapabilities().areSizeAndRateSupported(width,height,90)?90:60);
         if(!caps.getEncoderCapabilities().isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))throw new IllegalStateException("CBR unavailable; no silent fallback");
         MediaFormat f=MediaFormat.createVideoFormat("video/avc",width,height);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(MediaFormat.KEY_BIT_RATE,12000000);f.setInteger(MediaFormat.KEY_BITRATE_MODE,MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
         f.setInteger(MediaFormat.KEY_FRAME_RATE,60);f.setInteger(MediaFormat.KEY_OPERATING_RATE,rate);
-        if(profile!=3)f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,61f);
+        if(profile.maxFps>0)f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,(float)profile.maxFps);
         f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,10f);f.setInteger(MediaFormat.KEY_LATENCY,0);
         // Keep live baseline hint for comparison; Android documents it for decoders.
         if(Build.VERSION.SDK_INT>=30)f.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);f.setInteger(MediaFormat.KEY_PRIORITY,0);
         codec=MediaCodec.createByCodecName(selected.getName());
         String vendor="vendor.qti-ext-enc-low-latency.enable";
-        if(profile!=4&&Build.VERSION.SDK_INT>=31&&codec.getSupportedVendorParameters().contains(vendor)){
+        if(profile!=SourceProbeProfile.NO_VENDOR&&Build.VERSION.SDK_INT>=31&&codec.getSupportedVendorParameters().contains(vendor)){
             MediaCodec.ParameterDescriptor d=codec.getParameterDescriptor(vendor);
             if(d!=null&&d.getType()==MediaFormat.TYPE_INTEGER)f.setInteger(vendor,1);
         }
-        note("ENC "+codec.getName()+" async="+(profile!=1)+" requested="+f);
-        if(profile!=1)codec.setCallback(new MediaCodec.Callback(){
+        note("ENC "+codec.getName()+" async="+(profile!=SourceProbeProfile.SYNC)+" requested="+f);
+        if(profile!=SourceProbeProfile.SYNC)codec.setCallback(new MediaCodec.Callback(){
             @Override public void onInputBufferAvailable(MediaCodec c,int i){finish("FAILED unexpected Surface input callback");}
             @Override public void onOutputBufferAvailable(MediaCodec c,int i,MediaCodec.BufferInfo b){
                 if(done)return;try{observe(c,i,b);}catch(Exception e){finish("FAILED callback "+e);}
@@ -156,7 +156,7 @@ public final class SourceProbeService extends Service {
             long now=SystemClock.elapsedRealtime();Display d=getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
             float hz=d==null?-1:d.getRefreshRate();int thermal=getSystemService(PowerManager.class).getCurrentThermalStatus();
             long elapsed=now-start;note("tMs="+elapsed+" physicalHz="+hz+" thermal="+thermal+" "+window.snapshot(System.nanoTime()/1000,now-last));
-            last=now;status=MODES[profile]+": "+elapsed/1000+"/"+duration+" с";
+            last=now;status=profile.id+": "+elapsed/1000+"/"+duration+" с";
             if(elapsed>=duration*1000L)finish("COMPLETE timed run");else h.postDelayed(this,1000);
         }catch(Exception e){finish("FAILED metrics "+e);}
     }};
