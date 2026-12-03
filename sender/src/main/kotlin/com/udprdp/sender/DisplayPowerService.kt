@@ -43,10 +43,9 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
     private fun value(output:String,prefix:String):String? =
         output.lineSequence().firstOrNull { it.trim().startsWith(prefix) }?.substringAfter(':')?.trim()
 
-    @Synchronized override fun prepareDisplay(token:IBinder,shortEdge:Int):String {
+    @Synchronized override fun prepareDisplay(token:IBinder,shortEdge:Int,appliedProfile:IntArray):String {
         if(original!=null || owner!=null)return "Уже существует активная настройка дисплея"
-        val profile=runCatching { DisplayFitProfile.fromShortEdge(shortEdge) }.getOrNull()
-            ?:return "Неизвестный профиль разрешения"
+        if(appliedProfile.size!=3)return "Неподдерживаемый формат профиля дисплея"
         val sizes=wm("size") ?: return "Не удалось прочитать разрешение"
         val densities=wm("density") ?: return "Не удалось прочитать DPI"
         val sizePattern=Regex("[0-9]+x[0-9]+")
@@ -60,6 +59,8 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
         if(overrideDpi!=null && (overrideDpi.toIntOrNull() ?: 0)<=0)return "Неподдерживаемый исходный DPI"
         val native=physical.split('x').map { it.toIntOrNull() ?: 0 }
         if(native.size!=2 || native.any { it<=0 })return "Неподдерживаемое физическое разрешение"
+        val profile=runCatching { DisplayFitProfile.fromShortEdge(shortEdge,native[0],native[1]) }.getOrNull()
+            ?:return "Неизвестный профиль разрешения"
         val size=overrideSize ?: "reset"
         val density=overrideDpi ?: "reset"
         val targetSize=profile.naturalSize(native[0],native[1]).takeIf { it!=(overrideSize ?: physical) }
@@ -72,6 +73,9 @@ class DisplayPowerService : IDisplayPowerService.Stub() {
             if(restore())clearOwner()
             return "Прошивка отклонила разрешение или DPI"
         }
+        appliedProfile[0]=profile.width
+        appliedProfile[1]=profile.height
+        appliedProfile[2]=profile.density
         return ""
     }
     private fun restore():Boolean {

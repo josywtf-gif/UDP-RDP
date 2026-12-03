@@ -728,7 +728,7 @@ class MainActivity: Activity() {
         main.space(10)
         presetStack=stack()
         main.full(presetStack)
-        val descriptions=listOf("Меньшая нагрузка на видеопоток — подходит для динамичных игр.", "Чёткое изображение и высокая частота кадров.", "Максимальная детализация: родное разрешение, либо 2560×1440 при подгонке разрешения.")
+        val descriptions=listOf("Меньшая нагрузка на видеопоток — подходит для динамичных игр.", "Чёткое изображение и высокая частота кадров.", "Максимальная детализация: родное разрешение, либо до 2560×1440 при подгонке разрешения.")
         val kinds=listOf("speed","balance","quality")
         StreamQualityPreset.entries.forEachIndexed { index,preset ->
             val detail=addPreset(preset.label,descriptions[index],kinds[index],index)
@@ -825,7 +825,7 @@ class MainActivity: Activity() {
         appOptions.full(advice);appOptions.space(12)
         fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. Разрешение применяется один раз перед трансляцией и восстанавливается после остановки. Видеопоток фиксирован в формате 16:9 (720p, 1080p или 1440p); родное качество соответствует 1440p. Поворот смартфона не блокируется.",12f,mutedColor))
+        playback.full(label("Android 15+ · Требуется Shizuku. Разрешение применяется один раз перед трансляцией и восстанавливается после остановки. Видеопоток фиксирован в формате 16:9 (720p, 1080p или до 1440p); родное качество при подгонке ограничено физическим разрешением смартфона. Поворот смартфона не блокируется.",12f,mutedColor))
         prefs.edit().remove("fit_display_refresh_v1").apply()
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         fitDisplay.setOnCheckedChangeListener { _, checked ->
@@ -931,11 +931,11 @@ class MainActivity: Activity() {
     }
     private fun refreshSummary() {
         val fit=::fitDisplay.isInitialized && fitDisplay.isChecked
-        qualityResolutionLabel?.text=if(fit)"1440p" else "Родное"
+        qualityResolutionLabel?.text=if(fit)"до 1440p" else "Родное"
         if (!::customSummary.isInitialized || !::codec.isInitialized || !::resolution.isInitialized ||
             !::fps.isInitialized || !::bitrate.isInitialized || !::transport.isInitialized) return
         val selected=StreamResolution.entries.getOrNull(resolution.selectedItemPosition)
-        val res=if(fit && selected!=null)DisplayFitProfile.fromShortEdge(selected.shortEdge).let { "${it.width}×${it.height}" } else selected?.label ?: "—"
+        val res=if(fit && selected!=null)DisplayFitProfile.fromShortEdge(selected.shortEdge).let { (if(selected.shortEdge==0 || selected.shortEdge==1440)"до " else "")+"${it.width}×${it.height}" } else selected?.label ?: "—"
         val rate = fps.selectedItem?.toString() ?: "—"
         val coding = codec.selectedItem?.toString()?.substringBefore(" /") ?: "Нет кодека"
         val network = listOf("Adaptive RTP / RS FEC", "TCP · тест")

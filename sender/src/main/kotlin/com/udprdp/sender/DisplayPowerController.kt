@@ -31,7 +31,7 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
     private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"display-fit") }
     private val token=Binder()
     private val args=Shizuku.UserServiceArgs(ComponentName(app,DisplayPowerService::class.java))
-        .daemon(true).processNameSuffix("display_power").version(9)
+        .daemon(true).processNameSuffix("display_power").version(10)
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false
@@ -67,11 +67,16 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
             remote=service
             val short=requestedShort
             worker.execute {
-                val error=runCatching { service.prepareDisplay(token,short) }.getOrElse { "Не удалось настроить дисплей через Shizuku" }
+                val applied=IntArray(3)
+                val error=runCatching { service.prepareDisplay(token,short,applied) }.getOrElse { "Не удалось настроить дисплей через Shizuku" }
                 main.post {
                     if(!closed && !failed) {
                         if(error.isNotEmpty())fail(error)
-                        else { stableSamples=0;verifyUntil=SystemClock.elapsedRealtime()+5000L;main.post(verify) }
+                        else if(applied.any { it<=0 })fail("Shizuku не вернул применённый профиль дисплея")
+                        else {
+                            profile=DisplayFitProfile(applied[0],applied[1],applied[2])
+                            stableSamples=0;verifyUntil=SystemClock.elapsedRealtime()+5000L;main.post(verify)
+                        }
                     }
                 }
             }
@@ -84,8 +89,6 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
         if(closed || bound)return
         if(restoring){fail("Дождитесь восстановления исходных настроек дисплея");return}
         if(!authorized()){fail("Для трансляции запустите Shizuku и предоставьте доступ.");return}
-        profile=runCatching { DisplayFitProfile.fromShortEdge(shortEdge) }.getOrNull()
-        if(profile==null){fail("Неизвестное разрешение дисплея");return}
         requestedShort=shortEdge;prepared=onReady
         try {
             bound=true
