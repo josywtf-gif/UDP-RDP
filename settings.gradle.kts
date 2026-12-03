@@ -7,3 +7,5 @@ dependencyResolutionManagement {
 }
 rootProject.name = "UDP-RDP"
 include(":common", ":sender", ":receiver")
+// Standalone device experiment; never part of normal sender/receiver builds.
+if (providers.gradleProperty("codecProbe").orNull == "true") include(":tools:codec-probe")

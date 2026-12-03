@@ -1,0 +1,184 @@
+package com.udprdp.codecprobe;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Bundle;
+import android.view.*;
+import android.widget.*;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
+import java.util.zip.*;
+
+public final class ProbeActivity extends Activity {
+    private static final int EXPORT=1, IMPORT=2;
+    private static final long SAMPLE_LIMIT=24L*1024*1024, TOTAL_LIMIT=100L*1024*1024;
+    private Button local,load,save;
+    private TextView report;
+    private ScrollView scroll;
+    private SurfaceView video;
+    private volatile Thread worker;
+    private File samples,incoming;
+    private boolean destroyed;
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        samples=new File(getCacheDir(),"local-samples");
+        incoming=new File(getCacheDir(),"incoming-samples");
+        if(!samples.isDirectory())samples.mkdirs();
+        if(!incoming.isDirectory())incoming.mkdirs();
+        LinearLayout root=new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int p=(int)(12*getResources().getDisplayMetrics().density);
+        root.setPadding(p,p,p,p);
+        TextView heading=new TextView(this);
+        heading.setText("W01.1 • Codec Probe — остановите UDP-RDP на обоих устройствах перед тестом");
+        root.addView(heading);
+        local=new Button(this);local.setText("1. Проверить кодеки устройства");root.addView(local);
+        load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
+        save=new Button(this);save.setText("3. Сохранить отчёт и образцы ZIP");root.addView(save);
+        video=new SurfaceView(this);
+        root.addView(video,new LinearLayout.LayoutParams(-1,0,1f));
+        scroll=new ScrollView(this);
+        report=new TextView(this);report.setTextIsSelectable(true);
+        scroll.addView(report);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,2f));
+        setContentView(root);
+        local.setOnClickListener(v->{
+            Surface s=video.getHolder().getSurface();
+            if(s==null||!s.isValid()){append("Surface not ready");return;}
+            start(()->CodecProbe.runLocal(samples,s,this::append));
+        });
+        load.setOnClickListener(v->{
+            Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE);
+            pick(i,IMPORT);
+        });
+        save.setOnClickListener(v->{
+            Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip").addCategory(Intent.CATEGORY_OPENABLE)
+                .putExtra(Intent.EXTRA_TITLE,"UDP-RDP-W01.1-"+android.os.Build.MODEL.replaceAll("[^a-zA-Z0-9._-]","_")+"-"+System.currentTimeMillis()+".zip");
+            pick(i,EXPORT);
+        });
+        video.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder h){buttons();}
+            @Override public void surfaceChanged(SurfaceHolder h,int format,int width,int height){buttons();}
+            @Override public void surfaceDestroyed(SurfaceHolder h){Thread w=worker;if(w!=null)w.interrupt();buttons();}
+        });
+        append("Тестовая программа не изменяет настройки UDP-RDP. 2344x1080 / 60 FPS / 12 Mbps; synthetic Surface, не MediaProjection. Выберите локальную проверку.");
+        buttons();
+    }
+    private void pick(Intent i,int code) {
+        try{startActivityForResult(i,code);}
+        catch(android.content.ActivityNotFoundException e){append("Документ-провайдер отсутствует. Отчёт доступен на экране и через logcat (CodecProbe).");}
+    }
+    private void append(String text) {
+        android.util.Log.i("CodecProbe",text);
+        runOnUiThread(()->{
+            if(destroyed)return;
+            report.append(text+"\n");
+            scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+        });
+    }
+    private void buttons() {
+        boolean idle=worker==null&&!destroyed;
+        Surface s=video.getHolder().getSurface();
+        boolean ready=s!=null&&s.isValid();
+        local.setEnabled(idle&&ready);load.setEnabled(idle&&ready);save.setEnabled(idle);
+    }
+    interface Task {void run() throws Exception;}
+    private void start(Task task) {
+        if(worker!=null)return;
+        worker=new Thread(()->{
+            try{task.run();}
+            catch(InterruptedException e){append("CANCELLED");Thread.currentThread().interrupt();}
+            catch(Exception e){append("PROBE FAILED: "+e);}
+            finally{runOnUiThread(()->{worker=null;if(!destroyed)buttons();});}
+        },"codec-probe");
+        buttons();worker.start();
+    }
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(result!=RESULT_OK||data==null||data.getData()==null||worker!=null)return;
+        Uri uri=data.getData();
+        if(request==EXPORT){
+            String snapshot=report.getText().toString();
+            start(()->exportZip(uri,snapshot));
+        }else if(request==IMPORT){
+            Surface s=video.getHolder().getSurface();
+            start(()->importZip(uri,s));
+        }
+    }
+    private void exportZip(Uri uri,String snapshot) throws Exception {
+        try(OutputStream raw=getContentResolver().openOutputStream(uri,"w")){
+            if(raw==null)throw new IOException("Cannot open destination");
+            try(ZipOutputStream zip=new ZipOutputStream(raw)){
+                zip.putNextEntry(new ZipEntry("report.txt"));
+                zip.write(snapshot.getBytes(StandardCharsets.UTF_8));zip.closeEntry();
+                for(String mime:CodecProbe.MIMES)for(String mode:CodecProbe.MODES){
+                    CodecProbe.notCancelled();
+                    File f=new File(samples,CodecProbe.name(mime,mode));
+                    if(!f.isFile())continue;
+                    zip.putNextEntry(new ZipEntry(f.getName()));
+                    try(InputStream in=new FileInputStream(f)){copy(in,zip,SAMPLE_LIMIT);}
+                    zip.closeEntry();
+                }
+            }
+        }
+        append("ZIP saved");
+    }
+    private void importZip(Uri uri,Surface surface) throws Exception {
+        // Accept only the six named samples and report.txt; no arbitrary paths.
+        java.util.Set<String> seen=new java.util.HashSet<>();
+        long total=0;
+        try(InputStream raw=getContentResolver().openInputStream(uri)){
+            if(raw==null)throw new IOException("Cannot open archive");
+            try(ZipInputStream zip=new ZipInputStream(raw)){
+                for(ZipEntry entry;(entry=zip.getNextEntry())!=null;){
+                    CodecProbe.notCancelled();
+                    String name=entry.getName();
+                    if(entry.isDirectory()||(!name.equals("report.txt")&&!CodecProbe.sampleName(name))||!seen.add(name))throw new IOException("Unexpected ZIP entry "+name);
+                    long limit=Math.min(TOTAL_LIMIT-total,name.equals("report.txt")?256L*1024:SAMPLE_LIMIT);
+                    if(name.equals("report.txt"))total+=copy(zip,new OutputStream(){@Override public void write(int b){} @Override public void write(byte[] b,int off,int len){}},limit);
+                    else {
+                        File f=new File(incoming,name);
+                        try(OutputStream out=new FileOutputStream(f)){total+=copy(zip,out,limit);}
+                        catch(Exception e){f.delete();throw e;}
+                    }
+                    zip.closeEntry();
+                }
+            }
+        }
+        int count=0;
+        for(String mime:CodecProbe.MIMES)for(String mode:CodecProbe.MODES){
+            String name=CodecProbe.name(mime,mode);
+            if(!seen.contains(name))continue;
+            CodecProbe.notCancelled();
+            File f=new File(incoming,name);
+            append("PHONE SAMPLE "+name+" sha256="+hash(f));
+            try{CodecProbe.decode(f,null,surface,this::append);}
+            catch(InterruptedException e){throw e;}
+            catch(Exception e){append("DECODE "+name+" FAILED: "+e);}
+            count++;
+        }
+        append("Imported samples tested="+count+"; check each COMPLETE/FAILED/UNSUPPORTED result.");
+    }
+    private static long copy(InputStream in,OutputStream out,long max) throws Exception {
+        byte[] buffer=new byte[32768];long count=0;
+        for(int n;(n=in.read(buffer))!=-1;){
+            CodecProbe.notCancelled();
+            if(n>max-count)throw new IOException("Archive size limit");
+            out.write(buffer,0,n);count+=n;
+        }
+        return count;
+    }
+    private static String hash(File f) throws Exception {
+        MessageDigest md=MessageDigest.getInstance("SHA-256");
+        try(InputStream in=new FileInputStream(f)){
+            byte[] b=new byte[32768];for(int n;(n=in.read(b))!=-1;){CodecProbe.notCancelled();md.update(b,0,n);}
+        }
+        StringBuilder text=new StringBuilder();for(byte b:md.digest())text.append(String.format(Locale.ROOT,"%02x",b&255));return text.toString();
+    }
+    @Override protected void onDestroy(){
+        destroyed=true;Thread w=worker;if(w!=null)w.interrupt();super.onDestroy();
+    }
+}

@@ -1,0 +1,38 @@
+name: W01.1 isolated codec probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/codec-probe/**'
+      - '.github/workflows/codec-probe.yml'
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Test diagnostic bitstream evidence
+        run: |
+          mkdir -p /tmp/probe-test
+          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LayerEvidence.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LayerEvidenceTest.java
+          java -cp /tmp/probe-test com.udprdp.codecprobe.LayerEvidenceTest
+      - name: Build separate diagnostic APK
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          gradle -PcodecProbe=true :tools:codec-probe:assembleDebug --no-daemon
+          mkdir -p dist
+          cp tools/codec-probe/build/outputs/apk/debug/codec-probe-debug.apk dist/UDP-RDP-CodecProbe.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify dist/UDP-RDP-CodecProbe.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UDP-RDP-CodecProbe
+          path: dist/UDP-RDP-CodecProbe.apk

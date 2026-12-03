@@ -1,0 +1,249 @@
+package com.udprdp.codecprobe;
+
+import android.media.*;
+import android.opengl.*;
+import android.os.Build;
+import android.os.SystemClock;
+import android.view.Surface;
+import java.io.File;
+import java.nio.ByteBuffer;
+import java.util.*;
+import java.util.function.Consumer;
+
+/** Standalone experiment, not linked to sender or receiver. */
+final class CodecProbe {
+    static final int WIDTH=2344, HEIGHT=1080, FPS=60, BITRATE=12000000, FRAMES=180;
+    static final String[] MIMES={"video/avc","video/hevc"};
+    static final String[] MODES={"baseline","layers","refresh"};
+    static String name(String mime,String mode) { return (mime.equals("video/avc")?"avc":"hevc")+"-"+mode+".mp4"; }
+    static boolean sampleName(String name) {
+        for(String mime:MIMES)for(String mode:MODES)if(name(mime,mode).equals(name))return true;
+        return false;
+    }
+    static void check(boolean ok,String message) { if(!ok)throw new IllegalStateException(message); }
+    static void notCancelled() throws InterruptedException {
+        if(Thread.currentThread().isInterrupted())throw new InterruptedException("cancelled");
+    }
+    static MediaCodecInfo select(String mime,boolean encoder,Consumer<String> log) {
+        MediaCodecInfo chosen=null;
+        Set<String> seen=new HashSet<>();
+        for(MediaCodecInfo info:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+            if(info.isEncoder()!=encoder || !seen.add(info.getCanonicalName()))continue;
+            if(!Arrays.asList(info.getSupportedTypes()).contains(mime))continue;
+            try {
+                MediaCodecInfo.CodecCapabilities caps=info.getCapabilitiesForType(mime);
+                boolean exact=caps.getVideoCapabilities().areSizeAndRateSupported(WIDTH,HEIGHT,FPS);
+                boolean surface=Arrays.stream(caps.colorFormats).anyMatch(x->x==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+                StringBuilder profiles=new StringBuilder();
+                for(MediaCodecInfo.CodecProfileLevel p:caps.profileLevels)profiles.append(p.profile).append('/').append(p.level).append(' ');
+                log.accept("CAP "+mime+" "+(encoder?"ENC ":"DEC ")+info.getName()+" hardware="+info.isHardwareAccelerated()+" exact="+exact+" surface="+surface+" intraRefresh="+caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_IntraRefresh)+" profiles="+profiles);
+                if(info.isHardwareAccelerated()&&!info.isSoftwareOnly()&&exact&&(!encoder||surface)) {
+                    if(chosen==null || preferred(info,mime,encoder))chosen=info;
+                }
+            } catch(RuntimeException e) { log.accept("CAP query failed "+info.getName()+" "+e); }
+        }
+        return chosen;
+    }
+    private static boolean preferred(MediaCodecInfo info,String mime,boolean encoder) {
+        return encoder ? info.getName().equals(mime.equals("video/avc")?"c2.qti.avc.encoder":"c2.qti.hevc.encoder")
+            : info.getName().equals("OMX.realtek.video.decoder");
+    }
+    static void runLocal(File dir,Surface output,Consumer<String> log) throws Exception {
+        log.accept("W01.1 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" "+WIDTH+"x"+HEIGHT+" "+FPS+" fps "+BITRATE+" bps");
+        for(String mime:MIMES) {
+            notCancelled();
+            MediaCodecInfo encoder=select(mime,true,log);
+            MediaCodecInfo decoder=select(mime,false,log);
+            for(String mode:MODES) {
+                notCancelled();
+                File target=new File(dir,name(mime,mode));
+                if(target.exists()&&!target.delete())throw new java.io.IOException("Cannot replace old probe sample");
+                if(encoder==null) {log.accept(mime+" "+mode+" UNSUPPORTED: no advertised hardware surface encoder for exact mode");continue;}
+                boolean completed=false;
+                try {
+                    encode(encoder,mime,mode,target,log);
+                    completed=true;
+                    if(decoder!=null)decode(target,decoder,output,log);
+                    else log.accept("DECODE UNVERIFIED: no advertised exact hardware decoder");
+                } catch(InterruptedException e) {throw e;}
+                catch(Exception e) {log.accept(mime+" "+mode+" FAILED: "+e);}
+                finally {if(!completed)target.delete();}
+            }
+        }
+        log.accept("Local probe finished. Final SUPPORTED/IGNORED decision requires bitstream review and smartphone samples decoded on TV.");
+    }
+    private static void encode(MediaCodecInfo info,String mime,String mode,File file,Consumer<String> log) throws Exception {
+        MediaCodecInfo.CodecCapabilities caps=info.getCapabilitiesForType(mime);
+        MediaFormat f=MediaFormat.createVideoFormat(mime,WIDTH,HEIGHT);
+        f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        f.setInteger(MediaFormat.KEY_BIT_RATE,BITRATE);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE,FPS);
+        f.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
+        f.setInteger(MediaFormat.KEY_I_FRAME_INTERVAL,10);
+        if(caps.getEncoderCapabilities().isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))
+            f.setInteger(MediaFormat.KEY_BITRATE_MODE,MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
+        if(mode.equals("layers"))f.setString(MediaFormat.KEY_TEMPORAL_LAYERING,"android.generic.2");
+        if(mode.equals("refresh"))f.setInteger(MediaFormat.KEY_INTRA_REFRESH_PERIOD,30);
+        log.accept("ENC "+info.getName()+" "+mode+" requested="+f);
+        MediaCodec codec=null;Surface input=null;Egl egl=null;MediaMuxer mux=null;
+        boolean muxStarted=false, eos=false;int track=-1,frames=0;
+        long bytes=0, started=SystemClock.elapsedRealtime();
+        int[] metadataLayers=new int[8];
+        LayerEvidence evidence=new LayerEvidence();
+        try {
+            codec=MediaCodec.createByCodecName(info.getName());
+            codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
+            input=codec.createInputSurface();
+            egl=new Egl(input);
+            codec.start();
+            log.accept("ENC actual input="+codec.getInputFormat());
+            mux=new MediaMuxer(file.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+            MediaCodec.BufferInfo b=new MediaCodec.BufferInfo();
+            int submitted=0;
+            long begin=System.nanoTime();
+            boolean signaled=false;
+            while(!eos) {
+                notCancelled();
+                check(SystemClock.elapsedRealtime()-started<25000,"encode timeout");
+                if(submitted<FRAMES) {
+                    egl.draw(submitted);
+                    submitted++;
+                    long wait=begin+submitted*1000000000L/FPS-System.nanoTime();
+                    if(wait>1000000)Thread.sleep(wait/1000000);
+                } else if(!signaled) { codec.signalEndOfInputStream();signaled=true; }
+                for(int burst=0;burst<32;burst++) {
+                    int ix=codec.dequeueOutputBuffer(b,signaled?10000:0);
+                    if(ix==MediaCodec.INFO_TRY_AGAIN_LATER)break;
+                    if(ix==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat actual=codec.getOutputFormat();
+                        log.accept("ENC actual output="+actual);
+                        if(!muxStarted) {track=mux.addTrack(actual);mux.start();muxStarted=true;}
+                        continue;
+                    }
+                    if(ix<0)continue;
+                    try {
+                        if(b.size>0&&(b.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0) {
+                            ByteBuffer data=Objects.requireNonNull(codec.getOutputBuffer(ix));
+                            data.position(b.offset);data.limit(b.offset+b.size);
+                            evidence.inspect(data,mime.equals("video/hevc"));
+                            MediaFormat per=codec.getOutputFormat(ix);
+                            if(per.containsKey("temporal-layer-id")) {
+                                int id=per.getInteger("temporal-layer-id");
+                                if(id>=0&&id<metadataLayers.length)metadataLayers[id]++;
+                            }
+                            check(muxStarted,"missing output format");
+                            mux.writeSampleData(track,data,b);
+                            frames++;bytes+=b.size;
+                        }
+                        eos=(b.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+                    } finally {codec.releaseOutputBuffer(ix,false);}
+                    if(eos)break;
+                }
+            }
+            check(muxStarted&&frames==FRAMES,"incomplete sample "+frames+"/"+FRAMES);
+            mux.stop();muxStarted=false;
+            log.accept("ENC "+mime+" "+mode+" COMPLETE frames="+frames+" bytes="+bytes+" elapsedMs="+(SystemClock.elapsedRealtime()-started)+" "+evidence+" metadataLayers="+Arrays.toString(metadataLayers));
+            if(mode.equals("layers"))log.accept("TEMPORAL "+(evidence.twoLayers()?"BITSTREAM_LAYER_EVIDENCE":"UNVERIFIED")+"; dependency and TV decoding still required");
+            if(mode.equals("refresh"))log.accept("INTRA_REFRESH UNVERIFIED: output key alone does not establish intra block cycling; inspect exported bitstream against baseline");
+        } finally {
+            if(mux!=null) {if(muxStarted)try{mux.stop();}catch(Exception ignored){} try{mux.release();}catch(Exception ignored){}}
+            if(egl!=null)egl.close();
+            if(codec!=null) {try{codec.stop();}catch(Exception ignored){} try{codec.release();}catch(Exception ignored){}}
+            if(input!=null)input.release();
+        }
+    }
+    static void decode(File file,MediaCodecInfo preferred,Surface output,Consumer<String> log) throws Exception {
+        check(output.isValid(),"decoder output Surface unavailable");
+        MediaExtractor extractor=new MediaExtractor();
+        MediaCodec codec=null;
+        try {
+            extractor.setDataSource(file.getAbsolutePath());
+            int track=-1;MediaFormat f=null;
+            for(int i=0;i<extractor.getTrackCount();i++){
+                MediaFormat candidate=extractor.getTrackFormat(i);
+                if(candidate.getString(MediaFormat.KEY_MIME).startsWith("video/")){track=i;f=candidate;break;}
+            }
+            check(track>=0,"no video track");
+            String mime=f.getString(MediaFormat.KEY_MIME);
+            check(f.getInteger(MediaFormat.KEY_WIDTH)==WIDTH&&f.getInteger(MediaFormat.KEY_HEIGHT)==HEIGHT&&Arrays.asList(MIMES).contains(mime),"unexpected sample format");
+            MediaCodecInfo info=preferred!=null?preferred:select(mime,false,log);
+            if(info==null){log.accept("DECODE "+file.getName()+" UNSUPPORTED exact hardware decoder");return;}
+            extractor.selectTrack(track);
+            codec=MediaCodec.createByCodecName(info.getName());
+            log.accept("DECODE "+file.getName()+" "+info.getName()+" input="+f);
+            codec.configure(f,output,null,0);codec.start();
+            boolean inputEnd=false,outputEnd=false;
+            int sent=0,received=0;
+            long started=SystemClock.elapsedRealtime();
+            MediaCodec.BufferInfo b=new MediaCodec.BufferInfo();
+            while(!outputEnd) {
+                notCancelled();check(output.isValid(),"Surface lost");check(SystemClock.elapsedRealtime()-started<20000,"decode timeout");
+                if(!inputEnd) {
+                    int ix=codec.dequeueInputBuffer(1000);
+                    if(ix>=0) {
+                        ByteBuffer data=Objects.requireNonNull(codec.getInputBuffer(ix));data.clear();
+                        int n=extractor.readSampleData(data,0);
+                        if(n<0){codec.queueInputBuffer(ix,0,0,0,MediaCodec.BUFFER_FLAG_END_OF_STREAM);inputEnd=true;}
+                        else {codec.queueInputBuffer(ix,0,n,extractor.getSampleTime(),0);extractor.advance();sent++;}
+                    }
+                }
+                int ix=codec.dequeueOutputBuffer(b,1000);
+                if(ix==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED)log.accept("DEC actual output="+codec.getOutputFormat());
+                if(ix>=0) {
+                    boolean picture=b.size>0&&(b.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0;
+                    if(picture)received++;
+                    outputEnd=(b.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0;
+                    codec.releaseOutputBuffer(ix,picture);
+                }
+            }
+            check(sent==FRAMES&&received==sent,"decoded "+received+"/"+sent+" expected "+FRAMES);
+            log.accept("DECODE "+file.getName()+" COMPLETE "+received+"/"+sent+" (decoder output, not panel presentation)");
+        } finally {
+            if(codec!=null){try{codec.stop();}catch(Exception ignored){}try{codec.release();}catch(Exception ignored){}}
+            extractor.release();
+        }
+    }
+    /** Deterministic hardware-rendered surface input with monotonic 60 fps PTS. */
+    private static final class Egl implements AutoCloseable {
+        EGLDisplay display=EGL14.EGL_NO_DISPLAY;
+        EGLContext context=EGL14.EGL_NO_CONTEXT;
+        EGLSurface surface=EGL14.EGL_NO_SURFACE;
+        Egl(Surface target) {
+            try {
+                display=EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+                check(display!=EGL14.EGL_NO_DISPLAY,"EGL display");
+                int[] version=new int[2];
+                check(EGL14.eglInitialize(display,version,0,version,1),"EGL initialize");
+                EGLConfig[] configs=new EGLConfig[1];int[] count=new int[1];
+                int[] attrs={EGL14.EGL_RED_SIZE,8,EGL14.EGL_GREEN_SIZE,8,EGL14.EGL_BLUE_SIZE,8,EGL14.EGL_RENDERABLE_TYPE,EGL14.EGL_OPENGL_ES2_BIT,EGL14.EGL_SURFACE_TYPE,EGL14.EGL_WINDOW_BIT,0x3142,1,EGL14.EGL_NONE};
+                check(EGL14.eglChooseConfig(display,attrs,0,configs,0,1,count,0)&&count[0]>0,"EGL recordable config");
+                context=EGL14.eglCreateContext(display,configs[0],EGL14.EGL_NO_CONTEXT,new int[]{EGL14.EGL_CONTEXT_CLIENT_VERSION,2,EGL14.EGL_NONE},0);
+                check(context!=EGL14.EGL_NO_CONTEXT,"EGL context");
+                surface=EGL14.eglCreateWindowSurface(display,configs[0],target,new int[]{EGL14.EGL_NONE},0);
+                check(surface!=EGL14.EGL_NO_SURFACE&&EGL14.eglMakeCurrent(display,surface,surface,context),"EGL surface/current");
+            } catch(RuntimeException e){close();throw e;}
+        }
+        void draw(int i) {
+            GLES20.glViewport(0,0,WIDTH,HEIGHT);
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+            GLES20.glClearColor(0.08f,0.12f,0.17f,1);GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            GLES20.glEnable(GLES20.GL_SCISSOR_TEST);
+            for(int j=0;j<20;j++){
+                int x=(i*19+j*113)%(WIDTH-96),y=(i*7+j*53)%(HEIGHT-96);
+                GLES20.glScissor(x,y,96,96);
+                GLES20.glClearColor((j%3)/2f,((j+1)%3)/2f,((j+2)%3)/2f,1);
+                GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            }
+            GLES20.glDisable(GLES20.GL_SCISSOR_TEST);
+            check(EGLExt.eglPresentationTimeANDROID(display,surface,i*1000000000L/FPS),"EGL timestamp");
+            check(EGL14.eglSwapBuffers(display,surface),"EGL swap");
+        }
+        public void close() {
+            if(display==EGL14.EGL_NO_DISPLAY)return;
+            EGL14.eglMakeCurrent(display,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_SURFACE,EGL14.EGL_NO_CONTEXT);
+            if(surface!=EGL14.EGL_NO_SURFACE)EGL14.eglDestroySurface(display,surface);
+            if(context!=EGL14.EGL_NO_CONTEXT)EGL14.eglDestroyContext(display,context);
+            EGL14.eglReleaseThread();EGL14.eglTerminate(display);display=EGL14.EGL_NO_DISPLAY;
+        }
+    }
+}
