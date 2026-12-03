@@ -191,6 +191,40 @@ static void queuedDatagramGraceIsBounded(){
     auto f=rx.nextFrame(true,true);
     assert(f&&f->id==11&&rx.losses==1&&rx.missingSkipped==1);
 }
+static void missingDeadlineUsesOldestSuccessor(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    ingestSingle(rx,14,14);
+    const auto old=Clock::now()-75ms;
+    rx.pending.at(14)->first=old;
+    rx.pending.at(14)->last=old;
+    rx.pending.at(14)->lastProgress=old;
+    ingestSingle(rx,12,12);
+    ingestSingle(rx,10,10);
+    auto a=rx.nextFrame(false);
+    assert(a&&a->id==10&&rx.losses==0);
+    // The nearest successor 12 is fresh, but 14 already proved the hole.
+    // The drain pass must preserve the evidence without expiring the hole.
+    assert(!rx.nextFrame(false));
+    assert(rx.gap==old&&rx.losses==0);
+    // Even including queued-datagram grace, the original deadline expired.
+    auto b=rx.nextFrame(true,true);
+    assert(b&&b->id==12&&b->data[0]==12&&rx.losses==1);
+    auto c=rx.nextFrame(true,true);
+    assert(c&&c->id==14&&c->data[0]==14&&rx.losses==2);
+    assert(rx.missingSkipped==2&&rx.pending.empty());
+}
+static void gapAgeAcrossIdWrap(){
+    Engine rx;rx.haveExpected=true;rx.expected=0xfffffffeu;rx.token=123;
+    ingestSingle(rx,0u,42);
+    const auto old=Clock::now()-75ms;
+    rx.pending.at(0u)->first=old;
+    rx.pending.at(0u)->last=old;
+    rx.pending.at(0u)->lastProgress=old;
+    ingestSingle(rx,0xffffffffu,41);
+    assert(!rx.nextFrame(false)&&rx.gap==old);
+    auto a=rx.nextFrame(true,true);auto b=rx.nextFrame();
+    assert(a&&a->id==0xffffffffu&&b&&b->id==0u&&rx.losses==1);
+}
 static void reorderAcrossIdWrap(){
     Engine rx;rx.haveExpected=true;rx.expected=0xfffffffeu;rx.token=123;
     ingestSingle(rx,0u,42);
@@ -503,6 +537,7 @@ static void largeDeltaBudgetRoundTrip(){
     reader.join();assert(frames.size()==3&&frames[1].data==large&&frames[2].data==small&&rx.losses==0);
 }
 int main(){
+    missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
     explicitDiscontinuityResumesWithoutWaitingForOldReferences();

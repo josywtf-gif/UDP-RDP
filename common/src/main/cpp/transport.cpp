@@ -597,11 +597,15 @@ struct Engine {
             lastDelivered=f->id;memoryPressure=false;return f;
         }
         auto best=pending.end();
+        const bool startGap=gap==Clock::time_point{};
         for(auto p=pending.begin();p!=pending.end();++p){
-            if(delta(p->first,expected)>0&&(best==pending.end()||delta(p->first,best->first)<0))best=p;
+            if(delta(p->first,expected)<=0)continue;
+            if(best==pending.end()||delta(p->first,best->first)<0)best=p;
+            // Keep ID order for delivery, but age a new hole from the oldest
+            // evidence of a successor, not the most recently arrived nearest ID.
+            if(startGap&&(gap==Clock::time_point{}||p->second->first<gap))gap=p->second->first;
         }
         auto now=Clock::now();
-        if(best!=pending.end()&&gap==Clock::time_point{})gap=best->second->first;
         const auto grace=queuedDatagrams?QUEUED_DATAGRAM_GRACE:0ms;
         // A complete, CRC-verified random-access picture is a safe recovery
         // point. Preserve contiguous references first and drain queued data
