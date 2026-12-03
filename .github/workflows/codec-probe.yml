@@ -27,7 +27,22 @@ jobs:
           java -cp /tmp/probe-test com.udprdp.codecprobe.LayerEvidenceTest
       - name: Build separate diagnostic APK
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          SDKMANAGER="$(command -v sdkmanager || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -1)"
+          fi
+          test -x "$SDKMANAGER"
+          for attempt in 1 2 3; do
+            if "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Android SDK installation failed after three attempts"
+              exit 1
+            fi
+            echo "::warning::Android SDK installation failed; retrying (attempt $attempt)"
+            sleep 10
+          done
           gradle -PcodecProbe=true :tools:codec-probe:assembleDebug --no-daemon
           mkdir -p dist
           cp tools/codec-probe/build/outputs/apk/debug/codec-probe-debug.apk dist/UDP-RDP-CodecProbe.apk
