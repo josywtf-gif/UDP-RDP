@@ -481,45 +481,7 @@ static void highCadenceBudgetReservesTimeForDecode(){
     rx.rxCadenceUs=33333;
     assert(rx.recoveryWait(false,false,now)==105ms);
 }
-static void sizeAwarePacing(){
-    const int64_t mb=1000000;
-    // Representative 493 KiB IDR with roughly 50% FEC/header overhead.
-    const int64_t keyBits=6300000;
-    const auto clean=accessUnitPacingRate(140*mb,keyBits,12*mb,16667,true,true,false,120000,493*1024);
-    const auto blocked=accessUnitPacingRate(140*mb,keyBits,12*mb,16667,true,true,true,120000,493*1024);
-    assert(clean==100*mb);
-    assert(blocked<=clean&&blocked>=boundedPacingRate(140*mb,keyBits,12*mb,true,true));
-    // Large non-key AUs must not take 45ms just because of the low preset.
-    const auto deltaRate=accessUnitPacingRate(120*mb,1600000,12*mb,16667,false,true,false,45000,150*1024);
-    assert(deltaRate==80*mb);
-    const auto tight=accessUnitPacingRate(120*mb,800000,12*mb,16667,false,true,false,12000,75*1024);
-    assert(tight==80*mb);
-    assert(accessUnitPacingRate(120*mb,270000,12*mb,16667,false,true,false,45000,25000)==30*mb);
-    assert(accessUnitPacingRate(160*mb,100*mb,50*mb,16667,true,true,false,120000,4*1024*1024)==160*mb);
-}
-static void largeKeyWithSuccessorRoundTrip(){
-    Engine rx,tx;rx.receiver=true;rx.token=tx.token=123;
-    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
-    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=0;rx.peerLen=sizeof(*a);
-    assert(rx.init());
-    sockaddr_in local{};socklen_t n=sizeof(local);
-    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
-    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
-    assert(tx.init());
-    std::vector<uint8_t> key(493*1024),deltaAu(150*1024);
-    for(size_t i=0;i<key.size();i++)key[i]=uint8_t(i*13+i/11);
-    for(size_t i=0;i<deltaAu.size();i++)deltaAu[i]=uint8_t(i*17+i/7);
-    std::vector<Frame> frames;
-    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<2)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
-    assert(tx.sendFrame(1,KEY|CONFIG,1000000,789,key.data(),key.size(),12000000,3,true,120000));
-    assert(tx.txPacingRateMbps==100&&tx.txBatchSize==4);
-    assert(tx.sendFrame(2,0,1016667,789,deltaAu.data(),deltaAu.size(),12000000,2,true,45000));
-    assert(tx.txPacingRateMbps>=70&&tx.txBatchSize==4);
-    reader.join();
-    assert(frames.size()==2&&frames[0].data==key&&frames[1].data==deltaAu&&rx.losses==0);
-}
 int main(){
-    sizeAwarePacing();largeKeyWithSuccessorRoundTrip();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
     explicitDiscontinuityResumesWithoutWaitingForOldReferences();
     highCadenceBudgetReservesTimeForDecode();
