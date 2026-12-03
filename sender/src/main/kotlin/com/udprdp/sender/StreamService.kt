@@ -124,6 +124,7 @@ class StreamService:Service() {
     @Volatile private var lastAck=0L
     private val requestSync=AtomicBoolean(false)
     private val confirmedLossSync=AtomicBoolean(false)
+    private val remoteIdrRequests=RemoteIdrRequests()
     private val sentPayloadBytes=AtomicLong()
     @Volatile private var actualBitrate=0
     @Volatile private var bitrateFloor=0
@@ -1007,17 +1008,26 @@ class StreamService:Service() {
                 // a keyframe instead of creating an IDR storm on every repeated UDP request.
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
-                if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey) &&
+                val remotePending=currentSpec.isNativeUdp && remoteIdrRequests.hasPending(currentSpec.generation,revision)
+                val pendingKey=pendingKeyEpoch.get()==sendEpoch.get()
+                val localReset=needsKey && !syncOutstanding
+                if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey || remotePending) &&
                     (!guardEnabled || firstSourceOutputGeneration==currentSpec.generation ||
                         (attachedAtMs>0 && now-attachedAtMs>=350)) &&
-                    (!guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),pendingKeyEpoch.get()==sendEpoch.get(),videoCongested,needsKey && !syncOutstanding)) &&
-                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get(),pressure=videoCongested))) {
-                    requestSync.getAndSet(false)
-                    val lossRequest=confirmedLossSync.getAndSet(false)
-                    syncOutstanding=runCatching { codecCall("requestIDR") { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) } }.isSuccess
-                    idrCodec.incrementAndGet();lastSync=now
-                    sessionReport?.noteEncoder("IDR request: local=$needsKey; networkLoss=$lossRequest; pressure=$videoCongested; accepted=$syncOutstanding",currentSpec.generation)
-                    if(!syncOutstanding){requestSync.set(true);if(lossRequest)confirmedLossSync.set(true)}
+                    (if(currentSpec.isNativeUdp)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,lastKeySentMs.get(),pendingKey,videoCongested,localReset)
+                        else !guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),pendingKey,videoCongested,localReset)) &&
+                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get() || remotePending,pressure=videoCongested))) {
+                    val localRequest=requestSync.getAndSet(false)
+                    val legacyLoss=confirmedLossSync.getAndSet(false)
+                    val remote=if(currentSpec.isNativeUdp)remoteIdrRequests.take(currentSpec.generation,revision) else null
+                    // A confirmation can arrive between checking and consuming the request.
+                    if(!currentSpec.isNativeUdp || localRequest || legacyLoss || needsKey || remote!=null) {
+                        val lossRequest=legacyLoss || remote==true
+                        syncOutstanding=runCatching { codecCall("requestIDR") { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) } }.isSuccess
+                        idrCodec.incrementAndGet();lastSync=now
+                        sessionReport?.noteEncoder("IDR request: local=$needsKey; networkLoss=$lossRequest; pressure=$videoCongested; accepted=$syncOutstanding",currentSpec.generation)
+                        if(!syncOutstanding){requestSync.set(true);if(legacyLoss)confirmedLossSync.set(true)}
+                    }
                 }
                 val index=codecCall("dequeueOutput") { if(callbacks!=null)callbacks.next(info) else codec.dequeueOutputBuffer(info,5000) }
                 if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
@@ -1444,7 +1454,17 @@ class StreamService:Service() {
                                     sessionReport?.noteEncoder("TV video: "+j.optString("detail").take(420),current.generation)
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
-                                    if(j.optBoolean("requestIdr",true)) {
+                                    val wantsKey=j.optBoolean("requestIdr",true)
+                                    val recoveryId=j.optLong("recoveryId",0L)
+                                    val decoderEpoch=j.optLong("decoderEpoch",-1L)
+                                    if(current.isNativeUdp && recoveryId>0L && decoderEpoch>=0L) {
+                                        val confirmed=j.optBoolean("keySubmitted",false)
+                                        if(decoderEpoch>=remoteDecoderEpoch &&
+                                            remoteIdrRequests.offer(current.generation,decoderEpoch,recoveryId,confirmed,wantsKey,j.optBoolean("networkLoss"))) {
+                                            if(confirmed)sessionReport?.noteEncoder("IDR recovery confirmed: decoderEpoch=$decoderEpoch; recoveryId=$recoveryId; stage=decoder_input",current.generation)
+                                            else if(wantsKey)idrRx.incrementAndGet()
+                                        }
+                                    } else if(wantsKey) {
                                         idrRx.incrementAndGet()
                                         if(j.optBoolean("networkLoss"))confirmedLossSync.set(true)
                                         else requestSync.set(true)

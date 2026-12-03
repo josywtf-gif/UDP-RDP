@@ -35,16 +35,16 @@ class MainActivity:Activity() {
     private lateinit var updater:Updater
     private val homeAmbient=AmbientBackground()
     private var homeResumed=false
-    private var beaconDot:View?=null
+    private var beaconIcon:View?=null
     private var beaconPulse:ValueAnimator?=null
     private fun updateBeaconPulse() {
         beaconPulse?.cancel();beaconPulse=null
-        val dot=beaconDot ?: return
-        dot.alpha=1f
+        val icon=beaconIcon ?: return
+        icon.alpha=1f
         if(homeResumed && session==null && ValueAnimator.areAnimatorsEnabled()) {
             beaconPulse=ValueAnimator.ofFloat(1f,0.25f).apply {
                 duration=700L;repeatCount=ValueAnimator.INFINITE;repeatMode=ValueAnimator.REVERSE
-                addUpdateListener { dot.alpha=it.animatedValue as Float }
+                addUpdateListener { icon.alpha=it.animatedValue as Float }
                 start()
             }
         }
@@ -319,24 +319,12 @@ class MainActivity:Activity() {
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         card.addView(logo,LinearLayout.LayoutParams(Ui.dp(this,96),Ui.dp(this,96)))
-        val beacon=LinearLayout(this).apply {
-            orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER
-        }
-        beacon.addView(Ui.text(this,"Маяк активен",24f).apply {
+        card.addView(Ui.text(this,"Готов к подключению",24f).apply {
             gravity=Gravity.CENTER;setTextColor(Color.WHITE)
             typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
-        },LinearLayout.LayoutParams(-2,-2))
-        val dot=View(this).apply {
-            background=android.graphics.drawable.GradientDrawable().apply {
-                shape=android.graphics.drawable.GradientDrawable.OVAL
-                setColor(0xFF35E49D.toInt())
-            }
-            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        beacon.addView(dot,LinearLayout.LayoutParams(Ui.dp(this,10),Ui.dp(this,10)).apply { leftMargin=Ui.dp(this@MainActivity,10) })
-        card.addView(beacon,LinearLayout.LayoutParams(-1,-2))
-        center.addView(card,FrameLayout.LayoutParams(Ui.dp(this,320),-2,Gravity.CENTER))
-        beaconDot=dot
+        },LinearLayout.LayoutParams(-1,-2))
+        center.addView(card,FrameLayout.LayoutParams(Ui.dp(this,360),-2,Gravity.CENTER))
+        beaconIcon=logo
         page.addView(center,LinearLayout.LayoutParams(-1,0,1f))
         root.addView(page,FrameLayout.LayoutParams(-1,-1))
         setContentView(root)
@@ -570,7 +558,7 @@ class MainActivity:Activity() {
         if(oldPlayer!=null)oldPlayer.close(done) else Playback.afterLifecycle(done)
     }
     private fun showPlayer() {
-        beaconPulse?.cancel();beaconPulse=null;beaconDot=null
+        beaconPulse?.cancel();beaconPulse=null;beaconIcon=null
         homeAmbient.setAnimating(false)
         spec?.let { requestDisplayCadence(it.fps) }
         fullscreen(true)
@@ -659,9 +647,13 @@ class MainActivity:Activity() {
         val id=session
         val audioEngine=sessionAudio ?: return
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
-        playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure ->
+        playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure, recoveryId, keySubmitted ->
             handler.post {
-                if(session==id && spec?.generation==s.generation && playbackToken==token) reply("idr",org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload).put("fecPressure",fecPressure))
+                if(session==id && spec?.generation==s.generation && playbackToken==token) {
+                    val message=org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload).put("fecPressure",fecPressure)
+                    if(s.isNativeUdp && recoveryId>0L)message.put("decoderEpoch",token).put("recoveryId",recoveryId).put("keySubmitted",keySubmitted)
+                    reply("idr",message)
+                }
             }
         },{ _, interval, values ->
             val stamp=SystemClock.elapsedRealtime()

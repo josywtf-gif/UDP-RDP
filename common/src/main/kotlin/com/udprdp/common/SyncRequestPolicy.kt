@@ -11,6 +11,13 @@ object SyncRequestPolicy {
         if(lastRequest>0L && now-lastRequest<(if(pressure)750L else 450L))return false
         return lastSent<=0L || now-lastSent>=(if(pressure)450L else 250L)
     }
+    /** A local invalidation must not bypass the UDP recovery cooldown repeatedly.
+     * The TCP/legacy paths continue using their existing policy. */
+    fun nativeRecoveryReady(now:Long,lastRequest:Long,lastSent:Long,pending:Boolean,pressure:Boolean,localReset:Boolean):Boolean {
+        if(!transportReady(now,lastRequest,lastSent,pending,pressure,localReset))return false
+        if(lastRequest>0L && now-lastRequest<(if(pressure)450L else 350L))return false
+        return lastSent<=0L || now-lastSent>=(if(pressure)450L else 250L)
+    }
     /** Reliable transport has no packet-loss repair; coalesce decoder resets. */
     fun reliableAllowed(now:Long,lastRequest:Long,lastKeyOutput:Long,needsKey:Boolean,outstanding:Boolean):Boolean {
         if(lastRequest>0L && now-lastRequest<(if(outstanding)750L else if(needsKey)300L else 750L))return false
