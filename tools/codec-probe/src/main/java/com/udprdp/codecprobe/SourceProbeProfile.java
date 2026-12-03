@@ -11,7 +11,16 @@ enum SourceProbeProfile {
     CAPTURE_ONLY("captureOnly","Только захват ImageReader, без кодера",0),
     CAP63("cap63","MAX_FPS_TO_ENCODER 63",63),
     CAP65("cap65","MAX_FPS_TO_ENCODER 65",65),
-    CAP70("cap70","MAX_FPS_TO_ENCODER 70",70);
+    CAP70("cap70","MAX_FPS_TO_ENCODER 70",70),
+    NO_RATE("noRate","Без operating-rate",61),
+    NO_LOW_LATENCY("noLowLatency","Без стандартного low-latency hint",61);
+
+    static final int AUTO=-1, SLOT_SECONDS=90, WARMUP_SECONDS=10;
+    private static final SourceProbeProfile[] AUTO_STAGES={BASELINE,CAP63,CAP65,CAP70,NO_FPS_CAP,NO_RATE,NO_LOW_LATENCY,BASELINE};
+    static final int AUTO_COUNT=AUTO_STAGES.length, AUTO_SECONDS=AUTO_COUNT*SLOT_SECONDS;
+    static SourceProbeProfile autoStage(int stage){return AUTO_STAGES[stage];}
+    static long slotEnd(long origin,int stage){return origin+(stage+1)*SLOT_SECONDS*1000L;}
+    static long warmupEnd(long origin,int stage){return origin+(stage*SLOT_SECONDS+WARMUP_SECONDS)*1000L;}
 
     final String id,label;
     final int maxFps;

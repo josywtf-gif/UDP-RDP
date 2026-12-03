@@ -18,7 +18,9 @@ public final class ProbeActivity extends Activity {
     private File sourceExport;
     private Button source,sourceSave;
     private TextView sourceStatus;
-    private boolean sourceStarting;
+    private boolean sourceStarting,tv;
+    private Button[] controls;
+    private Button preferredFocus;
     private final android.os.Handler sourceUi=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;buttons();sourceUi.postDelayed(this,500);}}};
     private static final long SAMPLE_LIMIT=24L*1024*1024, TOTAL_LIMIT=100L*1024*1024;
@@ -31,6 +33,9 @@ public final class ProbeActivity extends Activity {
     private boolean destroyed;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if(state!=null){sourceProfile=state.getInt("sourceProfile");sourceDuration=state.getInt("sourceDuration");}
+        tv=getSystemService(android.app.UiModeManager.class).getCurrentModeType()==android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+            ||getPackageManager().hasSystemFeature("android.software.leanback");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         samples=new File(getCacheDir(),"local-samples");
         incoming=new File(getCacheDir(),"incoming-samples");
@@ -55,6 +60,21 @@ public final class ProbeActivity extends Activity {
         scroll=new ScrollView(this);
         report=new TextView(this);report.setTextIsSelectable(true);
         scroll.addView(report);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,2f));
+        controls=new Button[]{local,load,save,source,sourceSave};
+        if(tv){
+            root.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            video.setFocusable(false);video.setFocusableInTouchMode(false);
+            report.setTextIsSelectable(false);report.setFocusable(false);report.setFocusableInTouchMode(false);
+            scroll.setFocusable(false);scroll.setFocusableInTouchMode(false);
+            scroll.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            for(Button b:controls){
+                b.setId(View.generateViewId());b.setFocusable(true);b.setFocusableInTouchMode(true);
+                b.setBackgroundTintList(new android.content.res.ColorStateList(
+                    new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_focused},new int[]{}},
+                    new int[]{0xff303030,0xff397b55,0xff505050}));
+                b.setOnFocusChangeListener((v,focused)->{if(focused)preferredFocus=b;});
+            }
+        }
         setContentView(root);
         local.setOnClickListener(v->{
             Surface s=video.getHolder().getSurface();
@@ -87,7 +107,7 @@ public final class ProbeActivity extends Activity {
         runOnUiThread(()->{
             if(destroyed)return;
             report.append(text+"\n");
-            scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+            scroll.post(()->scroll.scrollTo(0,Math.max(0,report.getHeight()-scroll.getHeight())));
         });
     }
     private void buttons() {
@@ -98,21 +118,58 @@ public final class ProbeActivity extends Activity {
         source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Тест задержки смартфона");
         source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);
         sourceStatus.setText(SourceProbeService.status);
+        if(tv)updateRemoteFocus();
+    }
+    private void updateRemoteFocus(){
+        if(controls==null)return;
+        Button first=null,previous=null;
+        for(Button b:controls){
+            if(!b.isEnabled())continue;
+            if(first==null)first=b;
+            b.setNextFocusUpId(previous==null?b.getId():previous.getId());
+            b.setNextFocusDownId(b.getId());
+            if(previous!=null)previous.setNextFocusDownId(b.getId());
+            previous=b;
+        }
+        if(hasWindowFocus()&&first!=null){
+            View current=getCurrentFocus();
+            boolean valid=false;
+            for(Button b:controls)if(current==b&&b.isEnabled())valid=true;
+            if(!valid)(preferredFocus!=null&&preferredFocus.isEnabled()?preferredFocus:first).requestFocus();
+        }
+    }
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused&&tv&&!destroyed)updateRemoteFocus();
+    }
+    @Override protected void onSaveInstanceState(Bundle state){
+        state.putInt("sourceProfile",sourceProfile);state.putInt("sourceDuration",sourceDuration);
+        super.onSaveInstanceState(state);
+    }
+    private void requestSourceConsent(){
+        android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
+        Intent consent=android.os.Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();
+        try{startActivityForResult(consent,CAPTURE);}catch(Exception e){append("MediaProjection unavailable: "+e);}
     }
     @Override protected void onResume(){super.onResume();sourceUi.removeCallbacks(refreshSource);sourceUi.post(refreshSource);}
     @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);super.onPause();}
     private void chooseSource(){
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
-        new android.app.AlertDialog.Builder(this).setTitle("Остановите трансляцию. Выберите один параметр.")
-            .setItems(SourceProbeService.LABELS,(d,index)->{
-                sourceProfile=index;
+        String[] choices=new String[SourceProbeService.LABELS.length+1];
+        choices[0]="Автотест — 12 минут";
+        System.arraycopy(SourceProbeService.LABELS,0,choices,1,SourceProbeService.LABELS.length);
+        new android.app.AlertDialog.Builder(this).setTitle("Остановите трансляцию. Подготовьте видео 60 FPS.")
+            .setItems(choices,(d,index)->{
+                if(index==0){
+                    sourceProfile=SourceProbeProfile.AUTO;sourceDuration=SourceProbeProfile.AUTO_SECONDS;
+                    requestSourceConsent();return;
+                }
+                sourceProfile=index-1;
                 new android.app.AlertDialog.Builder(this).setTitle("После разрешения откройте игру в горизонтальном режиме")
                     .setItems(new String[]{"6 минут — основная проверка","90 секунд — предварительный тест"},(dialog,which)->{
                         sourceDuration=which==0?360:90;
-                        android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
-                        Intent consent=android.os.Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();
-                        try{startActivityForResult(consent,CAPTURE);}catch(Exception e){append("MediaProjection unavailable: "+e);}
+                        requestSourceConsent();
                     }).setNegativeButton("Отмена",null).show();
             }).setNegativeButton("Отмена",null).show();
     }
@@ -143,7 +200,7 @@ public final class ProbeActivity extends Activity {
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("profile",sourceProfile).putExtra("duration",sourceDuration);
             try{sourceStarting=true;buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append("Разрешение получено. Откройте игру; остановка по кнопке 4 или уведомлению.");
+                append(sourceProfile==SourceProbeProfile.AUTO?"Сразу откройте видео в альбомном режиме на 12 минут. Профили меняются автоматически.":"Откройте видео или игру; остановка по кнопке 4 или уведомлению.");
             }catch(Exception e){sourceStarting=false;buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();

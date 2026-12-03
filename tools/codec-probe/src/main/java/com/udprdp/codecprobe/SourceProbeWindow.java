@@ -6,6 +6,8 @@ final class SourceProbeWindow {
     private final long[] ages=new long[1024];
     private int frames,valid,n,invalid,old,backwards,keys,partial;
     private long bytes,prevOut,prevPts,gap,ptsGap,max,keyMax,deltaMax,keyBytes;
+    private long totalMs,totalFrames,totalBytes,totalOld,totalInvalid,totalBackwards,totalPartial,peakAge=-1,peakGap,peakPts;
+    private int windows,over33,above65,below55;
     void partial(){partial++;}
     void observe(long now,long pts,int size,boolean key){
         frames++;bytes+=size;
@@ -27,7 +29,18 @@ final class SourceProbeWindow {
             " old150ms="+old+" backwards="+backwards+" outputGapUs="+gap+" ptsGapUs="+ptsGap+
             " silenceUs="+(prevOut>0?Math.max(0,now-prevOut):-1)+" bytes="+bytes+" keyFrames="+keys+
             " maxKeyBytes="+keyBytes+" maxKeyAgeUs="+keyMax+" maxDeltaAgeUs="+deltaMax+" partialBuffers="+partial;
+        totalMs+=dt;totalFrames+=frames;totalBytes+=bytes;totalOld+=old;totalInvalid+=invalid;
+        totalBackwards+=backwards;totalPartial+=partial;
+        if(valid>0)peakAge=Math.max(peakAge,max);
+        peakGap=Math.max(peakGap,gap);peakPts=Math.max(peakPts,ptsGap);
+        if(dt>=500){windows++;if(gap>33333)over33++;if(frames*1000L>65L*dt)above65++;if(frames*1000L<55L*dt)below55++;}
         frames=valid=n=invalid=old=backwards=keys=partial=0;bytes=gap=ptsGap=max=keyMax=deltaMax=keyBytes=0;
         return s;
+    }
+    String summary(){
+        return "measuredMs="+totalMs+" frames="+totalFrames+" fps="+(totalMs>0?1000.0*totalFrames/totalMs:0)+
+            " bytes="+totalBytes+" maxUs="+peakAge+" outputGapUs="+peakGap+" ptsGapUs="+peakPts+
+            " old150ms="+totalOld+" invalidAge="+totalInvalid+" backwards="+totalBackwards+" partialBuffers="+totalPartial+
+            " windows="+windows+" gapOver33msWindows="+over33+" fpsAbove65Windows="+above65+" fpsBelow55Windows="+below55;
     }
 }

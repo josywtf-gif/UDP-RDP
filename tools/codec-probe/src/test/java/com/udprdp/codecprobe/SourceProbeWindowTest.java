@@ -11,6 +11,10 @@ public final class SourceProbeWindowTest {
         w.observe(2400000,1180000,1,false);has(w.snapshot(2400000,100),"backwards=1 ");
         for(int i=0;i<1100;i++)w.observe(3000000+i,2999000+i,1,false);
         w.partial();s=w.snapshot(3100000,100);has(s,"frames=1100 ");has(s,"sampledAge=1024 ");has(s,"partialBuffers=1");
+        has(w.summary(),"frames=1105 ");has(w.summary(),"old150ms=3 ");has(w.summary(),"partialBuffers=1 ");
+        SourceProbeWindow fresh=new SourceProbeWindow();
+        fresh.observe(5000000,4990000,100,false);fresh.snapshot(5000000,1000);
+        has(fresh.summary(),"frames=1 ");has(fresh.summary(),"outputGapUs=0 ");
         System.out.println("Source probe window tests passed");
     }
 }
