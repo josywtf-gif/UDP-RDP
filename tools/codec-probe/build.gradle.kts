@@ -5,9 +5,9 @@ android {
     defaultConfig {
         applicationId = "com.udprdp.codecprobe"
         minSdk = 29
-        targetSdk = 32
-        versionCode = 1
-        versionName = "W01.1"
+        targetSdk = 34
+        versionCode = 2
+        versionName = "W01.1+W05-DIAG"
     }
     signingConfigs {
         create("permanent") {

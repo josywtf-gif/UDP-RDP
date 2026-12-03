@@ -13,7 +13,14 @@ import java.util.Locale;
 import java.util.zip.*;
 
 public final class ProbeActivity extends Activity {
-    private static final int EXPORT=1, IMPORT=2;
+    private static final int EXPORT=1, IMPORT=2, CAPTURE=3, EXPORT_SOURCE=4;
+    private int sourceProfile,sourceDuration;
+    private File sourceExport;
+    private Button source,sourceSave;
+    private TextView sourceStatus;
+    private boolean sourceStarting;
+    private final android.os.Handler sourceUi=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;buttons();sourceUi.postDelayed(this,500);}}};
     private static final long SAMPLE_LIMIT=24L*1024*1024, TOTAL_LIMIT=100L*1024*1024;
     private Button local,load,save;
     private TextView report;
@@ -39,6 +46,10 @@ public final class ProbeActivity extends Activity {
         local=new Button(this);local.setText("1. Проверить кодеки устройства");root.addView(local);
         load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
         save=new Button(this);save.setText("3. Сохранить отчёт и образцы ZIP");root.addView(save);
+        source=new Button(this);source.setText("4. Тест задержки смартфона");root.addView(source);
+        sourceSave=new Button(this);sourceSave.setText("5. Сохранить отчёт задержки TXT");root.addView(sourceSave);
+        sourceStatus=new TextView(this);root.addView(sourceStatus);
+        source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
         video=new SurfaceView(this);
         root.addView(video,new LinearLayout.LayoutParams(-1,0,1f));
         scroll=new ScrollView(this);
@@ -64,7 +75,7 @@ public final class ProbeActivity extends Activity {
             @Override public void surfaceChanged(SurfaceHolder h,int format,int width,int height){buttons();}
             @Override public void surfaceDestroyed(SurfaceHolder h){Thread w=worker;if(w!=null)w.interrupt();buttons();}
         });
-        append("Тестовая программа не изменяет настройки UDP-RDP. 2344x1080 / 60 FPS / 12 Mbps; synthetic Surface, не MediaProjection. Выберите локальную проверку.");
+        append("Тестовая программа не изменяет настройки UDP-RDP. Кнопки 1–3: синтетический тест кодеков. Кнопки 4–5: захват экрана без ТВ и экспорт статистики.");
         buttons();
     }
     private void pick(Intent i,int code) {
@@ -80,10 +91,39 @@ public final class ProbeActivity extends Activity {
         });
     }
     private void buttons() {
-        boolean idle=worker==null&&!destroyed;
+        boolean idle=worker==null&&!destroyed&&!SourceProbeService.running&&!sourceStarting;
         Surface s=video.getHolder().getSurface();
         boolean ready=s!=null&&s.isValid();
         local.setEnabled(idle&&ready);load.setEnabled(idle&&ready);save.setEnabled(idle);
+        source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Тест задержки смартфона");
+        source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);
+        sourceStatus.setText(SourceProbeService.status);
+    }
+    @Override protected void onResume(){super.onResume();sourceUi.removeCallbacks(refreshSource);sourceUi.post(refreshSource);}
+    @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);super.onPause();}
+    private void chooseSource(){
+        if(worker!=null||sourceStarting)return;
+        if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
+        new android.app.AlertDialog.Builder(this).setTitle("Остановите трансляцию. Выберите один параметр.")
+            .setItems(SourceProbeService.LABELS,(d,index)->{
+                sourceProfile=index;
+                new android.app.AlertDialog.Builder(this).setTitle("После разрешения откройте игру в горизонтальном режиме")
+                    .setItems(new String[]{"6 минут — основная проверка","90 секунд — предварительный тест"},(dialog,which)->{
+                        sourceDuration=which==0?360:90;
+                        android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
+                        Intent consent=android.os.Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();
+                        try{startActivityForResult(consent,CAPTURE);}catch(Exception e){append("MediaProjection unavailable: "+e);}
+                    }).setNegativeButton("Отмена",null).show();
+            }).setNegativeButton("Отмена",null).show();
+    }
+    private void chooseSourceReport(){
+        File dir=new File(getFilesDir(),"source-reports");File[] files=dir.listFiles(f->f.isFile()&&f.getName().endsWith(".txt"));
+        if(files==null||files.length==0){append("Нет отчётов захвата");return;}
+        java.util.Arrays.sort(files,(x,y)->Long.compare(y.lastModified(),x.lastModified()));
+        String[] names=new String[files.length];for(int i=0;i<files.length;i++)names[i]=files[i].getName();
+        new android.app.AlertDialog.Builder(this).setTitle("Выберите отчёт").setItems(names,(d,i)->{
+            sourceExport=files[i];pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,names[i]),EXPORT_SOURCE);
+        }).show();
     }
     interface Task {void run() throws Exception;}
     private void start(Task task) {
@@ -98,8 +138,23 @@ public final class ProbeActivity extends Activity {
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if(result!=RESULT_OK||data==null||data.getData()==null||worker!=null)return;
-        Uri uri=data.getData();
+        if(result!=RESULT_OK||data==null||worker!=null||SourceProbeService.running)return;
+        if(request==CAPTURE){
+            Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("profile",sourceProfile).putExtra("duration",sourceDuration);
+            try{sourceStarting=true;buttons();startForegroundService(i);
+                sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
+                append("Разрешение получено. Откройте игру; остановка по кнопке 4 или уведомлению.");
+            }catch(Exception e){sourceStarting=false;buttons();append("Не удалось запустить тест: "+e);}return;
+        }
+        if(data.getData()==null)return;Uri uri=data.getData();
+        if(request==EXPORT_SOURCE){
+            File f=sourceExport;
+            if(f!=null)start(()->{
+                try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(uri,"w")){
+                    if(out==null)throw new IOException("Cannot open destination");copy(in,out,4L*1024*1024);
+                }append("Отчёт задержки сохранён");
+            });return;
+        }
         if(request==EXPORT){
             String snapshot=report.getText().toString();
             start(()->exportZip(uri,snapshot));
@@ -179,6 +234,6 @@ public final class ProbeActivity extends Activity {
         StringBuilder text=new StringBuilder();for(byte b:md.digest())text.append(String.format(Locale.ROOT,"%02x",b&255));return text.toString();
     }
     @Override protected void onDestroy(){
-        destroyed=true;Thread w=worker;if(w!=null)w.interrupt();super.onDestroy();
+        destroyed=true;sourceUi.removeCallbacksAndMessages(null);Thread w=worker;if(w!=null)w.interrupt();super.onDestroy();
     }
 }

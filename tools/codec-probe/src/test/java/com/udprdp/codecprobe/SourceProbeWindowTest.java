@@ -1,0 +1,16 @@
+package com.udprdp.codecprobe;
+public final class SourceProbeWindowTest {
+    private static void has(String s,String v){if(!s.contains(v))throw new AssertionError(s+" missing "+v);}
+    public static void main(String[] args){
+        SourceProbeWindow w=new SourceProbeWindow();
+        w.observe(1000000,990000,10,false);w.observe(1160000,1000000,20,true);w.observe(1170000,1180000,30,false);
+        String s=w.snapshot(1200000,1000);has(s,"frames=3 ");has(s,"validAge=2 ");has(s,"invalidAge=1 ");has(s,"p50Us=10000 ");
+        has(s,"p95Us=160000 ");has(s,"old150ms=1 ");has(s,"outputGapUs=160000 ");has(s,"bytes=60 ");has(s,"maxKeyBytes=20 ");
+        s=w.snapshot(2200000,1000);has(s,"frames=0 ");has(s,"p95Us=-1 ");has(s,"silenceUs=1030000 ");
+        w.observe(2300000,1190000,1,false);has(w.snapshot(2300000,100),"outputGapUs=1130000 ");
+        w.observe(2400000,1180000,1,false);has(w.snapshot(2400000,100),"backwards=1 ");
+        for(int i=0;i<1100;i++)w.observe(3000000+i,2999000+i,1,false);
+        w.partial();s=w.snapshot(3100000,100);has(s,"frames=1100 ");has(s,"sampledAge=1024 ");has(s,"partialBuffers=1");
+        System.out.println("Source probe window tests passed");
+    }
+}
