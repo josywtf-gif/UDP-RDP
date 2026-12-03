@@ -3,6 +3,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StreamQualityPresetTest {
+    @Test fun encoderCap70ForAll60FpsModesWithoutChangingNegotiatedFps() {
+        for(mime in listOf("video/avc","video/hevc")) for((width,height) in listOf(1280 to 720,2344 to 1080,2560 to 1440,1080 to 2344)) {
+            for((fps,cap) in listOf(30 to 31f,60 to 70f,90 to 91f,120 to 121f)) {
+                val mode=VideoMode(mime,width,height,fps)
+                assertEquals(cap,mode.encoderMaxFps,0f)
+                assertEquals(fps,mode.fps)
+            }
+        }
+    }
     @Test fun fixedQualityAndUiMapping() {
         assertEquals(listOf("Скорость","Баланс","Качество"),StreamQualityPreset.entries.map{it.label})
         assertEquals(listOf(StreamResolution.HD,StreamResolution.FULL_HD,StreamResolution.NATIVE),StreamQualityPreset.entries.map{it.resolution})
