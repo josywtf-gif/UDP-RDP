@@ -23,10 +23,32 @@ import javax.microedition.khronos.opengles.GL10;
 /** Real-time 3D city drive; identical time-based scene in every diagnostic slot. */
 final class GameStressView extends GLSurfaceView {
     private final City city=new City();
-    GameStressView(Context context){
+    GameStressView(Context context){this(context,false);}
+    GameStressView(Context context,boolean directEligible){
         super(context);
         setEGLContextClientVersion(2);
-        setEGLConfigChooser(8,8,8,8,16,0);
+        if(directEligible)setEGLConfigChooser((egl,display)->{
+            // Preserve the original RGBA/depth requirements; request Android
+            // recordable support first for the direct encoder surface.
+            for(boolean recordable:new boolean[]{true,false}){
+                int[] attrs=recordable?
+                    new int[]{0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3025,16,0x3026,0,0x3033,4,0x3040,4,0x3142,1,0x3038}:
+                    new int[]{0x3024,8,0x3023,8,0x3022,8,0x3021,8,0x3025,16,0x3026,0,0x3033,4,0x3040,4,0x3038};
+                int[] n=new int[1];
+                if(!egl.eglChooseConfig(display,attrs,null,0,n)||n[0]==0)continue;
+                EGLConfig[] configs=new EGLConfig[n[0]];
+                if(!egl.eglChooseConfig(display,attrs,configs,configs.length,n))continue;
+                for(int i=0;i<n[0];i++){
+                    EGLConfig config=configs[i];int[] value=new int[1];boolean match=true;
+                    for(int attr:new int[]{0x3024,0x3023,0x3022,0x3021}){
+                        if(!egl.eglGetConfigAttrib(display,config,attr,value)||value[0]!=8){match=false;break;}
+                    }
+                    if(match){city.configRecordable=recordable;return config;}
+                }
+            }
+            throw new IllegalArgumentException("No compatible RGBA8888 EGL configuration");
+        });
+        else setEGLConfigChooser(8,8,8,8,16,0);
         setRenderer(city);
         setRenderMode(RENDERMODE_CONTINUOUSLY);
     }
@@ -45,12 +67,13 @@ final class GameStressView extends GLSurfaceView {
         return ok.get();
     }
     String directError(){return city.directError;}
-    String directSample(){return "directSwaps="+city.directSwaps.getAndSet(0)+" directSwapMaxUs="+city.directMaxUs.getAndSet(0);}
+    String directSample(){return "directSwaps="+city.directSwaps.getAndSet(0)+" directSwapMaxUs="+city.directMaxUs.getAndSet(0)+" recordableConfigRequested="+city.configRecordable;}
     private static final class City implements Renderer {
         private EGLDisplay directDisplay=EGL14.EGL_NO_DISPLAY;
         private EGLSurface directSurface=EGL14.EGL_NO_SURFACE;
         private int directW,directH,screenW,screenH;
         volatile String directError;
+        volatile boolean configRecordable;
         final AtomicLong directSwaps=new AtomicLong(),directMaxUs=new AtomicLong();
         boolean attachDirect(Surface target,int w,int h){
             directError=null;directSwaps.set(0);directMaxUs.set(0);

@@ -197,7 +197,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
     private fun openScene(){
         previousOrientation=requestedOrientation;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         ambient.setAnimating(false);root.removeAllViews()
-        val scene=GameStressView(this);game=scene;DiagnosticSuite.sceneView=scene;root.addView(scene,FrameLayout.LayoutParams(-1,-1))
+        val scene=GameStressView(this,useLoopback);game=scene;DiagnosticSuite.sceneView=scene;root.addView(scene,FrameLayout.LayoutParams(-1,-1))
         val overlay=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(10),dp(8),dp(10),dp(8));background=Ui.shape(this@DiagnosticsActivity,0xCC101715.toInt(),14,null)}
         hud=Ui.text(this,"Подключение…",13f);overlay.addView(hud)
         overlay.addView(button("Остановить"){stopRun()})

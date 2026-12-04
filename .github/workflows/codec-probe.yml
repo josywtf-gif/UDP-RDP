@@ -31,6 +31,8 @@ jobs:
           mkdir -p /tmp/probe-test
           g++ -std=c++17 -Wall -Wextra -Werror common/src/test/cpp/diagnostic_impairment_test.cpp -o /tmp/probe-test/diagnostic_impairment_test
           /tmp/probe-test/diagnostic_impairment_test
+          g++ -DUDPRDP_DIAGNOSTIC=1 -std=c++17 -O2 -Wall -Wextra -Werror=return-type -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" common/src/test/cpp/transport_test.cpp -o /tmp/probe-test/diagnostic_transport_test
+          /tmp/probe-test/diagnostic_transport_test
           javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LayerEvidence.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LayerEvidenceTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.LayerEvidenceTest
           javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/SourceProbeWindow.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeWindowTest.java

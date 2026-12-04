@@ -9,7 +9,7 @@ internal object DiagnosticSuite {
     val COUNT get()=LinkedProbePlan.count(local)
     val TOTAL_MS get()=LinkedProbePlan.linkedMs(local)
     @Volatile var sceneView:GameStressView?=null
-    private var impairmentMode=0
+    @Volatile private var impairmentMode=0
     const val WARMUP_MS=LinkedProbePlan.WARMUP_MS
     @Volatile var status="Готов к запуску"
     @Volatile var remainingMs=TOTAL_MS.toLong()

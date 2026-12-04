@@ -192,3 +192,8 @@
 ## DIAG-FULL-015 — WAITING_FOR_TEST
 
 - Diagnostics-15: 60-minute 40-stage loopback screening with single-action default UI; external 30-minute modes preserved. Compare actual negotiated settings, repeated reference, cadence and DIAG_SPIKE. Confirm CI and complete device report; COMPLETE is not quality PASS. Separate source isolation/direct EGL, injected loss and physical TV/USB/A/V timing are not yet covered by the unified run. Production W01/W05 remain open; no optimization before evidence.
+
+
+## DIAG-FULL-016 — WAITING_FOR_TEST
+
+- One 60-minute local diagnostic: 4 isolated stages + 46 full linked stages, native localhost fault injection (diagnostic compile only), local TCP, bounded stage cadence stats. Check CI, actual modes/isolated evidence, injected counts/recovery and end-to-end report. Physical TV panel, radio, USB and system trace remain independent, no production optimization accepted. Rollback by specific commits after approval.
