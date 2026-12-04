@@ -92,6 +92,8 @@
 
 ### W05-DIAG — предварительная диагностика источника без изменения рабочего пути
 
+- W05-DIAG-009 WAITING_FOR_TEST: QUALCOMM96 ULTRA, 64×90 s, два блока 60/120 Гц, целевой Qualcomm c2.qti. Расширенный источник, CAP/rate/LL/priority/QP/IDR/bitrate/codec/размер/30 FPS/sync/capture-only/request-key, stage P50/95/99 histogram, нагрузка ~10× по отправляемым треугольникам, батарея/thermal stop. W05-FPS-001 CI success, физическая A/B остаётся открытой. Рабочее ядро не изменено.
+
 - W05-FPS-001 WAITING_FOR_TEST: согласованный пользователем ограниченный эксперимент в существующем startup encoder cap после GAME30 MATRIX. Только измеренные canonical Qualcomm AVC (30 FPS при 60/120 Гц → cap30, 60 FPS при 120 Гц → cap60), HEVC 60 FPS при 120 Гц → cap60, только async + поддержанный vendor LL. Остальные режимы, неизвестная/90 Гц, fallback и negotiation без изменений. Физическая частота считывается один раз на конфигурацию, не переключается. Диагностика 30/30, реальный 90 Гц не получен; CI матрицы success. W01/W05 не PASS, иных оптимизаций не начинаем до A/B Wi-Fi и USB. См. changelog.
 
 - W05-DIAG-008 WAITING_FOR_TEST: матрица FPS 30×60 s, запрос 60/90/120 Гц только в окне диагностического APK, фактическая частота и совпадение, CAP60/61/65/70, 30 FPS CAP30/31/35, HEVC cap60, capture-only и повтор baseline в каждом блоке. PTS/output cadence относительно целевого периода, без изменения рабочего ядра. GAME30 HEAVY CI success, 20/20 физических этапов; CAP70 выдаёт 70 FPS при 120 Гц, CAP35 — 35; noVendor 1366 кадров ≥150 ms. Новый CI и физическая проверка ожидаются.

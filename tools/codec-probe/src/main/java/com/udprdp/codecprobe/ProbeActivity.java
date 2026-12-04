@@ -54,7 +54,7 @@ public final class ProbeActivity extends Activity {
         local=new Button(this);local.setText("1. Проверить кодеки устройства");root.addView(local);
         load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
         save=new Button(this);save.setText("3. Сохранить отчёт и образцы ZIP");root.addView(save);
-        source=new Button(this);source.setText("4. Автотест источника — 30 минут");root.addView(source);
+        source=new Button(this);source.setText("4. Qualcomm ULTRA — 96 минут");root.addView(source);
         sourceSave=new Button(this);sourceSave.setText("5. Сохранить отчёт задержки TXT");root.addView(sourceSave);
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
@@ -118,7 +118,7 @@ public final class ProbeActivity extends Activity {
         Surface s=video.getHolder().getSurface();
         boolean ready=s!=null&&s.isValid();
         local.setEnabled(idle&&ready);load.setEnabled(idle&&ready);save.setEnabled(idle);
-        source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Автотест источника — 30 минут");
+        source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Qualcomm ULTRA — 96 минут");
         source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);
         sourceStatus.setText(SourceProbeService.status);
         if(tv)updateRemoteFocus();
@@ -182,7 +182,7 @@ public final class ProbeActivity extends Activity {
     }
     private void updateGameHud(){
         long seconds=(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
-        String text=String.format(Locale.ROOT,"GAME30 FPS MATRIX  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
+        String text=String.format(Locale.ROOT,"QUALCOMM96 ULTRA  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
         if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
     }
     private void closeGame(){
@@ -201,8 +201,8 @@ public final class ProbeActivity extends Activity {
     private void chooseSource(){
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
-        new android.app.AlertDialog.Builder(this).setTitle("Автотест источника — 30 минут")
-            .setMessage("Остановите трансляцию UDP-RDP. После разрешения захвата запустится тяжёлая 3D-сцена: 30 этапов, запрос 60/90/120 Гц только для окна теста. Неподдерживаемые частоты отмечаются в отчёте. Не сворачивайте приложение. Назад — остановка с сохранением отчёта.")
+        new android.app.AlertDialog.Builder(this).setTitle("Qualcomm ULTRA — 96 минут")
+            .setMessage("Остановите трансляцию UDP-RDP. После разрешения захвата запустится тяжёлая 3D-сцена: 64 этапа, запрос 60/120 Гц только для окна теста. Неподдерживаемые частоты отмечаются в отчёте. Запускайте без зарядки, с достаточным зарядом. При высокой температуре или низком заряде тест остановится. Не сворачивайте приложение. Назад — остановка с сохранением отчёта.")
             .setPositiveButton("Начать",(d,which)->requestSourceConsent())
             .setNegativeButton("Отмена",null).show();
     }
@@ -233,7 +233,7 @@ public final class ProbeActivity extends Activity {
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data);
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append("3D-стресс-тест запущен. Все 30 этапов проверяются автоматически.");
+                append("3D-стресс-тест запущен. Все 64 этапа проверяются автоматически.");
             }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();

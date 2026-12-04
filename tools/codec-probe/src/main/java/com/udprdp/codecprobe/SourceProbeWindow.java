@@ -4,6 +4,8 @@ import java.util.Arrays;
 /** Diagnostic PTS age, bounded samples, one owner. Not pure hardware encoding latency. */
 final class SourceProbeWindow {
     private final long[] ages=new long[1024];
+    private final long[] ageHistogram=new long[1002];
+    private long ageCount;
     private int frames,valid,n,invalid,old,backwards,keys,partial;
     private long bytes,prevOut,prevPts,gap,ptsGap,max,keyMax,deltaMax,keyBytes;
     private long totalMs,totalFrames,totalBytes,totalOld,totalInvalid,totalBackwards,totalPartial,peakAge=-1,peakGap,peakPts;
@@ -43,6 +45,7 @@ final class SourceProbeWindow {
         long age=now-pts;
         if(pts<=0||age<0||age>10000000){invalid++;return;}
         valid++;if(n<ages.length)ages[n++]=age;
+        ageHistogram[(int)Math.min(1001,(age+999)/1000)]++;ageCount++;
         max=Math.max(max,age);if(age>=150000)old++;
         if(key)keyMax=Math.max(keyMax,age);else deltaMax=Math.max(deltaMax,age);
     }
@@ -73,6 +76,12 @@ final class SourceProbeWindow {
         frames=valid=n=invalid=old=backwards=keys=partial=0;bytes=gap=ptsGap=max=keyMax=deltaMax=keyBytes=0;
         return s;
     }
+    private long stageAgeUpperMs(int percentile){
+        if(ageCount==0)return -1;
+        long rank=(ageCount*percentile+99)/100,seen=0;
+        for(int i=0;i<ageHistogram.length;i++){seen+=ageHistogram[i];if(seen>=rank)return i;}
+        return -1;
+    }
     String summary(){
         return "measuredMs="+totalMs+" frames="+totalFrames+" fps="+(totalMs>0?1000.0*totalFrames/totalMs:0)+
             " bytes="+totalBytes+" maxUs="+peakAge+" outputGapUs="+peakGap+" ptsGapUs="+peakPts+
@@ -81,6 +90,7 @@ final class SourceProbeWindow {
             " emptyWindows="+emptyWindows+" peakSilenceUs="+peakSilence+" outputGapCounts33_50_100="+totalGap33+"/"+totalGap50+"/"+totalGap100+
             " ptsGapCounts33_50_100="+totalPts33+"/"+totalPts50+"/"+totalPts100+" payloadMbps="+(totalMs>0?totalBytes*0.008/totalMs:0)+
             " cadenceTargetFps="+targetFps+" ptsCadenceBins="+bins(totalPtsCadence)+" outCadenceBins="+bins(totalOutCadence)+
-            " ptsMeanAbsDeviationUs="+mean(totalPtsDeviation,totalPtsCadence)+" outMeanAbsDeviationUs="+mean(totalOutDeviation,totalOutCadence)+" fpsOutsideTarget1Windows="+totalOutsideTarget;
+            " ptsMeanAbsDeviationUs="+mean(totalPtsDeviation,totalPtsCadence)+" outMeanAbsDeviationUs="+mean(totalOutDeviation,totalOutCadence)+" fpsOutsideTarget1Windows="+totalOutsideTarget+
+            " stageAgeP50UpperMs="+stageAgeUpperMs(50)+" stageAgeP95UpperMs="+stageAgeUpperMs(95)+" stageAgeP99UpperMs="+stageAgeUpperMs(99)+" stageAgeSamples="+ageCount+" ageOver1000ms="+ageHistogram[1001];
     }
 }

@@ -41,7 +41,7 @@ final class GameStressView extends GLSurfaceView {
             "float d=max(length(light),0.1);vec3 l=light/d;"+
             "float spec=pow(max(dot(n,normalize(l+eye)),0.0),24.0);"+
             "vec3 c=albedo*lit+(albedo*max(dot(n,l),0.0)+vec3(spec))*vec3(1.0,0.72,0.35)*15.0/(1.0+d*d);"+
-            "for(int i=0;i<5;i++){float k=float(i);vec3 p=vec3(11.0*sin(uTime*0.23+k*2.1),2.5+k*0.4,-8.0-k*23.0+9.0*cos(uTime*0.4+k))-vWorld;"+
+            "for(int i=0;i<11;i++){float k=float(i);vec3 p=vec3(11.0*sin(uTime*0.23+k*2.1),2.5+k*0.4,-8.0-k*23.0+9.0*cos(uTime*0.4+k))-vWorld;"+
             "float r=max(length(p),0.1);vec3 dir=p/r;float diffuse=max(dot(n,dir),0.0);"+
             "float gloss=pow(max(dot(n,normalize(dir+eye)),0.0),18.0+20.0*detail.r);"+
             "vec3 hue=vec3(0.5+0.5*sin(k+1.0),0.55+0.45*cos(k),0.8);"+
@@ -50,7 +50,7 @@ final class GameStressView extends GLSurfaceView {
             "c+=vec3(0.12,0.19,0.29)*fresnel*(0.35+detail.r);"+
             "float fog=clamp(length(vWorld-uEye)/155.0,0.0,0.85);"+
             "gl_FragColor=vec4(mix(c,vec3(0.13,0.20,0.29),fog),uAlpha);}";
-        private static final int CUBE_VERTICES=36, ROUND_LAT=16, ROUND_LON=24, ROUND_VERTICES=ROUND_LAT*ROUND_LON*6;
+        private static final int CUBE_VERTICES=36, ROUND_LAT=64, ROUND_LON=64, ROUND_VERTICES=ROUND_LAT*ROUND_LON*6;
         private final FloatBuffer vertices=mesh();
         private int drawCalls,triangles;
         private final float[] projection=new float[16],view=new float[16],vp=new float[16];
@@ -76,7 +76,7 @@ final class GameStressView extends GLSurfaceView {
                 GLES20.glEnableVertexAttribArray(pos);GLES20.glEnableVertexAttribArray(normal);GLES20.glEnableVertexAttribArray(uv);
                 int[] texture=new int[1];GLES20.glGenTextures(1,texture,0);
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0);GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,texture[0]);
-                final int texSize=1024;
+                final int texSize=2048;
                 ByteBuffer pixels=ByteBuffer.allocateDirect(texSize*texSize*4);int seed=17;
                 for(int y=0;y<texSize;y++)for(int x=0;x<texSize;x++){
                     seed=seed*1664525+1013904223;int noise=(seed>>>26)&63;
