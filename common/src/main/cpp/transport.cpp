@@ -315,6 +315,9 @@ struct Engine {
     }
     std::array<uint8_t,36> tcpHeader{};size_t headRead=0,bodyRead=0;
     Frame tcpFrame;uint32_t tcpCrc=0;Clock::time_point partial{};
+    // Last TCP TX failure only; exported through existing sender stats.
+    enum TcpFailure { TCP_NONE=0,TCP_DEADLINE=1,TCP_CONNECT=2,TCP_HEADER=3,TCP_BODY=4 };
+    int tcpFailureStage=TCP_NONE,tcpFailureErrno=0;
     ~Engine(){closeFd(client);closeFd(fd);}
     bool init(){
         if(tcp&&!receiver){
@@ -358,14 +361,20 @@ struct Engine {
     }
     bool connectTcp(int timeoutMs=45){
         if(fd>=0)return true;
-        fd=nonblockSocket(peer.ss_family,SOCK_STREAM);if(fd<0)return false;
-        if(!configureRoute(fd,true)){closeFd(fd);return false;}
+        fd=nonblockSocket(peer.ss_family,SOCK_STREAM);if(fd<0){tcpFailureErrno=errno;return false;}
+        if(!configureRoute(fd,true)){tcpFailureErrno=errno;closeFd(fd);return false;}
         int r=connect(fd,reinterpret_cast<sockaddr*>(&peer),peerLen);
         if(r==0)return true;
-        if(errno==EINPROGRESS){
+        const int connectError=errno;
+        if(connectError==EINPROGRESS){
             pollfd p{fd,POLLOUT,0};
-            if(poll(&p,1,timeoutMs)>0){int err=0;socklen_t n=sizeof(err);if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&n)==0&&err==0)return true;}
-        }
+            const int ready=poll(&p,1,timeoutMs);
+            if(ready>0){
+                int err=0;socklen_t n=sizeof(err);
+                if(getsockopt(fd,SOL_SOCKET,SO_ERROR,&err,&n)==0){if(err==0)return true;tcpFailureErrno=err;}
+                else tcpFailureErrno=errno;
+            }else tcpFailureErrno=ready==0?ETIMEDOUT:errno;
+        }else tcpFailureErrno=connectError;
         closeFd(fd);return false;
     }
     bool writeAll(const uint8_t* b,size_t n,Clock::time_point deadline){
@@ -374,11 +383,14 @@ struct Engine {
             if(r>0){b+=r;n-=size_t(r);continue;}
             if(r<0&&errno==EINTR)continue;
             if(r<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){pollfd p{fd,POLLOUT,0};poll(&p,1,2);continue;}
+            tcpFailureErrno=r<0?errno:0;
             return false;
         }
+        if(n)tcpFailureErrno=cancelled.load(std::memory_order_relaxed)?ECANCELED:ETIMEDOUT;
         return n==0;
     }
     bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0){
+        if(tcp){tcpFailureStage=TCP_NONE;tcpFailureErrno=0;}
         if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
         const auto started=Clock::now();
         const uint32_t checksum=crc32(data,n);
@@ -387,9 +399,12 @@ struct Engine {
             const int effective=budgetUs>0?std::min(capUs,budgetUs):((flags&KEY)?120000:50000);
             const auto deadline=started+std::chrono::microseconds(effective);
             const auto left=std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
-            if(left<=0 || !connectTcp(int(std::min<int64_t>(45,left))))return false;
+            if(left<=0){tcpFailureStage=TCP_DEADLINE;tcpFailureErrno=ETIMEDOUT;return false;}
+            if(!connectTcp(int(std::min<int64_t>(45,left)))){tcpFailureStage=TCP_CONNECT;return false;}
             uint8_t b[36];p32(b,TCP_MAGIC);p32(b+4,token);p32(b+8,id);p32(b+12,flags);p64(b+16,pts);p32(b+24,uint32_t(enc));p32(b+28,uint32_t(n));p32(b+32,checksum);
-            if(writeAll(b,sizeof(b),deadline)&&writeAll(data,n,deadline))return true;
+            if(!writeAll(b,sizeof(b),deadline))tcpFailureStage=TCP_HEADER;
+            else if(!writeAll(data,n,deadline))tcpFailureStage=TCP_BODY;
+            else return true;
             closeFd(fd);return false;
         }
         if(fd<0)return false;
@@ -898,6 +913,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative
         s[27]=e->txDatagrams;s[28]=e->txCalls;s[29]=e->txPartial;s[30]=e->txBlocked;
         s[31]=e->txMaxGapUs;s[32]=e->txMaxPaceUs;s[33]=e->txTrafficClass;
         s[34]=e->txSmoothFrames;s[35]=e->txFastFrames;s[36]=e->txPacingRateMbps;s[37]=e->txBatchSize;
+        // Slots 27/28 are UDP-only counters on the sender; TCP TX uses
+        // them for the last failed write/connect stage and error code.
+        if(e->tcp&&!e->receiver){s[27]=e->tcpFailureStage;s[28]=e->tcpFailureErrno;}
         e->txSmoothFrames=e->txFastFrames=0;
         e->txDatagrams=e->txCalls=e->txPartial=e->txBlocked=e->txMaxPaceUs=0;e->txMaxGapUs=-1;
         s[38]=e->fastRecovery;s[39]=e->dependencyDiscard;

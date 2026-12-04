@@ -841,6 +841,7 @@ class StreamService:Service() {
                     if(workerNeedsKey && !key) { sourceDrops.incrementAndGet();waitingKeyDrops.incrementAndGet();continue }
                     if(start-unit.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(key,catchUp(start)) else budget.recoverySendAgeLimit(key,catchUp(start))) && !legacy) {
                         val discarded=1+recoverSend(unit.epoch)
+                        if(reliableTcp && reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=worker; key=$key; bytes=${unit.payload.size}; ageUs=${(start-unit.queuedNs)/1000L}; discarded=$discarded",currentSpec.generation)
                         sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                         continue
                     }
@@ -855,9 +856,10 @@ class StreamService:Service() {
                     }
                     val wireFlags=if(key && workerNeedsKey) unit.flags or Wire.DISCONTINUITY else unit.flags
                     val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs
+                    var remaining=0
                     val sent=try {
                         if(native!=null) {
-                            val remaining=if(reliableTcp)budget.tcpSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else if(guardEnabled)budget.nativeSendBudgetUs(key,catchUp(start),start-unit.queuedNs,unit.payload.size) else 0
+                            remaining=if(reliableTcp)budget.tcpSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else if(guardEnabled)budget.nativeSendBudgetUs(key,catchUp(start),start-unit.queuedNs,unit.payload.size) else 0
                             (!guardEnabled || remaining>0) && native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,
                                 unit.payload.buffer,unit.payload.size,actualBitrate,fecLevel,videoCongested || smoothPackets,remaining)
                         }
@@ -873,7 +875,15 @@ class StreamService:Service() {
                     if(!sent) {
                         if(guardEnabled)localVideoPressure.incrementAndGet()
                         sendFailures.incrementAndGet()
-                        sourceDrops.addAndGet(1+recoverSend(unit.epoch))
+                        val discarded=1+recoverSend(unit.epoch)
+                        if(reliableTcp && reportEnabled) {
+                            val stats=if(remaining>0)native?.takeStats() else null
+                            val stage=if(remaining<=0)"budget" else when(stats?.getOrNull(27)?.toInt()) {
+                                1->"deadline";2->"connect";3->"header";4->"body";else->"unknown"
+                            }
+                            sessionReport?.noteEncoder("TcpSendFailure: stage=$stage; error=${stats?.getOrNull(28) ?: 0L}; id=$id; key=$key; bytes=${unit.payload.size}; ageUs=$queueUs; budgetUs=$remaining; elapsedUs=$sendUs; discarded=$discarded",currentSpec.generation)
+                        }
+                        sourceDrops.addAndGet(discarded)
                         continue
                     }
                     if(key) {
@@ -1094,6 +1104,7 @@ class StreamService:Service() {
                         if((oldest!=null && enqueueNs-oldest.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp) else budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp))) ||
                             sendQueue.size()>=limit || !sendQueue.offer(unit)) {
                             if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("LocalQueueReset: key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
+                            if(reliableTcp && reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=producer; key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
                             needsKey=true;syncOutstanding=false;requestSync.set(true)
                             if(!key && pendingKeyEpoch.get()==epoch) {
                                 sourceDrops.incrementAndGet();queueDrops.incrementAndGet()

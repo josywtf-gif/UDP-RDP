@@ -536,7 +536,26 @@ static void largeDeltaBudgetRoundTrip(){
     assert(tx.sendFrame(3,0,1033334,0,small.data(),small.size(),12000000,2,false));
     reader.join();assert(frames.size()==3&&frames[1].data==large&&frames[2].data==small&&rx.losses==0);
 }
+static void tcpFailureDiagnostics(){
+    Engine tx;tx.tcp=true;
+    const uint8_t bytes[]={1,2,3,4};
+    assert(!tx.sendFrame(1,KEY,0,0,bytes,sizeof(bytes),12000000,3,false,1));
+    assert(tx.tcpFailureStage==Engine::TCP_DEADLINE&&tx.tcpFailureErrno==ETIMEDOUT);
+    int pair[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+    tx.fd=pair[0];close(pair[1]);
+    assert(!tx.sendFrame(2,KEY,0,0,bytes,sizeof(bytes),12000000));
+    assert(tx.tcpFailureStage==Engine::TCP_HEADER&&tx.tcpFailureErrno==EPIPE);
+    assert(tx.fd==-1);
+    assert(!tx.writeAll(bytes,sizeof(bytes),Clock::now()-1ms));
+    assert(tx.tcpFailureErrno==ETIMEDOUT);
+    assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+    tx.fd=pair[0];
+    assert(tx.sendFrame(3,KEY,0,0,bytes,sizeof(bytes),12000000));
+    assert(tx.tcpFailureStage==Engine::TCP_NONE&&tx.tcpFailureErrno==0);
+    close(pair[1]);
+}
 int main(){
+    tcpFailureDiagnostics();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
