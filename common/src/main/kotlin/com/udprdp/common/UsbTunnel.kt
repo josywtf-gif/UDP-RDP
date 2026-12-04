@@ -13,9 +13,14 @@ object UsbTunnel {
     const val DATAGRAM = 2
     const val BUSY = 3
     const val MAX_DATAGRAM = 4096
+    private const val SOCKET_BUFFER_BYTES = 32 * 1024
     val loopback: InetAddress get() = InetAddress.getByName(HOST)
-    fun tcpListener(port: Int) = ServerSocket().apply {
-        reuseAddress = true; bind(InetSocketAddress(loopback, port), 1)
+    fun tcpListener(port: Int, videoIngress: Boolean = false) = ServerSocket().apply {
+        reuseAddress = true
+        // The native sender can write immediately after connect. Set the
+        // existing receive-buffer target before TCP negotiates its window.
+        if (videoIngress) receiveBufferSize = SOCKET_BUFFER_BYTES
+        bind(InetSocketAddress(loopback, port), 1)
     }
     /** ADB video relays exactly one TCP byte stream. Refuse a second client
      * rather than letting it connect to an obsolete, unserviced backlog. */
@@ -25,8 +30,8 @@ object UsbTunnel {
     }
     fun prepare(socket: Socket) {
         socket.tcpNoDelay = true
-        socket.sendBufferSize = 32 * 1024
-        socket.receiveBufferSize = 32 * 1024
+        socket.sendBufferSize = SOCKET_BUFFER_BYTES
+        socket.receiveBufferSize = SOCKET_BUFFER_BYTES
     }
     /** USB diagnostic peak only; no buffering or change to flow control.
      * recordUs is multi-writer; begin/end and activeUs are single-worker. */

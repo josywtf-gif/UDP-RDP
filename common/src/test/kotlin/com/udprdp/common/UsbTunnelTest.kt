@@ -63,6 +63,32 @@ class UsbTunnelTest {
             }
         }
     }
+    @Test fun videoIngressInheritsReceiveBufferBeforeConnectAndTransfersLargeAccessUnit() {
+        UsbTunnel.tcpListener(0, videoIngress = true).use { listener ->
+            val configured = listener.receiveBufferSize
+            val payload = ByteArray(524804) { (it * 31).toByte() }
+            java.net.Socket(UsbTunnel.loopback, listener.localPort).use { client ->
+                val writer = java.util.concurrent.FutureTask<Unit> {
+                    client.getOutputStream().write(payload)
+                    client.shutdownOutput()
+                }
+                Thread(writer).apply { isDaemon = true; start() }
+                UsbTunnel.acceptSingle(listener).use { accepted ->
+                    assertTrue(listener.isClosed)
+                    assertEquals(configured, accepted.receiveBufferSize)
+                    UsbTunnel.prepare(accepted)
+                    assertEquals(configured, accepted.receiveBufferSize)
+                    accepted.soTimeout = 3000
+                    val input = DataInputStream(accepted.getInputStream())
+                    val received = ByteArray(payload.size)
+                    input.readFully(received)
+                    assertArrayEquals(payload, received)
+                    assertEquals(-1, input.read())
+                    writer.get(3, java.util.concurrent.TimeUnit.SECONDS)
+                }
+            }
+        }
+    }
     @Test fun usbTimingReportsPeakAndResetsWithoutRetainingSamples() {
         val timing=UsbTunnel.Timing()
         assertEquals(-1L,timing.takePeakUs())
