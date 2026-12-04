@@ -55,9 +55,9 @@ class MainActivity: Activity() {
     private lateinit var realtime: Switch
     private lateinit var encoderCap: SeekBar
     private lateinit var encoderRate: SeekBar
-    private lateinit var vendorLatency: SeekBar
+    private lateinit var vendorLatency: Switch
     private lateinit var encoderQp: SeekBar
-    private lateinit var tvPhase: SeekBar
+    private lateinit var tvPhase: Switch
     private lateinit var audioTarget: SeekBar
     private lateinit var asyncEncoder: Switch
     private lateinit var videoQos: Switch
@@ -471,6 +471,8 @@ class MainActivity: Activity() {
     }
     private fun customTuning(control:SeekBar,values:List<Int>):Int =
         ManualTuning.forPreset(selectedPreset==StreamQualityPreset.entries.size,values[control.progress])
+    private fun customTuning(control:Switch):Int =
+        ManualTuning.forPreset(selectedPreset==StreamQualityPreset.entries.size,if(control.isChecked)ManualTuning.AUTO else ManualTuning.OFF)
 
     private fun spinner(root: LinearLayout, title: String, values: List<String>, id: String, default: Int = 0): Spinner {
         val meta=settingInfo(id)
@@ -509,14 +511,14 @@ class MainActivity: Activity() {
     private fun switchShape(color:Int,w:Int,h:Int):GradientDrawable = GradientDrawable().apply {
         setColor(color);setSize(dp(w),dp(h));cornerRadius=dp(h).toFloat()
     }
-    private fun toggle(root: LinearLayout, title: String, id: String, default: Boolean):Switch {
+    private fun toggle(root: LinearLayout, title: String, id: String, default: Boolean, manualMode:Boolean=false):Switch {
         val meta=settingInfo(id)
         val item=settingCard()
         val row=settingHeading(title,meta.first,meta.second)
         val control=Switch(this).apply {
             contentDescription=title
             minHeight=dp(48)
-            isChecked=prefs.getBoolean(id,default)
+            isChecked=if(manualMode)ManualTuning.switchMode(prefs.getInt(id,if(default)ManualTuning.AUTO else ManualTuning.OFF))!=ManualTuning.OFF else prefs.getBoolean(id,default)
             switchMinWidth=dp(52)
             splitTrack=false
             thumbTintList=null;trackTintList=null
@@ -529,6 +531,9 @@ class MainActivity: Activity() {
                 addState(intArrayOf(android.R.attr.state_checked),switchShape(accentColor,52,28))
                 addState(intArrayOf(),switchShape(Color.rgb(68,76,72),52,28))
             }
+        }
+        if(manualMode)control.setOnCheckedChangeListener { _,checked ->
+            prefs.edit().putInt(id,if(checked)ManualTuning.AUTO else ManualTuning.OFF).apply()
         }
         row.addView(control,LinearLayout.LayoutParams(-2,-2).apply { leftMargin=dp(8) })
         clickableCard(item,16) { if(control.isEnabled)control.performClick() }
@@ -562,6 +567,8 @@ class MainActivity: Activity() {
         "tv_low" -> "Запрашивает минимальную задержку аппаратного декодера." to "speed"
         "tv_surface" -> "Прямой вывод на SurfaceView; выключение выбирает TextureView." to "quality"
         "tv_balanced" -> "Адаптивно выравнивает отображение кадров на ТВ." to "frames"
+        "custom_vendor_latency" -> "Вкл. — подсказка Qualcomm при поддержке и включённой низкой задержке, может уменьшить возраст кадров. Выкл. — иногда помогает совместимости, но возможны рост задержки и фризы. Применяется при следующем подключении." to "chip"
+        "custom_tv_phase" -> "Вкл. — выравнивание по фазе экрана при подходящей частоте. Выкл. — вывод по PTS без привязки, возможна меньшая задержка, но менее ровный показ. Сам Frame Pacer не отключается. Применяется при следующем подключении." to "frames"
         "tv_wifi_high" -> "Режим Wi-Fi повышенной производительности на поддерживаемых ТВ." to "network"
         "transmit_audio" -> "Передавать внутренний звук игры на телевизор." to "audio"
         "transport_v4" -> "RTP / UDP — обычный режим; TCP — только для диагностики." to "network"
@@ -816,7 +823,6 @@ class MainActivity: Activity() {
         realtime = toggle(latency, "Приоритет реального времени", "realtime", true)
         val rateValues=listOf(ManualTuning.AUTO)+ManualTuning.rates
         fun rateLabel(value:Int)=if(value==0)"По умолчанию" else "$value FPS"
-        fun switchLabel(value:Int)=if(value==ManualTuning.OFF)"Выключено" else "По умолчанию"
         val previousRate=if(prefs.getBoolean("encoder_headroom_v71",false))120 else 0
         encoderCap=tuningSlider(latency,"Encoder FPS CAP","speed","custom_encoder_cap",rateValues,format=::rateLabel,
             description="Ограничивает частоту кадров, поступающих в кодер. Выше — иногда ровнее интервалы, но возможны лишние кадры, нагрев и нагрузка; ниже — меньше нагрузка, возможны пропуски. Ручной режим только для 60–120 FPS, не ниже FPS трансляции.")
@@ -825,8 +831,7 @@ class MainActivity: Activity() {
         if(!prefs.contains("custom_encoder_rate") && previousRate!=0)prefs.edit().putInt("custom_encoder_rate",previousRate).apply()
         prefs.edit().remove("encoder_headroom_v71").apply()
         asyncEncoder = toggle(latency, "Асинхронный кодер (с автоматическим откатом)", "async_encoder_v70", true)
-        vendorLatency=tuningSlider(latency,"Vendor Low Latency","chip","custom_vendor_latency",listOf(0,-1),format=::switchLabel,
-            description="По умолчанию — аппаратная подсказка Qualcomm при поддержке и включённой низкой задержке. Может уменьшать возраст кадров; отключение иногда помогает совместимости, но может увеличить задержку и фризы.")
+        vendorLatency=toggle(latency,"Vendor Low Latency","custom_vendor_latency",true,manualMode=true)
         val previousQp=if(prefs.getBoolean("qp_guard_v3",true))0 else ManualTuning.OFF
         encoderQp=tuningSlider(latency,"Минимальный QP I-кадров","frames","custom_encoder_qp",listOf(0,-1)+ManualTuning.qpValues,initial=previousQp,
             format={ if(it==0)"По умолчанию (24)" else if(it==-1)"Выключено" else it.toString() },
@@ -841,8 +846,7 @@ class MainActivity: Activity() {
         tvPacerWait=tuningSlider(receiver,"Ожидание Frame Pacer","speed","custom_tv_pacer_wait_ms",(0..FramePacer.MAX_WAIT_MS).toList(),
             format={ if(it==0)"По умолчанию (14 / 17 мс)" else "$it мс" },
             description="Максимальное ожидание перед выводом. Меньше — потенциально меньше задержка, но возможны микрорывки; больше — запас для плавности. Не увеличивает очередь, действует только при активном Pacer.")
-        tvPhase=tuningSlider(receiver,"Привязка Frame Pacer к VSync","frames","custom_tv_phase",listOf(0,-1),format=::switchLabel,
-            description="По умолчанию выравнивает кадры по фазе экрана, если подходит частота. Выключено — вывод по PTS без привязки; возможна меньшая задержка, но менее ровный показ. Сам Frame Pacer остаётся активен.")
+        tvPhase=toggle(receiver,"Привязка Frame Pacer к VSync","custom_tv_phase",true,manualMode=true)
         audioTarget=tuningSlider(receiver,"Целевое заполнение аудиобуфера","audio","custom_audio_target",listOf(0)+ManualTuning.audioTargets,
             format={ if(it==0)"По умолчанию (25–40 мс)" else "$it мс" },
             description="Минимальная адаптивная цель звука. Меньше — потенциально ниже задержка, но риск треска; больше — устойчивее звук, но выше задержка. При нехватке буфер растёт до 40 мс, учитывается предел AudioTrack.")
@@ -1231,14 +1235,14 @@ class MainActivity: Activity() {
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",asyncEncoder.isChecked)
             .putExtra("encoderCap",customTuning(encoderCap,listOf(0)+ManualTuning.rates))
             .putExtra("encoderRate",customTuning(encoderRate,listOf(0)+ManualTuning.rates))
-            .putExtra("vendorLatencyMode",customTuning(vendorLatency,listOf(0,-1)))
+            .putExtra("vendorLatencyMode",customTuning(vendorLatency))
             .putExtra("encoderQp",customTuning(encoderQp,listOf(0,-1)+ManualTuning.qpValues))
             .putExtra("qpGuard",customTuning(encoderQp,listOf(0,-1)+ManualTuning.qpValues)!=ManualTuning.OFF).putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
             .putExtra("tvPacerWaitMs",customTuning(tvPacerWait,(0..FramePacer.MAX_WAIT_MS).toList()))
-            .putExtra("tvPhaseMode",customTuning(tvPhase,listOf(0,-1)))
+            .putExtra("tvPhaseMode",customTuning(tvPhase))
             .putExtra("audioTargetMs",customTuning(audioTarget,listOf(0)+ManualTuning.audioTargets))
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
             .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
