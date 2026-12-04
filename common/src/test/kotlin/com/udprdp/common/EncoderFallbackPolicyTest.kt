@@ -1,0 +1,47 @@
+package com.udprdp.common
+
+import org.junit.Assert.*
+import org.junit.Test
+import com.udprdp.common.EncoderFallbackPolicy.Step
+
+class EncoderFallbackPolicyTest {
+    @Test fun measuredScopeOnly() {
+        val p=EncoderFallbackPolicy
+        assertTrue(p.preserveVendor("c2.qti.avc.encoder","video/avc",1080,60,60f))
+        assertTrue(p.preserveVendor("c2.qti.avc.encoder","video/avc",1080,60,59.94f))
+        for(hz in listOf(null,Float.NaN,90f,120f))assertFalse(p.preserveVendor("c2.qti.avc.encoder","video/avc",1080,60,hz))
+        assertFalse(p.preserveVendor("c2.qti.hevc.encoder","video/hevc",1080,60,60f))
+        assertFalse(p.preserveVendor("c2.qti.avc.encoder","video/avc",720,60,60f))
+        assertFalse(p.preserveVendor("c2.qti.avc.encoder","video/avc",1080,30,60f))
+        assertFalse(p.preserveVendor("c2.mtk.avc.encoder","video/avc",1080,60,60f))
+    }
+    @Test fun measuredFallbackIsBoundedAndPreservesVendorFirst() {
+        val p=EncoderFallbackPolicy
+        assertEquals(Step.REDUCE_RATE_QP,p.next(true,true,true,true,false))
+        assertEquals(Step.SYNC,p.next(true,true,false,true,false))
+        assertEquals(Step.WITHOUT_VENDOR,p.next(true,true,false,false,false))
+        assertEquals(Step.REDUCE_FORMAT,p.next(true,false,false,false,false))
+        assertEquals(Step.FAIL,p.next(true,false,false,false,true))
+        assertEquals(Step.SYNC,p.next(true,false,false,true,false))
+    }
+    @Test fun allOtherConfigurationsRetainOriginalOrder() {
+        val p=EncoderFallbackPolicy
+        for(vendor in listOf(false,true))for(optional in listOf(false,true))for(async in listOf(false,true))for(reduced in listOf(false,true)) {
+            val original=when {
+                vendor->Step.WITHOUT_VENDOR
+                optional->Step.REDUCE_RATE_QP
+                async->Step.SYNC
+                !reduced->Step.REDUCE_FORMAT
+                else->Step.FAIL
+            }
+            assertEquals(original,p.next(false,vendor,optional,async,reduced))
+        }
+    }
+    @Test fun noPictureChangesOneVariableInMeasuredScope() {
+        val p=EncoderFallbackPolicy
+        assertFalse(p.disableVendorOnNoPicture(true,true,true))
+        assertTrue(p.disableVendorOnNoPicture(true,true,false))
+        assertTrue(p.disableVendorOnNoPicture(true,false,true))
+        assertTrue(p.disableVendorOnNoPicture(false,true,true))
+    }
+}

@@ -614,7 +614,10 @@ class StreamService:Service() {
             (usbSession || i.getStringExtra("transport") in listOf("native","native_smooth")) &&
             (info.name.startsWith("c2.qti.") || info.name.startsWith("c2.qcom.") || info.name.startsWith("OMX.qcom."))
         var vendorLatencyConfigured=false
+        var failedWithVendor=false
+        val preserveVendor=EncoderFallbackPolicy.preserveVendor(info.canonicalName,mime,minOf(width,height),fps,sourceRefreshHz)
         fun configureAttempt(async:Boolean,allowVendor:Boolean):MediaCodec {
+            failedWithVendor=false
             val c=MediaCodec.createByCodecName(info.name)
             var callbacks:EncoderOutput?=null
             var input:Surface?=null
@@ -643,7 +646,7 @@ class StreamService:Service() {
             } catch(e:Exception) {
                 runCatching { codecCall("release"){c.release()} }
                 callbacks?.close();input?.release()
-                if(vendorHint)vendorLatencyRejected=true
+                failedWithVendor=vendorHint
                 throw e
             } finally {
                 if(vendorHint)format.removeKey(vendorLatencyKey)
@@ -659,21 +662,23 @@ class StreamService:Service() {
                 try { return configureAttempt(async,vendor) }
                 catch(e:Exception) {
                     sessionReport?.noteEncoder("Encoder configure rejected async=$async vendor=$vendor rate=$configuredOperatingRate: ${e.message}",generation+1)
-                    when {
-                        vendor && vendorLatencyRejected -> vendor=false
-                        configuredOperatingRate>fps || qpConfigured -> {
+                    val step=EncoderFallbackPolicy.next(preserveVendor,vendor && failedWithVendor,configuredOperatingRate>fps || qpConfigured,async,reduced)
+                    sessionReport?.noteEncoder("Encoder fallback: step=$step; preferVendor=$preserveVendor; failedWithVendor=$failedWithVendor",generation+1)
+                    when(step) {
+                        EncoderFallbackPolicy.Step.WITHOUT_VENDOR -> {vendor=false;vendorLatencyRejected=true}
+                        EncoderFallbackPolicy.Step.REDUCE_RATE_QP -> {
                             configuredOperatingRate=fps
                             format.setInteger(MediaFormat.KEY_OPERATING_RATE,fps)
                             if(qpConfigured){format.removeKey(MediaFormat.KEY_VIDEO_QP_I_MIN);qpConfigured=false}
                         }
-                        async -> {async=false;asyncRejected=true}
-                        !reduced -> {
+                        EncoderFallbackPolicy.Step.SYNC -> {async=false;asyncRejected=true}
+                        EncoderFallbackPolicy.Step.REDUCE_FORMAT -> {
                             reduced=true;configuredOperatingRate=0
                             format.removeKey(MediaFormat.KEY_LOW_LATENCY);format.removeKey(MediaFormat.KEY_LATENCY)
                             format.removeKey(MediaFormat.KEY_OPERATING_RATE);format.removeKey(MediaFormat.KEY_PRIORITY)
                             format.removeKey(MediaFormat.KEY_MAX_FPS_TO_ENCODER)
                         }
-                        else -> throw e
+                        EncoderFallbackPolicy.Step.FAIL -> throw e
                     }
                 }
             }
@@ -716,7 +721,7 @@ class StreamService:Service() {
                 info.getCapabilitiesForType(mime).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_IntraRefresh)+
                 "; vendor reference keys="+referenceKeys.ifEmpty{"none"},generation)
         }
-        encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks) }
+        encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks,preserveVendor,vendorLatencyConfigured) }
     }
     // Do not feed the first picture into an encoder whose receiver is not ready yet.
     // Attach once per generation, on the projection owner thread.
@@ -772,7 +777,7 @@ class StreamService:Service() {
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int):AutoCloseable {
         override fun close(){payload.close()}
     }
-    private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?) {
+    private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean) {
         val info=MediaCodec.BufferInfo()
         val currentSpec=spec ?: return
         val configCache=CodecConfigCache(currentSpec.codec)
@@ -979,10 +984,10 @@ class StreamService:Service() {
                             wantedW==sourceW && wantedH==sourceH &&
                             firstSourceOutputGeneration!=currentSpec.generation) {
                             startupRetried=true
-                            // A vendor hint must not be re-applied on no-picture recovery.
-                            vendorLatencyRejected=true
+                            // Measured Qualcomm path: change API before removing vendor LL.
+                            if(EncoderFallbackPolicy.disableVendorOnNoPicture(preserveVendor,vendorLatencyConfigured,callbacks!=null))vendorLatencyRejected=true
                             if(callbacks!=null)asyncRejected=true
-                            sessionReport?.noteEncoder("Startup recovery: no encoder picture after capture attach; asyncFallback=${callbacks!=null}",currentSpec.generation)
+                            sessionReport?.noteEncoder("Startup recovery: no encoder picture after capture attach; asyncFallback=${callbacks!=null}; vendorRejected=$vendorLatencyRejected",currentSpec.generation)
                             runCatching { reconfigure(sourceW,sourceH,"startup_no_picture") }.onFailure { fail(it) }
                         }
                     }

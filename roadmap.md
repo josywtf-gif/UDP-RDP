@@ -197,3 +197,8 @@
 ## DIAG-FULL-016 — WAITING_FOR_TEST
 
 - One 60-minute local diagnostic: 4 isolated stages + 46 full linked stages, native localhost fault injection (diagnostic compile only), local TCP, bounded stage cadence stats. Check CI, actual modes/isolated evidence, injected counts/recovery and end-to-end report. Physical TV panel, radio, USB and system trace remain independent, no production optimization accepted. Rollback by specific commits after approval.
+
+
+## W05-CODEC-RECOVERY-001 — WAITING_FOR_TEST
+
+- Diagnostics-16 partially completed (4 isolation + 44 linked, TCP stage45 failed). Vendor-off severe stale output confirmed; preserve tested Qualcomm AVC1080p60 / physical 60Hz vendor hint during optional-rate/QP and API fallback, keep bounded vendor-off escape. Normal success path unchanged. CI and physical Wi-Fi/USB game logs pending; regular encoder output cadence still unresolved. No additional long diagnostic required. W01/W05 not PASS.
