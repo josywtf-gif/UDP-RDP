@@ -77,7 +77,7 @@ class DiagnosticsActivity:Activity() {
     private fun showMenu(){
         (menu.parent as? ViewGroup)?.removeView(menu)
         root.removeAllViews()
-        root.addView(ScrollView(this).apply{isFillViewport=true;addView(menu,ScrollView.LayoutParams(-1,-2))},FrameLayout.LayoutParams(-1,-1))
+        root.addView(ScrollView(this).apply{isFillViewport=true;addView(menu,FrameLayout.LayoutParams(-1,-2))},FrameLayout.LayoutParams(-1,-1))
     }
     private fun openReceiver(){startActivity(Intent(this,com.udprdp.receiver.MainActivity::class.java));if(tvRole)finish()}
     private fun select(value:Boolean){
