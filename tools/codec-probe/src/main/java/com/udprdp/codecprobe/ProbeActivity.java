@@ -21,11 +21,12 @@ public final class ProbeActivity extends Activity {
     private FrameLayout content;
     private LinearLayout menu;
     private GameStressView game;
+    private TextView gameHud;
     private int previousOrientation;
     private Button[] controls;
     private Button preferredFocus;
     private final android.os.Handler sourceUi=new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)closeGame();buttons();sourceUi.postDelayed(this,500);}}};
+    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)closeGame();buttons();if(gameHud!=null)updateGameHud();sourceUi.postDelayed(this,500);}}};
     private static final long SAMPLE_LIMIT=24L*1024*1024, TOTAL_LIMIT=100L*1024*1024;
     private Button local,load,save;
     private TextView report;
@@ -156,11 +157,22 @@ public final class ProbeActivity extends Activity {
         SourceGameClock.reset();
         game=new GameStressView(this);menu.setVisibility(View.GONE);
         content.addView(game,new FrameLayout.LayoutParams(-1,-1));
+        gameHud=new TextView(this);gameHud.setTextColor(0xffe6f5ea);gameHud.setTextSize(12);
+        gameHud.setTypeface(android.graphics.Typeface.MONOSPACE);gameHud.setBackgroundColor(0xb5101715);
+        int pad=(int)(8*getResources().getDisplayMetrics().density);gameHud.setPadding(pad,pad,pad,pad);
+        FrameLayout.LayoutParams hudParams=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.START);hudParams.setMargins(pad,pad,pad,pad);
+        content.addView(gameHud,hudParams);updateGameHud();
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
+    private void updateGameHud(){
+        long seconds=(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
+        String text=String.format(Locale.ROOT,"GAME30 HEAVY  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
+        if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
+    }
     private void closeGame(){
         if(game==null)return;
+        if(gameHud!=null){content.removeView(gameHud);gameHud=null;}
         content.removeView(game);game=null;menu.setVisibility(View.VISIBLE);
         getWindow().getDecorView().setSystemUiVisibility(0);setRequestedOrientation(previousOrientation);
     }

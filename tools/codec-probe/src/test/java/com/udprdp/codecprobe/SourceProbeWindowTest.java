@@ -6,7 +6,9 @@ public final class SourceProbeWindowTest {
         w.observe(1000000,990000,10,false);w.observe(1160000,1000000,20,true);w.observe(1170000,1180000,30,false);
         String s=w.snapshot(1200000,1000);has(s,"frames=3 ");has(s,"validAge=2 ");has(s,"invalidAge=1 ");has(s,"p50Us=10000 ");
         has(s,"p95Us=160000 ");has(s,"old150ms=1 ");has(s,"outputGapUs=160000 ");has(s,"bytes=60 ");has(s,"maxKeyBytes=20 ");
+        if(w.lastFps!=3.0||w.lastP95Us!=160000||w.lastP99Us!=160000||w.lastGapUs!=160000||Math.abs(w.lastMbps-0.00048)>1e-10)throw new AssertionError("HUD metrics");
         s=w.snapshot(2200000,1000);has(s,"frames=0 ");has(s,"p95Us=-1 ");has(s,"silenceUs=1030000 ");
+        if(w.lastFps!=0||w.lastP95Us!=-1||w.lastP99Us!=-1||w.lastMbps!=0)throw new AssertionError("empty HUD window");
         w.observe(2300000,1190000,1,false);has(w.snapshot(2300000,100),"outputGapUs=1130000 ");
         w.observe(2400000,1180000,1,false);has(w.snapshot(2400000,100),"backwards=1 ");
         for(int i=0;i<1100;i++)w.observe(3000000+i,2999000+i,1,false);

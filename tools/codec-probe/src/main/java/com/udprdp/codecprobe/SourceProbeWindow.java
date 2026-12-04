@@ -11,6 +11,8 @@ final class SourceProbeWindow {
     private int gap33,gap50,gap100,pts33,pts50,pts100;
     private long totalGap33,totalGap50,totalGap100,totalPts33,totalPts50,totalPts100,peakSilence;
     private int emptyWindows;
+    double lastFps,lastMbps;
+    long lastP95Us=-1,lastP99Us=-1,lastGapUs;
     void partial(){partial++;}
     void observe(long now,long pts,int size,boolean key){
         frames++;bytes+=size;
@@ -33,6 +35,8 @@ final class SourceProbeWindow {
     private long p(int percentile){return n==0?-1:ages[(int)Math.ceil(n*percentile/100.0)-1];}
     String snapshot(long now,long dt){
         Arrays.sort(ages,0,n);
+        lastFps=dt>0?1000.0*frames/dt:0;lastMbps=dt>0?bytes*0.008/dt:0;
+        lastP95Us=p(95);lastP99Us=p(99);lastGapUs=gap;
         long silence=prevOut>0?Math.max(0,now-prevOut):-1;
         String s="dtMs="+dt+" frames="+frames+" validAge="+valid+" sampledAge="+n+" invalidAge="+invalid+
             " p50Us="+p(50)+" p95Us="+p(95)+" p99Us="+p(99)+" maxUs="+(valid>0?max:-1)+

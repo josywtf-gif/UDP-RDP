@@ -15,7 +15,7 @@ import java.util.Arrays;
 public final class SourceProbeService extends Service {
     static final String STOP="com.udprdp.codecprobe.STOP_SOURCE";
     static volatile boolean running;
-    static volatile String status="Готов к тесту";
+    static volatile String status="Готов к тесту",hud="Подготовка";
     private HandlerThread thread;
     private Handler h;
     private MediaProjection projection;
@@ -58,7 +58,7 @@ public final class SourceProbeService extends Service {
                 .setContentTitle("UDP-RDP: тест задержки").setContentText("3D-стресс-тест 30 минут. Не сворачивайте приложение.")
                 .setOngoing(true).setContentIntent(open).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Остановить",stop).build()).build();
             startForeground(61,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            running=true;status="Подготовка "+profile.id;
+            running=true;status="Подготовка "+profile.id;hud="Подготовка";
             thread=new HandlerThread("source-probe",android.os.Process.THREAD_PRIORITY_DISPLAY);thread.start();h=new Handler(thread.getLooper());
             h.post(()->begin(permission));
         }catch(Exception e){android.util.Log.e("SourceProbe","start failed",e);status="FAILED "+e;running=false;stopSelf();}
@@ -68,10 +68,10 @@ public final class SourceProbeService extends Service {
         try{
             File dir=new File(getFilesDir(),"source-reports");
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("report directory");
-            out=new PrintWriter(new BufferedWriter(new FileWriter(new File(dir,"source-game30-"+System.currentTimeMillis()+".txt"))));
+            out=new PrintWriter(new BufferedWriter(new FileWriter(new File(dir,"source-game30-heavy-"+System.currentTimeMillis()+".txt"))));
             width=profile.width();height=profile.height();
             dpi=getResources().getDisplayMetrics().densityDpi;
-            note("W05-DIAG-006 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile=game30 duration="+DURATION+" size="+width+"x"+height+" dpi="+dpi);
+            note("W05-DIAG-007 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile=game30 duration="+DURATION+" size="+width+"x"+height+" dpi="+dpi);
             note("PTS age assumes nanoTime clock as in sender; includes capture/encode/callback. No saved pixels or source recovery. Canvas fixed within each stage; use landscape.");
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,permission);
             if(projection==null)throw new IllegalStateException("MediaProjection unavailable");
@@ -85,7 +85,7 @@ public final class SourceProbeService extends Service {
             },h);
             if(display==null)throw new IllegalStateException("VirtualDisplay unavailable");
             start=last=SystemClock.elapsedRealtime();
-            suiteStart=start;SourceGameClock.begin(start);note("WORKLOAD game3d-v1 GLES2 repeat90s native viewport; submitted frames, not physical presentation; cpuOneCorePct includes renderer; GPU utilization not measured");noteStage();
+            suiteStart=start;SourceGameClock.begin(start);note("WORKLOAD game3d-v2-heavy GLES2 repeat90s native viewport; 56 vehicles, detailed geometry, 1024 texture, six dynamic lights, blended particles; submitted frames, not physical presentation; cpuOneCorePct includes renderer; GPU utilization not measured");noteStage();
             display.setSurface(input);
             note("ATTACHED virtualHz="+display.getDisplay().getRefreshRate()+" attachElapsedMs="+(SystemClock.elapsedRealtime()-start));
             h.postDelayed(tick,1000);if(profile==SourceProbeProfile.SYNC)h.post(poll);
@@ -186,26 +186,39 @@ public final class SourceProbeService extends Service {
             autoTick(now,hz,thermal);
         }catch(Exception e){finish("FAILED metrics "+e);}
     }};
-    private void noteStage(){
+    private int batteryTemp(){
         Intent battery=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        int batteryTemp=battery==null?Integer.MIN_VALUE:battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE);
+        return battery==null?Integer.MIN_VALUE:battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE);
+    }
+    private void noteStage(){
+        int batteryTemp=batteryTemp();
         note("STAGE_BEGIN index="+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" profile="+profile.id+" size="+width+"x"+height+" targetFps="+profile.fps()+" batteryTempDeciC="+batteryTemp+" suiteMs="+(SystemClock.elapsedRealtime()-suiteStart));
     }
     private void autoTick(long now,float hz,int thermal) throws Exception {
         long end=SourceProbeProfile.slotEnd(suiteStart,stage);
         long warm=SourceProbeProfile.warmupEnd(suiteStart,stage);
-        status="Автотест "+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" "+profile.id+": "+Math.min(DURATION,(now-suiteStart)/1000)+"/"+DURATION+" с";
+        status="Этап "+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" · "+profile.id;
+        int temp=batteryTemp();
+        String state=skipped?"Пропущен":measuring?"Измерение":"Прогрев";
+        String environment=String.format(java.util.Locale.ROOT,"%s | %dx%d @ %d | экран %.0f Hz\nБатарея %s | thermal %d",state,width,height,profile.fps(),hz,temp==Integer.MIN_VALUE?"—":String.format(java.util.Locale.ROOT,"%.1f °C",temp/10.0),thermal);
+        if(!measuring||skipped)hud=environment;
         if(!skipped&&!measuring&&now>=warm){
             if(now>=end)throw new IllegalStateException("Stage missed measurement window");
             if(!SourceGameClock.hasFrames())throw new IllegalStateException("No 3D frames during warmup");
-            note("SCENE_VIEWPORT "+SourceGameClock.viewport);
+            note("SCENE_VIEWPORT "+SourceGameClock.viewport+" renderer="+SourceGameClock.renderer);
             note("WARMUP_END suiteMs="+(now-suiteStart)+" "+window.snapshot(System.nanoTime()/1000,now-last)+" "+SourceGameClock.drain(now-last));
             window=new SourceProbeWindow();last=now;lastCpuMs=android.os.Process.getElapsedCpuTime();measuring=true;
             note("MEASURE_BEGIN profile="+profile.id+" suiteMs="+(now-suiteStart));
         }else if(!skipped&&measuring&&now>last){
             long cpu=android.os.Process.getElapsedCpuTime();
-            note("tMs="+(now-start)+" suiteMs="+(now-suiteStart)+" physicalHz="+hz+" thermal="+thermal+
-                " cpuOneCorePct="+(100.0*(cpu-lastCpuMs)/(now-last))+" "+window.snapshot(System.nanoTime()/1000,now-last)+" "+SourceGameClock.drain(now-last));
+            double cpuPct=100.0*(cpu-lastCpuMs)/(now-last);
+            String capture=window.snapshot(System.nanoTime()/1000,now-last),scene=SourceGameClock.drain(now-last);
+            int draws=SourceGameClock.drawCalls,tris=SourceGameClock.triangles;
+            note("tMs="+(now-start)+" suiteMs="+(now-suiteStart)+" physicalHz="+hz+" thermal="+thermal+" batteryTempDeciC="+temp+
+                " cpuOneCorePct="+cpuPct+" "+capture+" "+scene+" sceneDrawCalls="+draws+" sceneTriangles="+tris);
+            String age95=window.lastP95Us<0?"—":String.format(java.util.Locale.ROOT,"%.1f",window.lastP95Us/1000.0);
+            String age99=window.lastP99Us<0?"—":String.format(java.util.Locale.ROOT,"%.1f",window.lastP99Us/1000.0);
+            hud=environment+String.format(java.util.Locale.ROOT,"\n3D submit %.1f FPS | пауза %.1f ms | %,d tri\n%s %.1f FPS | %.2f Mbps | gap %.1f ms\nВозраст P95/P99 %s/%s ms | CPU %.0f%% ядра",SourceGameClock.lastFps,SourceGameClock.lastGapUs/1000.0,tris,profile==SourceProbeProfile.CAPTURE_ONLY?"Захват":"Кодер",window.lastFps,window.lastMbps,window.lastGapUs/1000.0,age95,age99,cpuPct);
             lastCpuMs=cpu;
             last=now;
         }
@@ -220,6 +233,7 @@ public final class SourceProbeService extends Service {
             releaseConsumer();
             window=new SourceProbeWindow();
             profile=SourceProbeProfile.autoStage(stage);
+            status="Этап "+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" · "+profile.id;hud="Прогрев";
             int nextWidth=profile.width(),nextHeight=profile.height();
             if(width!=nextWidth||height!=nextHeight){
                 width=nextWidth;height=nextHeight;display.resize(width,height,dpi);

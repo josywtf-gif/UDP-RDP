@@ -25,24 +25,36 @@ final class GameStressView extends GLSurfaceView {
             "attribute vec3 aPos; attribute vec3 aNormal; attribute vec2 aUv;"+
             "uniform mat4 uVp; uniform vec3 uCenter,uScale;"+
             "varying mediump vec3 vWorld,vNormal; varying mediump vec2 vUv;"+
-            "void main(){vWorld=aPos*uScale+uCenter;vNormal=aNormal;vUv=aUv;gl_Position=uVp*vec4(vWorld,1.0);}";
+            "void main(){vWorld=aPos*uScale+uCenter;vNormal=normalize(aNormal/uScale);vUv=aUv;gl_Position=uVp*vec4(vWorld,1.0);}";
         private static final String FRAGMENT=
-            "precision mediump float; varying mediump vec3 vWorld,vNormal; varying mediump vec2 vUv;"+
-            "uniform vec3 uColor,uEye; uniform float uTime; uniform sampler2D uTex;"+
+            "#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n"+
+            "varying mediump vec3 vWorld,vNormal; varying mediump vec2 vUv;"+
+            "uniform vec3 uColor,uEye; uniform float uTime,uAlpha; uniform sampler2D uTex;"+
             "void main(){vec3 n=normalize(vNormal);vec3 eye=normalize(uEye-vWorld);"+
             "vec2 uv=vUv*vec2(3.0,4.0);vec3 tex=texture2D(uTex,uv).rgb;"+
             "vec3 detail=texture2D(uTex,uv*2.7).rgb;"+
+            "float bump=texture2D(uTex,uv+vec2(0.002,0.0)).r-texture2D(uTex,uv-vec2(0.002,0.0)).r;"+
+            "n=normalize(n+vec3(bump*0.42,0.0,bump*0.32));"+
             "vec3 albedo=uColor*(0.35+0.65*tex)*(0.65+0.35*detail);"+
             "vec3 sun=normalize(vec3(-0.45,0.8,0.3));float lit=0.28+0.85*max(dot(n,sun),0.0);"+
             "vec3 light=vec3(6.0*sin(uTime*0.8),3.0,-12.0+8.0*cos(uTime*0.6))-vWorld;"+
             "float d=max(length(light),0.1);vec3 l=light/d;"+
             "float spec=pow(max(dot(n,normalize(l+eye)),0.0),24.0);"+
             "vec3 c=albedo*lit+(albedo*max(dot(n,l),0.0)+vec3(spec))*vec3(1.0,0.72,0.35)*15.0/(1.0+d*d);"+
+            "for(int i=0;i<5;i++){float k=float(i);vec3 p=vec3(11.0*sin(uTime*0.23+k*2.1),2.5+k*0.4,-8.0-k*23.0+9.0*cos(uTime*0.4+k))-vWorld;"+
+            "float r=max(length(p),0.1);vec3 dir=p/r;float diffuse=max(dot(n,dir),0.0);"+
+            "float gloss=pow(max(dot(n,normalize(dir+eye)),0.0),18.0+20.0*detail.r);"+
+            "vec3 hue=vec3(0.5+0.5*sin(k+1.0),0.55+0.45*cos(k),0.8);"+
+            "c+=(albedo*diffuse+vec3(gloss)*0.55)*hue*22.0/(1.0+r*r);}"+
+            "float fresnel=pow(1.0-max(dot(n,eye),0.0),4.0);"+
+            "c+=vec3(0.12,0.19,0.29)*fresnel*(0.35+detail.r);"+
             "float fog=clamp(length(vWorld-uEye)/155.0,0.0,0.85);"+
-            "gl_FragColor=vec4(mix(c,vec3(0.13,0.20,0.29),fog),1.0);}";
+            "gl_FragColor=vec4(mix(c,vec3(0.13,0.20,0.29),fog),uAlpha);}";
+        private static final int CUBE_VERTICES=36, ROUND_LAT=16, ROUND_LON=24, ROUND_VERTICES=ROUND_LAT*ROUND_LON*6;
         private final FloatBuffer vertices=mesh();
+        private int drawCalls,triangles;
         private final float[] projection=new float[16],view=new float[16],vp=new float[16];
-        private int program,pos,normal,uv,center,scale,color,eye,time,matrix;
+        private int program,pos,normal,uv,center,scale,color,eye,time,matrix,alpha;
         private boolean ready;
         @Override public void onSurfaceCreated(GL10 unused,EGLConfig config){
             try{
@@ -54,27 +66,34 @@ final class GameStressView extends GLSurfaceView {
                 GLES20.glDeleteShader(v);GLES20.glDeleteShader(f);
                 GLES20.glUseProgram(program);
                 pos=GLES20.glGetAttribLocation(program,"aPos");normal=GLES20.glGetAttribLocation(program,"aNormal");uv=GLES20.glGetAttribLocation(program,"aUv");
-                center=uniform("uCenter");scale=uniform("uScale");color=uniform("uColor");eye=uniform("uEye");time=uniform("uTime");matrix=uniform("uVp");
-                vertices.position(0);GLES20.glVertexAttribPointer(pos,3,GLES20.GL_FLOAT,false,32,vertices);
-                vertices.position(3);GLES20.glVertexAttribPointer(normal,3,GLES20.GL_FLOAT,false,32,vertices);
-                vertices.position(6);GLES20.glVertexAttribPointer(uv,2,GLES20.GL_FLOAT,false,32,vertices);
+                center=uniform("uCenter");scale=uniform("uScale");color=uniform("uColor");eye=uniform("uEye");time=uniform("uTime");matrix=uniform("uVp");alpha=uniform("uAlpha");
+                int[] vbo=new int[1];GLES20.glGenBuffers(1,vbo,0);
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER,vbo[0]);
+                vertices.position(0);GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER,vertices.remaining()*4,vertices,GLES20.GL_STATIC_DRAW);
+                GLES20.glVertexAttribPointer(pos,3,GLES20.GL_FLOAT,false,32,0);
+                GLES20.glVertexAttribPointer(normal,3,GLES20.GL_FLOAT,false,32,12);
+                GLES20.glVertexAttribPointer(uv,2,GLES20.GL_FLOAT,false,32,24);
                 GLES20.glEnableVertexAttribArray(pos);GLES20.glEnableVertexAttribArray(normal);GLES20.glEnableVertexAttribArray(uv);
                 int[] texture=new int[1];GLES20.glGenTextures(1,texture,0);
                 GLES20.glActiveTexture(GLES20.GL_TEXTURE0);GLES20.glBindTexture(GLES20.GL_TEXTURE_2D,texture[0]);
-                ByteBuffer pixels=ByteBuffer.allocateDirect(256*256*4);int seed=17;
-                for(int y=0;y<256;y++)for(int x=0;x<256;x++){
+                final int texSize=1024;
+                ByteBuffer pixels=ByteBuffer.allocateDirect(texSize*texSize*4);int seed=17;
+                for(int y=0;y<texSize;y++)for(int x=0;x<texSize;x++){
                     seed=seed*1664525+1013904223;int noise=(seed>>>26)&63;
-                    boolean window=x%32>4&&x%32<27&&y%32>5&&y%32<25;
-                    int c=(window?135:68)+noise;
+                    boolean window=x%128>12&&x%128<112&&y%128>16&&y%128<104;
+                    int grain=((x*7+y*11)^(x*y))&31;
+                    int c=(window?125:48)+noise+grain;
                     pixels.put((byte)c).put((byte)(c*9/10)).put((byte)Math.min(255,c+18)).put((byte)255);
                 }
                 pixels.flip();
-                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D,0,GLES20.GL_RGBA,256,256,0,GLES20.GL_RGBA,GLES20.GL_UNSIGNED_BYTE,pixels);
+                GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D,0,GLES20.GL_RGBA,texSize,texSize,0,GLES20.GL_RGBA,GLES20.GL_UNSIGNED_BYTE,pixels);
                 GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D);
                 GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MIN_FILTER,GLES20.GL_LINEAR_MIPMAP_LINEAR);
                 GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D,GLES20.GL_TEXTURE_MAG_FILTER,GLES20.GL_LINEAR);
                 GLES20.glUniform1i(uniform("uTex"),0);
                 GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+                GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA,GLES20.GL_ONE_MINUS_SRC_ALPHA);
+                SourceGameClock.renderer=GLES20.glGetString(GLES20.GL_RENDERER);
                 GLES20.glClearColor(0.13f,0.20f,0.29f,1f);
                 if(GLES20.glGetError()!=GLES20.GL_NO_ERROR)throw new IllegalStateException("GL initialization");
                 ready=true;
@@ -95,15 +114,17 @@ final class GameStressView extends GLSurfaceView {
             if(!ready)return;
             try{
                 float t=SourceGameClock.phaseMs(SystemClock.elapsedRealtime())/1000f;
-                float ex=2.0f*(float)Math.sin(t*0.53),ey=2.7f+0.25f*(float)Math.sin(t*1.7);
-                Matrix.setLookAtM(view,0,ex,ey,4,ex+3f*(float)Math.sin(t*0.9),1.8f,-19,0,1,0);
+                float ex=3.0f*(float)Math.sin(t*0.53),ey=3.1f+0.65f*(float)Math.sin(t*1.7);
+                Matrix.setLookAtM(view,0,ex,ey,4,ex+9f*(float)Math.sin(t*0.9),1.6f,-19,0,1,0);
                 Matrix.multiplyMM(vp,0,projection,0,view,0);
+                drawCalls=triangles=0;
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT|GLES20.GL_DEPTH_BUFFER_BIT);
+                GLES20.glUniform1f(alpha,1f);
                 GLES20.glUniformMatrix4fv(matrix,1,false,vp,0);GLES20.glUniform3f(eye,ex,ey,4);GLES20.glUniform1f(time,t);
-                float travel=t*13f;
+                float travel=t*19f+12f*(float)Math.sin(t*0.65);
                 box(0,-0.3f,-75,45,0.3f,95,0.24f,0.27f,0.31f);
-                for(int i=0;i<20;i++){
-                    float z=12f-((i*9f+travel)%180f);
+                for(int i=0;i<24;i++){
+                    float z=12f-((i*7.5f+travel)%180f);
                     box(0,0.015f,z,0.095f,0.015f,1.7f,0.93f,0.78f,0.30f);
                     for(int side=-1;side<=1;side+=2){
                         float x=side*12f,h=3.5f+((i*17+(side+1)*7)%11)*0.85f;
@@ -113,34 +134,68 @@ final class GameStressView extends GLSurfaceView {
                         box(side*6.8f,1.9f,z,0.12f,1.9f,0.12f,0.42f,0.44f,0.48f);
                         box(side*6.8f,3.9f,z,0.42f,0.13f,0.3f,1f,0.81f,0.4f);
                         box(side*8f,0.19f,z,1.1f,0.19f,4.5f,0.48f,0.49f,0.51f);
+                        // Detailed facades, balconies and street vegetation.
+                        for(int floor=1;floor<=4;floor++){
+                            box(x-side*4.15f,h*floor*0.4f,z,0.20f,0.12f,3.8f,0.73f,0.71f,0.64f);
+                            for(int pane=-1;pane<=1;pane++)box(x-side*4.23f,h*floor*0.4f+0.5f,z+pane*2.1f,0.08f,0.44f,0.65f,0.29f,0.52f,0.74f);
+                        }
+                        box(side*9.5f,1.35f,z+2f,0.17f,1.35f,0.17f,0.34f,0.23f,0.16f);
+                        for(int leaf=0;leaf<3;leaf++)round(side*9.5f+(leaf-1)*0.55f+0.12f*(float)Math.sin(t+i),2.8f+leaf*0.45f,z+2f,1.15f,1.4f,1.1f,0.17f,0.45f+leaf*0.08f,0.22f);
                     }
                 }
                 // Independent moving vehicles: update transforms, multiple meshes per vehicle.
-                for(int i=0;i<28;i++){
-                    float z=10f-((i*5.9f+t*(4f+(i%5)*2f))%165f);
+                for(int i=0;i<56;i++){
+                    float z=10f-((i*3.1f+t*(5f+(i%5)*2f))%174f);
                     float x=(i%2==0?-1:1)*(2.2f+(i%3)*1.3f)+0.4f*(float)Math.sin(t*1.4+i);
                     float red=0.25f+(i%4)*0.19f,blue=0.84f-(i%4)*0.17f;
                     box(x,0.65f,z,0.86f,0.37f,1.7f,red,0.48f,blue);
                     box(x,1.12f,z-0.18f,0.69f,0.32f,0.95f,0.28f,0.55f,0.76f);
                     for(int k=-1;k<=1;k+=2)for(int j=-1;j<=1;j+=2)
-                        box(x+k*0.78f,0.33f,z+j*1.13f,0.22f,0.31f,0.34f,0.12f,0.13f,0.15f);
+                        round(x+k*0.78f,0.33f,z+j*1.13f,0.22f,0.34f,0.34f,0.12f,0.13f,0.15f);
                     box(x,0.72f,z+1.71f,0.68f,0.10f,0.025f,1f,0.18f,0.12f);
                 }
+                // Animated transparent rain/dust: additional fill-rate and blending workload.
+                GLES20.glEnable(GLES20.GL_BLEND);GLES20.glDepthMask(false);GLES20.glUniform1f(alpha,0.28f);
+                for(int i=0;i<160;i++){
+                    float x=(i*37%113-56)*0.23f+(float)Math.sin(t+i)*0.12f;
+                    float y=7.35f-((i*19%71)*0.1f+t*(3f+i%3))%7.1f;
+                    float z=3f-((i*23%193)*0.22f+t*4f)%42.5f;
+                    box(x,y,z,0.025f,0.24f,0.025f,0.62f,0.77f,0.92f);
+                }
+                GLES20.glUniform1f(alpha,0.15f);
+                for(int i=0;i<16;i++)round((i%4-1.5f)*2.5f,0.6f+(float)Math.sin(t+i)*0.2f,-4f-((i*3.7f+t*3f)%52f),1.6f,0.55f,1.2f,0.53f,0.58f,0.64f);
+                GLES20.glDepthMask(true);GLES20.glDisable(GLES20.GL_BLEND);GLES20.glUniform1f(alpha,1f);
+                SourceGameClock.drawCalls=drawCalls;SourceGameClock.triangles=triangles;
                 SourceGameClock.frame(System.nanoTime());
             }catch(RuntimeException e){ready=false;SourceGameClock.failure=e.toString();}
         }
         private void box(float x,float y,float z,float sx,float sy,float sz,float r,float g,float b){
+            draw(0,CUBE_VERTICES,x,y,z,sx,sy,sz,r,g,b);
+        }
+        private void round(float x,float y,float z,float sx,float sy,float sz,float r,float g,float b){
+            draw(CUBE_VERTICES,ROUND_VERTICES,x,y,z,sx,sy,sz,r,g,b);
+        }
+        private void draw(int first,int count,float x,float y,float z,float sx,float sy,float sz,float r,float g,float b){
             GLES20.glUniform3f(center,x,y,z);GLES20.glUniform3f(scale,sx,sy,sz);GLES20.glUniform3f(color,r,g,b);
-            GLES20.glDrawArrays(GLES20.GL_TRIANGLES,0,36);
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES,first,count);drawCalls++;triangles+=count/3;
         }
         private static FloatBuffer mesh(){
             float[][] p={{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
             int[][] faces={{0,1,2,3},{4,5,6,7},{0,4,7,3},{1,5,6,2},{0,1,5,4},{3,2,6,7}};
             float[][] n={{0,0,-1},{0,0,1},{-1,0,0},{1,0,0},{0,-1,0},{0,1,0}};
             int[] triangles={0,1,2,0,2,3};float[][] tex={{0,0},{1,0},{1,1},{0,1}};
-            FloatBuffer out=ByteBuffer.allocateDirect(36*8*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            FloatBuffer out=ByteBuffer.allocateDirect((CUBE_VERTICES+ROUND_VERTICES)*8*4).order(ByteOrder.nativeOrder()).asFloatBuffer();
             for(int f=0;f<6;f++)for(int corner:triangles)out.put(p[faces[f][corner]]).put(n[f]).put(tex[corner]);
+            for(int lat=0;lat<ROUND_LAT;lat++)for(int lon=0;lon<ROUND_LON;lon++){
+                sphereVertex(out,lat,lon);sphereVertex(out,lat+1,lon);sphereVertex(out,lat+1,lon+1);
+                sphereVertex(out,lat,lon);sphereVertex(out,lat+1,lon+1);sphereVertex(out,lat,lon+1);
+            }
             out.flip();return out;
+        }
+        private static void sphereVertex(FloatBuffer out,int lat,int lon){
+            double a=Math.PI*lat/ROUND_LAT,b=2*Math.PI*lon/ROUND_LON;
+            float x=(float)(Math.sin(a)*Math.cos(b)),y=(float)Math.cos(a),z=(float)(Math.sin(a)*Math.sin(b));
+            out.put(x).put(y).put(z).put(x).put(y).put(z).put(lon/(float)ROUND_LON).put(lat/(float)ROUND_LAT);
         }
     }
 }
