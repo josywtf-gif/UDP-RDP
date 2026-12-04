@@ -2,6 +2,41 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class FramePacerTest {
+    @Test fun fourteenMillisecondGameCapDoesNotWaitForOutOfBudgetVsync() {
+        val baseline=FramePacer(60,60f)
+        val candidate=FramePacer(60,60f,14_000_000L)
+        val now=1_010_000_000L
+        val vsync=now-1_000_000L
+        val pts=1_000_000L
+        val original=baseline.target(now,pts,vsync,true)
+        val bounded=candidate.target(now,pts,vsync,true)
+        assertTrue(original>now+14_000_000L)
+        assertTrue(baseline.lastAligned)
+        assertTrue(bounded in now..now+14_000_000L)
+        assertFalse(candidate.lastAligned)
+        assertEquals(now+20_000_000L,candidate.target(now+20_000_000L,pts+16_667L,vsync+16_666_666L,true,late=true))
+    }
+    @Test fun fourteenMillisecondGameCapRespectsTighterAgeBudgetAndLearnsCadence() {
+        for(hz in listOf(59.94f,60f)) {
+            val p=FramePacer(60,hz,14_000_000L)
+            val period=(1_000_000_000.0/hz).toLong()
+            var previous=0L
+            var aligned=0
+            repeat(180) { i ->
+                val pts=1_000_000L+i*16_667L
+                val now=pts*1000+12_000_000L+(i%3)*1_000_000L
+                val phase=now/period*period
+                val limit=if(i%7==0)6_000_000L else 14_000_000L
+                val due=p.target(now,pts,phase,true,remainingNs=limit)
+                assertTrue(due in now..now+limit)
+                assertTrue(due>=previous)
+                if(p.lastAligned){aligned++;assertEquals(0L,(due-phase)%period)}
+                previous=due
+            }
+            assertTrue(aligned>0)
+            assertEquals(60f,p.estimatedFps,0.1f)
+        }
+    }
     @Test fun gamingBudgetSmoothsSixtyFpsWithoutExtraBuffer(){
         val p=FramePacer(60,60f,5_000_000L)
         var previous=0L

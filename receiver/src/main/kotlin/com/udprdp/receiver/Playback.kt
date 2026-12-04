@@ -301,7 +301,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
                 val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
-                val pacer=FramePacer(spec.fps,refreshRate)
+                // Trial: shorten only the existing low-latency 60 FPS game pacing budget.
+                val pacer=FramePacer(spec.fps,refreshRate,maxPacingNs=if(gamingPace && spec.fps==60)14_000_000L else 17_000_000L)
 
                  val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1

@@ -222,3 +222,7 @@
 ## DISPLAY-60HZ-NOTICE-002 — WAITING_FOR_TEST
 
 - Manual 60 Hz recommendation for 60 FPS, in existing display section. No automatic refresh control; visual inspection and CI pending. No effect claimed on runtime.
+
+## W06-GAME-PACER14-001 — WAITING_FOR_TEST
+
+- User-authorized local 60 FPS low-latency game pacing trial, control v1.0.212; evidence: interval Pacer wait P95 exceeds 14 ms in 185/234 Wi-Fi and 299/405 USB windows. Pass existing 14ms cap only in native RTP/RS/TCP 60 FPS game mode; other modes unchanged. Existing algorithm and age budget unchanged. CI and matched game A/B required, compare latency and cadence/VSync/drop/audio, no regression. Physical latency NOT_MEASURED. No 12ms/decoder tuning before acceptance; W01/W05/W06 not PASS. See changelog.
