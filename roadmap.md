@@ -92,6 +92,7 @@
 
 ### W05-DIAG — предварительная диагностика источника без изменения рабочего пути
 
+- W05-DIAG-010-FIX1 WAITING_FOR_TEST: diagnostic CI 47315251836 failed due to misspelled MediaCodec.CodeException; corrected exception type only; main CI 47315251902 success. New CI pending.
 - W05-DIAG-010 WAITING_FOR_TEST: manual physical 60 Hz only; EXTREME ~5× HEAVY, 45 stages / 47 min nominal, no cooling slots by user instruction, sampled Hz stop, per-stage checkpoint/resume, interleaved reference, provisional CAP/rate repeats, 3-min final. W05-DIAG-009 CI PASS, physical partial: 9/64, all actual 120 Hz, battery stop 45.1 C, no valid 60 Hz measurements. Production unchanged; other parameters require offline comparison and real A/B.
 - W05-DIAG-009 WAITING_FOR_TEST: QUALCOMM96 ULTRA, 64×90 s, два блока 60/120 Гц, целевой Qualcomm c2.qti. Расширенный источник, CAP/rate/LL/priority/QP/IDR/bitrate/codec/размер/30 FPS/sync/capture-only/request-key, stage P50/95/99 histogram, нагрузка ~10× по отправляемым треугольникам, батарея/thermal stop. W05-FPS-001 CI success, физическая A/B остаётся открытой. Рабочее ядро не изменено.
 

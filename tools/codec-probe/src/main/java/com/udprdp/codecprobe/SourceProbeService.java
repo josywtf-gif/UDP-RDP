@@ -330,7 +330,7 @@ public final class SourceProbeService extends Service {
             if(profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
             display.setSurface(null);releaseConsumer();skipped=true;start=0;unsupported++;note("UNSUPPORTED profile="+profile.id+" "+e.getMessage());
             stageOrigin=SystemClock.elapsedRealtime();SourceGameClock.begin(stageOrigin,stage);
-        }catch(IllegalArgumentException|MediaCodec.CodeException e){
+        }catch(IllegalArgumentException|MediaCodec.CodecException e){
             if(profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
             display.setSurface(null);releaseConsumer();skipped=true;start=0;failed++;note("FAILED_START profile="+profile.id+" "+e);
             stageOrigin=SystemClock.elapsedRealtime();SourceGameClock.begin(stageOrigin,stage);
