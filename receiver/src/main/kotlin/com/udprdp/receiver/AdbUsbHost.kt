@@ -4,6 +4,7 @@ import android.content.Context
 import android.hardware.usb.*
 import android.util.AtomicFile
 import android.util.Base64
+import com.udprdp.common.UsbTunnel
 import java.io.*
 import java.math.BigInteger
 import java.nio.ByteBuffer
@@ -59,6 +60,12 @@ internal class AdbUsbHost(
     private val closed = AtomicBoolean(false)
     val alive get() = !closed.get()
     private val writeLock = Any()
+    private val lockTiming=UsbTunnel.Timing()
+    private val outTiming=UsbTunnel.Timing()
+    private val payloadTiming=UsbTunnel.Timing()
+    private val videoAckTiming=UsbTunnel.Timing()
+    fun timingSnapshot():String =
+        "adbLockPeakUs=${lockTiming.takePeakUs()}; adbOutPeakUs=${outTiming.takePeakUs()}; adbOutActiveUs=${outTiming.activeUs()}; videoPayloadPeakUs=${payloadTiming.takePeakUs()}; videoOkayPeakUs=${videoAckTiming.takePeakUs()}; maxData=$maxData"
     private val txHeader=ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
     private val emptyPayload=ByteArray(0)
     private val rxHeader=ByteArray(24)
@@ -69,11 +76,14 @@ internal class AdbUsbHost(
 
     private fun checksum(data: ByteArray): Int = data.sumOf { it.toInt() and 255 }
     private fun send(cmd: Int, a: Int, b: Int, data: ByteArray = emptyPayload) {
+        val lockStart=System.nanoTime()
         synchronized(writeLock) {
+            lockTiming.recordSince(lockStart)
             check(alive)
             txHeader.clear()
             val h = txHeader.putInt(cmd).putInt(a).putInt(b).putInt(data.size)
                 .putInt(if(version>=0x01000001)0 else checksum(data)).putInt(cmd.inv()).array()
+            outTiming.begin()
             try {
                 writeUsb(h)
                 if (data.isNotEmpty()) {
@@ -84,6 +94,7 @@ internal class AdbUsbHost(
                         throw IOException("USB ZLP failed")
                 }
             } catch (e: Exception) { close(); throw e }
+            finally { outTiming.end() }
         }
     }
 
@@ -116,7 +127,11 @@ internal class AdbUsbHost(
         val b = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
         val cmd = b.int; val a = b.int; val id = b.int; val size = b.int; val crc = b.int; val magic = b.int
         if (magic != cmd.inv() || size !in 0..MAX) throw IOException("Invalid ADB header")
-        val data = if (size == 0) emptyPayload else requireNotNull(readUsb(size, false))
+        val videoPayload=cmd==WRTE && streams[id]?.port==UsbTunnel.VIDEO
+        val payloadStart=if(videoPayload)System.nanoTime() else 0L
+        val data = try {
+            if (size == 0) emptyPayload else requireNotNull(readUsb(size, false))
+        } finally { if(videoPayload)payloadTiming.recordSince(payloadStart) }
         if (version == 0x01000000 && cmd != CNXN && !(cmd == AUTH && crc == 0 && VERSION >= 0x01000001) && crc != checksum(data)) throw IOException("ADB checksum mismatch")
         return Packet(cmd, a, id, data)
     }
@@ -191,7 +206,7 @@ internal class AdbUsbHost(
     fun open(port: Int): Stream {
         require(port in 50004..50006)
         val local = nextId.incrementAndGet()
-        val s = Stream(local)
+        val s = Stream(local,port)
         streams[local] = s
         try {
             send(OPEN, local, 0, ("tcp:" + port + "\u0000").toByteArray(Charsets.UTF_8))
@@ -226,7 +241,7 @@ internal class AdbUsbHost(
         } finally { close() }
     }
 
-    inner class Stream(private val local: Int) : Closeable {
+    inner class Stream(private val local: Int, val port:Int) : Closeable {
         @Volatile internal var remote = 0
         internal val opened = CountDownLatch(1)
         internal val ack = Semaphore(0)
@@ -250,7 +265,12 @@ internal class AdbUsbHost(
                     if(!alive && incoming.isEmpty())return false
                     chunk=incoming.poll(250,TimeUnit.MILLISECONDS) ?: continue
                     at=0
-                    if(alive)send(OKAY,local,remote)
+                    if(alive) {
+                        val video=port==UsbTunnel.VIDEO
+                        val start=if(video)System.nanoTime() else 0L
+                        try { send(OKAY,local,remote) }
+                        finally { if(video)videoAckTiming.recordSince(start) }
+                    }
                 }
                 return true
             }

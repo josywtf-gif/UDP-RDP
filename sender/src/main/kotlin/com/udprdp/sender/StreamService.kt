@@ -895,6 +895,9 @@ class StreamService:Service() {
                                 1->"deadline";2->"connect";3->"header";4->"body";else->"unknown"
                             }
                             sessionReport?.noteEncoder("TcpSendFailure: stage=$stage; error=${stats?.getOrNull(28) ?: 0L}; id=$id; key=$key; bytes=${unit.payload.size}; ageUs=$queueUs; budgetUs=$remaining; elapsedUs=$sendUs; discarded=$discarded",currentSpec.generation)
+                            if(usbTcp)UsbSenderBridge.videoTiming()?.let {
+                                sessionReport?.noteEncoder("USB sender bridge: failureId=$id; $it",currentSpec.generation)
+                            }
                         }
                         sourceDrops.addAndGet(discarded)
                         continue
@@ -1301,6 +1304,7 @@ class StreamService:Service() {
                             .put(if(current.isNativeUdp) fecLevel else 0)
                         sessionReport?.noteSender(current.generation,ageWindow.snapshot(),clockRttUs.takeIf { it!=Long.MAX_VALUE },getSystemService(PowerManager::class.java)?.currentThermalStatus)
                         if(sessionReport!=null) {
+                        if(usbSession)UsbSenderBridge.videoTiming()?.let { sessionReport?.noteEncoder("USB sender bridge: $it",current.generation) }
                         @Suppress("DEPRECATION")
                         val wifi=runCatching { getSystemService(android.net.wifi.WifiManager::class.java).connectionInfo }.getOrNull()
                         val txMbps=if(!usbSession && Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
@@ -1413,6 +1417,10 @@ class StreamService:Service() {
                                 }
                                 if(j.optString("type")=="videoDiag" && j.optInt("wire")==Wire.VERSION) {
                                     sessionReport?.noteEncoder("TV video: "+j.optString("detail").take(420),current.generation)
+                                    if(usbSession && j.optInt("generation",-1)==current.generation)
+                                        j.optString("usbTiming").take(320).takeIf { it.isNotBlank() }?.let {
+                                            sessionReport?.noteEncoder("USB receiver bridge: $it",current.generation)
+                                        }
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
                                     val wantsKey=j.optBoolean("requestIdr",true)

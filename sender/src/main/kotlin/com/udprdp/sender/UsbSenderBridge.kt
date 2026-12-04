@@ -45,6 +45,10 @@ internal object UsbSenderBridge {
         it.controlId!=null && retainedConnection==it.controlId && it.videoAcceptReady
     }==true
 
+    fun videoTiming():String?=runner?.videoTiming()
+    private fun Runner.videoTiming():String =
+        "remoteWritePeakUs=${videoWriteTiming.takePeakUs()}; remoteWriteActiveUs=${videoWriteTiming.activeUs()}"
+
     fun advertisedConnectionId(): String? {
         val id=connectionId() ?: return null
         return id.takeIf { availableTv()!=null && connectionId()==id }
@@ -59,6 +63,7 @@ internal object UsbSenderBridge {
         @Volatile private var videoListener:ServerSocket?=null
         val videoAcceptReady get()=videoListener?.isClosed==false
         @Volatile var videoConnected=false
+        val videoWriteTiming=UsbTunnel.Timing()
 
         private fun <T : Closeable> track(c: T): T {
             resources.add(c)
@@ -188,7 +193,8 @@ internal object UsbSenderBridge {
                     while (alive.get() && !remote.isClosed) {
                         val n = try { input.read(buffer) } catch (_: SocketTimeoutException) { continue }
                         if (n < 0) break
-                        output.write(buffer, 0, n)
+                        videoWriteTiming.begin()
+                        try { output.write(buffer, 0, n) } finally { videoWriteTiming.end() }
                     }
                 } finally { videoConnected=false;forget(local) }
             } finally { videoListener=null;videoConnected=false;forget(server); forget(remote); watcher.join(500) }

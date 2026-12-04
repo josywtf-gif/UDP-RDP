@@ -63,6 +63,19 @@ class UsbTunnelTest {
             }
         }
     }
+    @Test fun usbTimingReportsPeakAndResetsWithoutRetainingSamples() {
+        val timing=UsbTunnel.Timing()
+        assertEquals(-1L,timing.takePeakUs())
+        assertEquals(-1L,timing.activeUs())
+        timing.recordUs(12);timing.recordUs(62000);timing.recordUs(3)
+        assertEquals(62000L,timing.takePeakUs())
+        assertEquals(-1L,timing.takePeakUs())
+        timing.begin()
+        assertTrue(timing.activeUs()>=0L)
+        timing.end()
+        assertEquals(-1L,timing.activeUs())
+        assertTrue(timing.takePeakUs()>=0L)
+    }
     @Test fun usbListenerIsLoopbackOnly() {
         UsbTunnel.tcpListener(0).use { assertTrue(it.inetAddress.isLoopbackAddress) }
         UsbTunnel.udp().use { assertTrue(it.localAddress.isLoopbackAddress) }

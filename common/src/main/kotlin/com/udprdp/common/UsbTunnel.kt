@@ -28,6 +28,21 @@ object UsbTunnel {
         socket.sendBufferSize = 32 * 1024
         socket.receiveBufferSize = 32 * 1024
     }
+    /** USB diagnostic peak only; no buffering or change to flow control.
+     * recordUs is multi-writer; begin/end and activeUs are single-worker. */
+    class Timing {
+        private val peak=java.util.concurrent.atomic.AtomicLong(-1)
+        @Volatile private var sinceNs=0L
+        fun recordUs(us:Long) {
+            var old=peak.get()
+            while(us>old && !peak.compareAndSet(old,us))old=peak.get()
+        }
+        fun recordSince(startNs:Long) = recordUs(((System.nanoTime()-startNs)/1000L).coerceAtLeast(0))
+        fun begin() { sinceNs=System.nanoTime() }
+        fun end() { val start=sinceNs;if(start!=0L)recordSince(start);sinceNs=0L }
+        fun takePeakUs():Long=peak.getAndSet(-1)
+        fun activeUs():Long { val start=sinceNs;return if(start!=0L)((System.nanoTime()-start)/1000L).coerceAtLeast(0) else -1 }
+    }
     data class Message(val type: Int, val bytes: ByteArray)
     fun read(input: DataInputStream): Message {
         val type = input.readUnsignedByte()

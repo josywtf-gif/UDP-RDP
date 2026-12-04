@@ -38,6 +38,8 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         val old = runner; runner = null
         old?.stop()
     }
+    fun videoTiming():String?=runner?.videoTiming()
+
     fun isPeer(address: InetSocketAddress): Boolean =
         address.address.isLoopbackAddress && address.port == runner?.controlPort
 
@@ -53,6 +55,10 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         private val channels = ConcurrentHashMap<Int, AdbUsbHost.Stream>()
         private val workers = ConcurrentHashMap<Int, Thread>()
         @Volatile private var videoLocal:Socket?=null
+        private val videoWriteTiming=UsbTunnel.Timing()
+        fun videoTiming():String?=host?.let {
+            "localWritePeakUs=${videoWriteTiming.takePeakUs()}; localWriteActiveUs=${videoWriteTiming.activeUs()}; "+it.timingSnapshot()
+        }
         private val aborting=AtomicBoolean(false)
         fun abortMedia() {
             if(aborting.compareAndSet(false,true))thread(name="usb-media-abort",isDaemon=true) {
@@ -255,11 +261,13 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                     UsbTunnel.prepare(local)
                     local.connect(InetSocketAddress(UsbTunnel.loopback, Wire.VIDEO), 500)
                     val out = local.getOutputStream()
-                    out.write(b, 0, first)
+                    videoWriteTiming.begin()
+                    try { out.write(b, 0, first) } finally { videoWriteTiming.end() }
                     while (s.alive && wanted(UsbTunnel.VIDEO)) {
                         val n = s.input.read(b)
                         if (n < 0) break
-                        out.write(b, 0, n)
+                        videoWriteTiming.begin()
+                        try { out.write(b, 0, n) } finally { videoWriteTiming.end() }
                     }
                 } finally { if(videoLocal===local)videoLocal=null }
             }
