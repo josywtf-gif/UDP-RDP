@@ -178,8 +178,17 @@ class DiagnosticsActivity:Activity() {
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
             .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size*2).build()
         tone=track
-        check(track.state==AudioTrack.STATE_INITIALIZED&&track.write(pcm,0,pcm.size)==pcm.size&&track.setLoopPoints(0,pcm.size,-1)==AudioTrack.SUCCESS){"Тестовый звук недоступен"}
+        // MODE_STATIC starts in STATE_NO_STATIC_DATA until PCM is written.
+        val before=track.state
+        check(before==AudioTrack.STATE_NO_STATIC_DATA||before==AudioTrack.STATE_INITIALIZED){"AudioTrack: создание, state=$before"}
+        val written=track.write(pcm,0,pcm.size)
+        check(written==pcm.size){"AudioTrack: запись PCM $written/${pcm.size}"}
+        val after=track.state
+        check(after==AudioTrack.STATE_INITIALIZED){"AudioTrack: после записи state=$after"}
+        val loop=track.setLoopPoints(0,pcm.size,-1)
+        check(loop==AudioTrack.SUCCESS){"AudioTrack: цикл, code=$loop"}
         track.play()
+        check(track.playState==AudioTrack.PLAYSTATE_PLAYING){"AudioTrack: воспроизведение state=${track.playState}"}
     }
     private fun stopRun(){if(game!=null){DiagnosticSuite.status="Остановка…";stopService(Intent(this,StreamService::class.java))}}
     private fun closeScene(){
