@@ -580,6 +580,8 @@ class StreamService:Service() {
         val requestedOperatingRate=if(preferredRate>fps &&
             runCatching { vc.areSizeAndRateSupported(width,height,preferredRate.toDouble()) }.getOrDefault(false)) preferredRate else fps
         var configuredOperatingRate=requestedOperatingRate
+        // One startup candidate; all recovery configurations use the proven baseline.
+        var trySourceRate=reason=="negotiated_fixed" && !wantsHeadroom
         val sourceRefreshHz=runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()
         var requestedEncoderCap=choice.mode.encoderMaxFps
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
@@ -636,6 +638,11 @@ class StreamService:Service() {
                     requestedEncoderCap=choice.mode.encoderMaxFpsForSource(c.canonicalName,sourceRefreshHz,vendorHint,async)
                     format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,requestedEncoderCap)
                 }
+                if(trySourceRate && format.containsKey(MediaFormat.KEY_OPERATING_RATE) &&
+                    format.containsKey(MediaFormat.KEY_MAX_FPS_TO_ENCODER)) {
+                    configuredOperatingRate=choice.mode.encoderOperatingRateForSource(c.canonicalName,sourceRefreshHz,vendorHint,async,configuredOperatingRate)
+                    format.setInteger(MediaFormat.KEY_OPERATING_RATE,configuredOperatingRate)
+                }
                 if(async){callbacks=EncoderOutput();callbacks.install(c)}
                 codecCall("configure"){c.configure(format,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE)}
                 input=codecCall("createInputSurface"){c.createInputSurface()}
@@ -662,6 +669,14 @@ class StreamService:Service() {
                 try { return configureAttempt(async,vendor) }
                 catch(e:Exception) {
                     sessionReport?.noteEncoder("Encoder configure rejected async=$async vendor=$vendor rate=$configuredOperatingRate: ${e.message}",generation+1)
+                    if(trySourceRate && configuredOperatingRate<requestedOperatingRate) {
+                        // Reject only the rate candidate before changing vendor/API/quality.
+                        trySourceRate=false;configuredOperatingRate=requestedOperatingRate
+                        format.setInteger(MediaFormat.KEY_OPERATING_RATE,configuredOperatingRate)
+                        sessionReport?.noteEncoder("Source rate candidate rejected; restore operating-rate=$configuredOperatingRate",generation+1)
+                        continue
+                    }
+                    trySourceRate=false
                     val step=EncoderFallbackPolicy.next(preserveVendor,vendor && failedWithVendor,configuredOperatingRate>fps || qpConfigured,async,reduced)
                     sessionReport?.noteEncoder("Encoder fallback: step=$step; preferVendor=$preserveVendor; failedWithVendor=$failedWithVendor",generation+1)
                     when(step) {

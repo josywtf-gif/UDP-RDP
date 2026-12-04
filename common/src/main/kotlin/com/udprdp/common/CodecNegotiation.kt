@@ -22,6 +22,13 @@ data class VideoMode(val mime:String,val width:Int,val height:Int,val fps:Int) {
         if(codecName=="c2.qti.hevc.encoder" && mime=="video/hevc" && fps==60 && hz120)return 60f
         return encoderMaxFps
     }
+    /** W05-SOURCE-RATE-001: candidate only for the existing measured CAP60
+     * Qualcomm AVC 1080p60 / 120 Hz async vendor path. Operating rate is a
+     * resource hint, not a second FPS throttle. Other profiles are unchanged. */
+    fun encoderOperatingRateForSource(codecName:String,physicalHz:Float?,vendorLowLatency:Boolean,async:Boolean,baseline:Int):Int =
+        if(baseline==90 && fps==60 && minOf(width,height)==1080 && mime=="video/avc" &&
+            codecName=="c2.qti.avc.encoder" &&
+            encoderMaxFpsForSource(codecName,physicalHz,vendorLowLatency,async)==60f) fps else baseline
     fun json()=JSONArray().put(if(mime=="video/avc") 0 else 1).put(width).put(height).put(fps)
     companion object {
         fun from(a:JSONArray?):VideoMode? {

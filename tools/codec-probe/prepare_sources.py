@@ -462,6 +462,12 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "configuredOperatingRate=choice.mode.encoderOperatingRateForSource(c.canonicalName,sourceRefreshHz,vendorHint,async,configuredOperatingRate)",
+    "b": "configuredOperatingRate=if(i.getIntExtra(\"diagRate\",0)>0 || i.getIntExtra(\"diagCap\",0)>0) configuredOperatingRate else choice.mode.encoderOperatingRateForSource(c.canonicalName,sourceRefreshHz,vendorHint,async,configuredOperatingRate)",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
     "a": "val sourceHealth=SourceHealthMonitor()",
     "b": "val sourceHealth=SourceHealthMonitor()\n        var diagPreviousOutputUs=0L\n        var diagPreviousPtsUs=0L\n        var diagLastSpikeUs=0L",
     "count": 1

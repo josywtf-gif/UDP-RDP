@@ -214,3 +214,7 @@
 ## DISPLAY-60HZ-REMOVE-001 — WAITING_FOR_TEST
 
 - DISPLAY-60HZ-001/UI-001 superseded by explicit removal request. Remove switch, preference, privileged refresh writes/restore and obsolete test, retain resolution fit and refresh telemetry. New CI, fit restoration and Wi-Fi/USB smoke-test pending. Next: W05 source pacing, isolate PTS spacing vs encoder output spacing with existing SourceHealth/SenderNet; no parallel pacing queue, no fake PTS or forced display refresh; choose one candidate only after evidence and removal acceptance. W01/W05 remain open.
+
+## W05-SOURCE-RATE-001 — WAITING_FOR_TEST
+
+- User-authorized local trial on prior CI-success base; physical display-removal acceptance still pending. Keep CAP policy; use rate60 instead of rate90 for initial Qualcomm AVC 1080p60/120Hz async vendor CAP60 configuration only (explicit headroom unchanged). Restore rate90 once if configure rejected, existing recovery uses baseline. No frame queue, fake timestamps, transport or other feature changes. CI + same-game Wi-Fi/USB A/B, check PTS/output gaps and age/FPS, no regression; other modes smoke. No performance PASS claimed; do not begin further tuning. See changelog.
