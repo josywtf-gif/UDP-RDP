@@ -197,7 +197,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
     private fun openScene(){
         previousOrientation=requestedOrientation;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         ambient.setAnimating(false);root.removeAllViews()
-        val scene=GameStressView(this);game=scene;root.addView(scene,FrameLayout.LayoutParams(-1,-1))
+        val scene=GameStressView(this);game=scene;DiagnosticSuite.sceneView=scene;root.addView(scene,FrameLayout.LayoutParams(-1,-1))
         val overlay=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(10),dp(8),dp(10),dp(8));background=Ui.shape(this@DiagnosticsActivity,0xCC101715.toInt(),14,null)}
         hud=Ui.text(this,"Подключение…",13f);overlay.addView(hud)
         overlay.addView(button("Остановить"){stopRun()})
@@ -227,7 +227,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
     private fun closeScene(){
         if(useLoopback)stopEmbeddedReceiver()
         tone?.let{runCatching{it.stop()};it.release()};tone=null
-        game?.onPause();game=null;hud=null
+        game?.onPause();game=null;DiagnosticSuite.sceneView=null;hud=null
         showMenu();window.decorView.systemUiVisibility=0;requestedOrientation=previousOrientation
         if(!StreamService.running&&!StreamService.cleaningUp&&useUsb)UsbSenderBridge.stream(false)
         target=null;usbId=null;ambient.setAnimating(foreground)

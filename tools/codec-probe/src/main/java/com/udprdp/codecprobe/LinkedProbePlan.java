@@ -1,7 +1,8 @@
 package com.udprdp.codecprobe;
 /** Fixed 30-minute external baseline and 60-minute local screening; no auto-tuning. */
 final class LinkedProbePlan {
-    static final int SLOT_MS=90000, WARMUP_MS=10000;
+    static final int SLOT_MS=90000, LOCAL_SLOT_MS=70000, WARMUP_MS=10000;
+    static final int ISOLATION_COUNT=4, ISOLATION_SLOT_MS=95000, ISOLATION_MS=ISOLATION_COUNT*ISOLATION_SLOT_MS;
     static final String AVC="video/avc", HEVC="video/hevc";
     static final class Stage {
         final String id,mime;
@@ -37,12 +38,19 @@ final class LinkedProbePlan {
         tune("STANDARD_LL_OFF",0,0,true,false,true,true,true),tune("LATENCY_HINT_OFF",0,0,true,true,false,true,true),tune("PRIORITY_HINT_OFF",0,0,true,true,true,false,true),ref(),
         tune("QP_GUARD_OFF",0,0,true,true,true,true,false),tune("CAP63",63,0,true,true,true,true,true),tune("CAP70_EXPLICIT",70,0,true,true,true,true,true),ref(),
         new Stage("DIRECT_RELEASE_REPEAT",AVC,1080,60,12,10,true,false,true,true,false,true,false),
-        new Stage("AUDIO_OFF_REPEAT",AVC,1080,60,12,10,true,false,true,false,true,true,false),ref(),ref()
+        new Stage("AUDIO_OFF_REPEAT",AVC,1080,60,12,10,true,false,true,false,true,true,false),ref(),ref(),
+        normal("RTP_DROP_DATA",AVC,1080,60,12,10),normal("RTP_DROP_AU",AVC,1080,60,12,10),
+        normal("RTP_REORDER_BATCH",AVC,1080,60,12,10),normal("RTP_RX_STALL",AVC,1080,60,12,10),
+        normal("TCP_LOCAL",AVC,1080,60,12,10),ref()
     };
-    static final int EXTERNAL_COUNT=20, COUNT=PLAN.length,TOTAL_MS=COUNT*SLOT_MS;
+    static final int EXTERNAL_COUNT=20, COUNT=PLAN.length,TOTAL_MS=COUNT*LOCAL_SLOT_MS+ISOLATION_MS;
     static int count(boolean local){return local?COUNT:EXTERNAL_COUNT;}
-    static int totalMs(boolean local){return count(local)*SLOT_MS;}
+    static int slotMs(boolean local){return local?LOCAL_SLOT_MS:SLOT_MS;}
+    static int linkedMs(boolean local){return count(local)*slotMs(local);}
+    static int totalMs(boolean local){return linkedMs(local)+(local?ISOLATION_MS:0);}
+    static int impairment(int index){switch(at(index).id){case "RTP_DROP_DATA":return 1;case "RTP_DROP_AU":return 2;case "RTP_REORDER_BATCH":return 3;case "RTP_RX_STALL":return 4;default:return 0;}}
+    static boolean tcp(int index){return at(index).id.equals("TCP_LOCAL");}
     static Stage at(int index){return PLAN[index];}
-    static int indexAt(long elapsed){return elapsed<0?0:(int)Math.min(COUNT,elapsed/SLOT_MS);}
+    static int indexAt(long elapsed,boolean local){return elapsed<0?0:(int)Math.min(count(local),elapsed/slotMs(local));}
     static String describe(int index){Stage s=at(index);return s.id+" mime="+s.mime+" edge="+s.edge+" fps="+s.fps+" mbps="+s.mbps+" idr="+s.idr+" async="+s.async+" headroom="+s.headroom+" cbr="+s.cbr+" audio="+s.audio+" tvLow="+s.tvLow+" tvSurface="+s.tvSurface+" tvBalanced="+s.tvBalanced+" capOverride="+s.cap+" rateOverride="+s.rate+" vendor="+s.vendor+" stdLL="+s.stdLL+" latencyHint="+s.latency+" priorityHint="+s.priority+" qpGuard="+s.qp;}
 }
