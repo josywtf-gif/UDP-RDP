@@ -504,12 +504,11 @@ class MainActivity: Activity() {
         if(id in setOf("fit_display_resolution_v1","transmit_audio","tv_overlay","save_report")) {
             divider(item);art(item,meta.second,86)
             val note=when(id) {
-                "fit_display_resolution_v1" -> "Исходное разрешение и DPI восстанавливаются после завершения трансляции. Ориентация и яркость не меняются."
                 "transmit_audio" -> "Игровой звук передаётся вместе с изображением. Громкость смартфона не изменяется автоматически."
                 "tv_overlay" -> "Показатели помогают оценить стабильность потока."
                 else -> "Отчёт помогает найти причины задержек и сбоев."
             }
-            item.full(label(note,12f,mutedColor).apply { gravity=Gravity.CENTER })
+            if(id!="fit_display_resolution_v1")item.full(label(note,12f,mutedColor).apply { gravity=Gravity.CENTER })
         }
         root.full(item);root.space(8)
         return control
@@ -536,7 +535,7 @@ class MainActivity: Activity() {
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
         "save_report" -> "Записывать диагностический отчёт в Download после сеанса." to "report"
-        "fit_display_resolution_v1" -> "Подстраивает разрешение дисплея под выбранное качество трансляции." to "screen"
+        "fit_display_resolution_v1" -> "Подгоняет экран под формат 16:9 и выбранное качество." to "screen"
         "limit_display_60hz_v1" -> "Ограничивает частоту дисплея до 60 Гц только на время трансляции." to "screen"
         else -> "" to "chip"
     }
@@ -821,17 +820,14 @@ class MainActivity: Activity() {
         val advice=settingCard()
         advice.full(label("Для стабильной трансляции",15f,Color.WHITE,true))
         advice.space(5)
-        advice.full(label("Shizuku нужен для подгонки разрешения, DPI или ограничения частоты экрана. Если обе настройки выключены, трансляция работает без Shizuku.",12f,mutedColor))
-        advice.space(5)
         advice.full(label("На ТВ полностью остановите Miracast / Беспроводной дисплей (Настройки → Приложения → Принудительно остановить, если доступно). На смартфоне и ТВ добавьте UDP-RDP в исключения энергосбережения, если устройство позволяет. Это поможет избежать конфликтов и фоновых ограничений.",12f,mutedColor))
         appOptions.full(advice);appOptions.space(12)
         fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
-        playback.full(label("Android 15+ · Требуется Shizuku. Разрешение применяется один раз перед трансляцией и восстанавливается после остановки. Видеопоток фиксирован в формате 16:9 (720p, 1080p или до 1440p); родное качество при подгонке ограничено физическим разрешением смартфона. Поворот смартфона не блокируется.",12f,mutedColor))
         prefs.edit().remove("fit_display_refresh_v1").apply()
         limitRefresh=toggle(playback,"Ограничить экран до 60 Гц","limit_display_60hz_v1",false)
         limitRefresh.isEnabled=Build.VERSION.SDK_INT>=30
-        playback.full(label("Android 11+ · Требуется Shizuku. Частота проверяется перед запуском. Исходные настройки восстанавливаются при завершении. Для режимов до 60 FPS.",12f,mutedColor))
+        playback.full(label("Требуется Shizuku. Подгонка — Android 15+, 60 Гц — Android 11+ (до 60 FPS). После остановки настройки экрана восстанавливаются.",12f,mutedColor))
         limitRefresh.setOnCheckedChangeListener { _, checked ->
             if(!changingFitDisplay) {
                 if(checked)requestFitPermission(true)

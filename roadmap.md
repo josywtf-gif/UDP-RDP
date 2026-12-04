@@ -207,3 +207,6 @@
 ## DISPLAY-60HZ-001 — WAITING_FOR_TEST
 
 - Optional independent 60Hz display limit beside fit, default OFF; shared Shizuku session, snapshot/verify/restore, no per-frame processing or transport changes. Actual 60Hz checked at startup; OEM changes during stream and loss of privileged process/reboot remain limitations. Verify Android/CI, original settings on stop/app death, fit combinations, Wi-Fi/USB and normal game logs; previous MediaCodec recovery still WAITING_FOR_TEST. No new long diagnostic required.
+
+
+- DISPLAY-60HZ-UI-001 — WAITING_FOR_TEST: one compact shared warning below the two display switches; visual-only change, base DISPLAY-60HZ-001 CI success. New CI and visual check pending, physical display behavior acceptance unchanged.
