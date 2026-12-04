@@ -4,7 +4,7 @@ import java.util.Arrays;
 /** Diagnostic PTS age, bounded samples, one owner. Not pure hardware encoding latency. */
 final class SourceProbeWindow {
     private final long[] ages=new long[1024];
-    private final long[] ageHistogram=new long[1002];
+    private final long[] ageHistogram=new long[1002], gapHistogram=new long[1002];
     private long ageCount,peakKeyAge,peakDeltaAge,peakKeyBytes,totalKeys,oldRunStart=-1,longestOldRunUs,oldRuns;
     private int frames,valid,n,invalid,old,backwards,keys,partial;
     private long bytes,prevOut,prevPts,gap,ptsGap,max,keyMax,deltaMax,keyBytes;
@@ -34,6 +34,7 @@ final class SourceProbeWindow {
         frames++;bytes+=size;
         if(prevOut>0){
             long d=now-prevOut;gap=Math.max(gap,d);outDeviation+=cadence(d,outCadence);
+            if(d>0)gapHistogram[(int)Math.min(1001,(d+999)/1000)]++;
             if(d>33333)gap33++;if(d>50000)gap50++;if(d>100000)gap100++;
         }
         prevOut=now;
@@ -85,6 +86,8 @@ final class SourceProbeWindow {
         for(int i=0;i<ageHistogram.length;i++){seen+=ageHistogram[i];if(seen>=rank)return i;}
         return -1;
     }
+    private long gapPercentile(int p){long n=0;for(long c:gapHistogram)n+=c;if(n==0)return -1;long rank=(n*p+99)/100,seen=0;for(int i=0;i<gapHistogram.length;i++){seen+=gapHistogram[i];if(seen>=rank)return i;}return -1;}
+    private double lowFps(int divisor){long n=0;for(long c:gapHistogram)n+=c;if(n<divisor)return -1;long need=(n+divisor-1)/divisor,left=need,sum=0;for(int i=gapHistogram.length-1;i>=0&&left>0;i--){long take=Math.min(left,gapHistogram[i]);if(i==1001&&take>0)return -1;sum+=take*i;left-=take;}return sum==0?-1:1000.0*need/sum;}
     /** Candidate only, same workload and target. Lower P95 then P99 then cadence deviation. */
     long candidateScore(){
         if(targetFps!=60||totalMs<48000||ageCount!=totalFrames||totalFrames==0||totalOld!=0||totalInvalid!=0||totalBackwards!=0||totalPartial!=0||emptyWindows!=0||totalGap100!=0||Math.abs(1000.0*totalFrames/totalMs-60)>1)return Long.MAX_VALUE;
@@ -100,6 +103,6 @@ final class SourceProbeWindow {
             " cadenceTargetFps="+targetFps+" ptsCadenceBins="+bins(totalPtsCadence)+" outCadenceBins="+bins(totalOutCadence)+
             " ptsMeanAbsDeviationUs="+mean(totalPtsDeviation,totalPtsCadence)+" outMeanAbsDeviationUs="+mean(totalOutDeviation,totalOutCadence)+" fpsOutsideTarget1Windows="+totalOutsideTarget+
             " stageAgeP50UpperMs="+stageAgeUpperMs(50)+" stageAgeP95UpperMs="+stageAgeUpperMs(95)+" stageAgeP99UpperMs="+stageAgeUpperMs(99)+" stageAgeSamples="+ageCount+" ageOver1000ms="+ageHistogram[1001]+
-            " stageKeyFrames="+totalKeys+" stageMaxKeyAgeUs="+peakKeyAge+" stageMaxDeltaAgeUs="+peakDeltaAge+" stageMaxKeyBytes="+peakKeyBytes+" oldRuns="+oldRuns+" longestOldRunUs="+longestOldRunUs;
+            " stageKeyFrames="+totalKeys+" stageMaxKeyAgeUs="+peakKeyAge+" stageMaxDeltaAgeUs="+peakDeltaAge+" stageMaxKeyBytes="+peakKeyBytes+" oldRuns="+oldRuns+" longestOldRunUs="+longestOldRunUs+" stageOutputGapP95UpperMs="+gapPercentile(95)+" stageOutputGapP99UpperMs="+gapPercentile(99)+" output1pctLowFpsLowerBound="+lowFps(100)+" output0_1pctLowFpsLowerBound="+lowFps(1000);
     }
 }

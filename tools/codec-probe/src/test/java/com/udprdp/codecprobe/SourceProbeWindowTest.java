@@ -46,6 +46,7 @@ public final class SourceProbeWindowTest {
         SourceProbeWindow stale=new SourceProbeWindow();
         stale.observe(1000000,800000,1,false);stale.observe(1016667,816667,1,false);stale.observe(1033334,1023334,1,false);
         stale.snapshot(1033334,1000);has(stale.summary(),"oldRuns=1 ");has(stale.summary(),"longestOldRunUs=33334");
+        has(candidate.summary(),"stageOutputGapP95UpperMs=17 ");has(candidate.summary(),"output1pctLowFpsLowerBound=58.8235294117647");
         System.out.println("Source probe window tests passed");
     }
 }

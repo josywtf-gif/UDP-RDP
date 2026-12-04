@@ -2,6 +2,15 @@ package com.udprdp.codecprobe;
 
 import android.content.Context;
 import android.opengl.GLES20;
+import android.opengl.EGL14;
+import android.opengl.EGLExt;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.EGLContext;
+import android.view.Surface;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import android.opengl.GLSurfaceView;
 import android.opengl.Matrix;
 import android.os.SystemClock;
@@ -13,14 +22,53 @@ import javax.microedition.khronos.opengles.GL10;
 
 /** Real-time 3D city drive; identical time-based scene in every diagnostic slot. */
 final class GameStressView extends GLSurfaceView {
+    private final City city=new City();
     GameStressView(Context context){
         super(context);
         setEGLContextClientVersion(2);
         setEGLConfigChooser(8,8,8,8,16,0);
-        setRenderer(new City());
+        setRenderer(city);
         setRenderMode(RENDERMODE_CONTINUOUSLY);
     }
+    // EGL surface creation and destruction stay on the existing GL thread.
+    boolean directTarget(Surface target,int w,int h) throws InterruptedException {
+        CountDownLatch finished=new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicBoolean ok=new java.util.concurrent.atomic.AtomicBoolean();
+        java.util.concurrent.atomic.AtomicBoolean cancelled=new java.util.concurrent.atomic.AtomicBoolean();
+        queueEvent(()->{try{
+            if(cancelled.get())return;
+            city.detachDirect();
+            if(target==null){ok.set(true);return;}
+            if(city.attachDirect(target,w,h)){if(cancelled.get())city.detachDirect();else ok.set(true);}
+        }catch(RuntimeException e){city.directError=e.toString();}finally{finished.countDown();}});
+        if(!finished.await(2,TimeUnit.SECONDS)){cancelled.set(true);throw new IllegalStateException("GL direct target transition timed out");}
+        return ok.get();
+    }
+    String directError(){return city.directError;}
+    String directSample(){return "directSwaps="+city.directSwaps.getAndSet(0)+" directSwapMaxUs="+city.directMaxUs.getAndSet(0);}
     private static final class City implements Renderer {
+        private EGLDisplay directDisplay=EGL14.EGL_NO_DISPLAY;
+        private EGLSurface directSurface=EGL14.EGL_NO_SURFACE;
+        private int directW,directH,screenW,screenH;
+        volatile String directError;
+        final AtomicLong directSwaps=new AtomicLong(),directMaxUs=new AtomicLong();
+        boolean attachDirect(Surface target,int w,int h){
+            directError=null;directSwaps.set(0);directMaxUs.set(0);
+            EGLDisplay d=EGL14.eglGetCurrentDisplay();EGLContext c=EGL14.eglGetCurrentContext();
+            int[] id=new int[1],num=new int[1];
+            android.opengl.EGLConfig[] configs=new android.opengl.EGLConfig[1];
+            if(d.equals(EGL14.EGL_NO_DISPLAY)||c.equals(EGL14.EGL_NO_CONTEXT)||!EGL14.eglQueryContext(d,c,EGL14.EGL_CONFIG_ID,id,0)||
+                !EGL14.eglChooseConfig(d,new int[]{EGL14.EGL_CONFIG_ID,id[0],EGL14.EGL_NONE},0,configs,0,1,num,0)||num[0]==0){
+                directError="No current compatible EGL configuration";return false;
+            }
+            EGLSurface targetSurface=EGL14.eglCreateWindowSurface(d,configs[0],target,new int[]{EGL14.EGL_NONE},0);
+            if(targetSurface.equals(EGL14.EGL_NO_SURFACE)){directError="eglCreateWindowSurface error="+EGL14.eglGetError();return false;}
+            directDisplay=d;directSurface=targetSurface;directW=w;directH=h;return true;
+        }
+        void detachDirect(){
+            if(!directSurface.equals(EGL14.EGL_NO_SURFACE))EGL14.eglDestroySurface(directDisplay,directSurface);
+            directSurface=EGL14.EGL_NO_SURFACE;directDisplay=EGL14.EGL_NO_DISPLAY;
+        }
         private static final String VERTEX=
             "attribute vec3 aPos; attribute vec3 aNormal; attribute vec2 aUv;"+
             "uniform mat4 uVp; uniform vec3 uCenter,uScale;"+
@@ -58,6 +106,7 @@ final class GameStressView extends GLSurfaceView {
         private boolean ready;
         @Override public void onSurfaceCreated(GL10 unused,EGLConfig config){
             try{
+                if(!directSurface.equals(EGL14.EGL_NO_SURFACE)){detachDirect();directError="GL context recreated";}
                 int v=shader(GLES20.GL_VERTEX_SHADER,VERTEX),f=shader(GLES20.GL_FRAGMENT_SHADER,FRAGMENT);
                 program=GLES20.glCreateProgram();GLES20.glAttachShader(program,v);GLES20.glAttachShader(program,f);
                 GLES20.glLinkProgram(program);int[] ok=new int[1];
@@ -107,10 +156,36 @@ final class GameStressView extends GLSurfaceView {
             return s;
         }
         @Override public void onSurfaceChanged(GL10 unused,int w,int h){
-            GLES20.glViewport(0,0,w,h);SourceGameClock.viewport=w+"x"+h;
+            screenW=w;screenH=h;GLES20.glViewport(0,0,w,h);SourceGameClock.viewport=w+"x"+h;
             Matrix.perspectiveM(projection,0,66f,w/(float)Math.max(1,h),0.15f,180f);
         }
         @Override public void onDrawFrame(GL10 unused){
+            if(!ready)return;
+            if(directSurface.equals(EGL14.EGL_NO_SURFACE)){renderFrame();return;}
+            EGLContext context=EGL14.eglGetCurrentContext();
+            EGLSurface screenDraw=EGL14.eglGetCurrentSurface(EGL14.EGL_DRAW),screenRead=EGL14.eglGetCurrentSurface(EGL14.EGL_READ);
+            if(!EGL14.eglMakeCurrent(directDisplay,directSurface,directSurface,context)){
+                directError="eglMakeCurrent error="+EGL14.eglGetError();detachDirect();renderFrame();return;
+            }
+            boolean restored=false;
+            try{
+                GLES20.glViewport(0,0,directW,directH);
+                Matrix.perspectiveM(projection,0,66f,directW/(float)Math.max(1,directH),0.15f,180f);
+                long pts=System.nanoTime();
+                renderFrame();
+                long before=System.nanoTime();
+                if(!EGLExt.eglPresentationTimeANDROID(directDisplay,directSurface,pts)||!EGL14.eglSwapBuffers(directDisplay,directSurface))
+                    directError="EGL direct presentation/swap error="+EGL14.eglGetError();
+                else {directSwaps.incrementAndGet();directMaxUs.accumulateAndGet((System.nanoTime()-before)/1000,Math::max);}
+            }catch(RuntimeException e){directError=e.toString();}
+            finally{
+                restored=EGL14.eglMakeCurrent(directDisplay,screenDraw,screenRead,context);
+                if(restored){GLES20.glViewport(0,0,screenW,screenH);Matrix.perspectiveM(projection,0,66f,screenW/(float)Math.max(1,screenH),0.15f,180f);}
+                else {ready=false;SourceGameClock.failure="EGL restore screen failed";}
+            }
+            if(directError!=null&&restored)detachDirect();
+        }
+        private void renderFrame(){
             if(!ready)return;
             try{
                 float t=SourceGameClock.phaseMs(SystemClock.elapsedRealtime())/1000f;

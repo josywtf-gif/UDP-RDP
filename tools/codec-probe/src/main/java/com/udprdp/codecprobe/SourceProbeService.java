@@ -117,9 +117,6 @@ public final class SourceProbeService extends Service {
             h.postDelayed(tick,1000);
         }catch(Exception e){finish("FAILED "+e);}
     }
-    private static final class UnsupportedProfile extends Exception {
-        UnsupportedProfile(String reason){super(reason);}
-    }
     private void prepareConsumer() throws Exception {
         if(profile==SourceProbeProfile.CAPTURE_ONLY){
             reader=ImageReader.newInstance(width,height,PixelFormat.RGBA_8888,2);
@@ -134,65 +131,15 @@ public final class SourceProbeService extends Service {
         }else configureEncoder();
     }
     private void configureEncoder() throws Exception {
-        String mime=profile.mime();
-        MediaCodecInfo selected=null;
-        for(MediaCodecInfo info:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
-            if(!info.isEncoder()||!info.isHardwareAccelerated()||info.isSoftwareOnly()||!Arrays.asList(info.getSupportedTypes()).contains(mime))continue;
-            try{
-                MediaCodecInfo.CodecCapabilities c=info.getCapabilitiesForType(mime);
-                if(!c.getVideoCapabilities().areSizeAndRateSupported(width,height,profile.fps())||!Arrays.stream(c.colorFormats).anyMatch(x->x==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface))continue;
-                if(info.getCanonicalName().equals(mime.equals("video/avc")?"c2.qti.avc.encoder":"c2.qti.hevc.encoder")&&selected==null)selected=info;
-            }catch(RuntimeException e){note("CAP_FAILED "+info.getName()+" "+e);}
-        }
-        if(selected==null)throw new UnsupportedProfile("No matching Qualcomm c2.qti hardware "+mime+" Surface encoder");
-        MediaCodecInfo.CodecCapabilities caps=selected.getCapabilitiesForType(mime);
-        int rate=effectiveRate();
-        if(rate>profile.fps()&&!caps.getVideoCapabilities().areSizeAndRateSupported(width,height,rate)){
-            throw new UnsupportedProfile("Exact operating rate "+rate+" not advertised; no silent substitution");
-        }
-        int bitrateMode=profile==SourceProbeProfile.VBR?MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR:MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
-        if(!caps.getVideoCapabilities().getBitrateRange().contains(profile.bitrate()))throw new UnsupportedProfile("Requested bitrate unavailable");
-        note("CAPABILITY canonical="+selected.getCanonicalName()+" name="+selected.getName()+" bitrateRange="+caps.getVideoCapabilities().getBitrateRange()+" qpBounds="+(Build.VERSION.SDK_INT>=31&&caps.isFeatureSupported("qp-bounds")));
-        if(!caps.getEncoderCapabilities().isBitrateModeSupported(bitrateMode))throw new UnsupportedProfile("Requested bitrate mode unavailable; no silent fallback");
-        MediaFormat f=MediaFormat.createVideoFormat(mime,width,height);
-        f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        f.setInteger(MediaFormat.KEY_BIT_RATE,profile.bitrate());f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
-        f.setInteger(MediaFormat.KEY_FRAME_RATE,profile.fps());
-        if(rate>0)f.setInteger(MediaFormat.KEY_OPERATING_RATE,rate);
-        int cap=effectiveCap();
-        if(cap>0)f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,(float)cap);
-        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,profile.idrSeconds());
-        if(profile!=SourceProbeProfile.NO_LATENCY)f.setInteger(MediaFormat.KEY_LATENCY,0);
-        // Keep live baseline hint for comparison; Android documents it for decoders.
-        if(Build.VERSION.SDK_INT>=30&&profile!=SourceProbeProfile.NO_STD_LL)f.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
-        f.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);
-        if(profile!=SourceProbeProfile.NO_PRIORITY)f.setInteger(MediaFormat.KEY_PRIORITY,0);
-        if(profile==SourceProbeProfile.QP24){
-            if(Build.VERSION.SDK_INT<31||!caps.isFeatureSupported("qp-bounds"))throw new UnsupportedProfile("qp-bounds unavailable");
-            f.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,24);
-        }
-        codec=MediaCodec.createByCodecName(selected.getName());
-        String vendor="vendor.qti-ext-enc-low-latency.enable";
-        boolean vendorAvailable=false;
-        if(Build.VERSION.SDK_INT>=31&&codec.getSupportedVendorParameters().contains(vendor)){
-            MediaCodec.ParameterDescriptor d=codec.getParameterDescriptor(vendor);
-            vendorAvailable=d!=null&&d.getType()==MediaFormat.TYPE_INTEGER;
-        }
-        if(!vendorAvailable)throw new UnsupportedProfile("Qualcomm integer low-latency hint unavailable; no comparable control");
-        boolean vendorEnabled=profile!=SourceProbeProfile.NO_VENDOR;
-        boolean async=profile!=SourceProbeProfile.SYNC;
-        note("VENDOR_HINT available="+vendorAvailable+" enabled="+vendorEnabled);
-        if(vendorEnabled)f.setInteger(vendor,1);
-        note("ENC "+codec.getName()+" canonical="+codec.getCanonicalName()+" async="+async+" requested="+f);
-        if(async)codec.setCallback(new MediaCodec.Callback(){
+        codec=SourceProbeCodec.create(profile,width,height,effectiveRate(),effectiveCap(),new MediaCodec.Callback(){
             @Override public void onInputBufferAvailable(MediaCodec c,int i){if(!done&&c==codec)finish("FAILED unexpected Surface input callback");}
             @Override public void onOutputBufferAvailable(MediaCodec c,int i,MediaCodec.BufferInfo b){
                 if(done||c!=codec)return;try{observe(c,i,b);}catch(Exception e){finish("FAILED callback "+e);}
             }
             @Override public void onOutputFormatChanged(MediaCodec c,MediaFormat f){if(!done&&c==codec)note("OUTPUT "+f);}
             @Override public void onError(MediaCodec c,MediaCodec.CodecException e){if(!done&&c==codec)finish("FAILED codec "+e);}
-        },h);
-        codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);input=codec.createInputSurface();codec.start();codecStarted=true;
+        },h,this::note);
+        input=codec.createInputSurface();codec.start();codecStarted=true;
         note("INPUT "+codec.getInputFormat());
     }
     private void observe(MediaCodec c,int i,MediaCodec.BufferInfo b){
@@ -326,7 +273,7 @@ public final class SourceProbeService extends Service {
             display.setSurface(input);
             note("ATTACHED suiteMs="+(stageOrigin-suiteStart)+" virtualHz="+display.getDisplay().getRefreshRate());
             if(profile==SourceProbeProfile.SYNC)h.post(poll);
-        }catch(UnsupportedProfile e){
+        }catch(SourceProbeCodec.UnsupportedProfile e){
             if(profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
             display.setSurface(null);releaseConsumer();skipped=true;start=0;unsupported++;note("UNSUPPORTED profile="+profile.id+" "+e.getMessage());
             stageOrigin=SystemClock.elapsedRealtime();SourceGameClock.begin(stageOrigin,stage);
