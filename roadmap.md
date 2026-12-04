@@ -223,6 +223,10 @@
 
 - Superseded by DISPLAY-60HZ-NOTICE-003: v1.0.213 CI success; relocate manual 60 Hz recommendation for 60 FPS to existing stability advice card alongside Miracast and energy-saving exceptions, no duplicate label or automatic refresh control. New CI and visual check pending. No runtime changes; W06 acceptance unchanged.
 
+## CUSTOM-TUNING-001 — WAITING_FOR_TEST
+
+- User-authorized settings extension: custom-only CAP/rate, vendor LL, I-frame minimum QP, VSync phase, adaptive audio target floor; standard presets retain automatic policies, no new queues or transport changes. v1.0.215 CI success, hardware acceptance pending. Verify CI, preset/custom reset and one-factor hardware A/B, 30 FPS/fallback and audio smoke. No performance PASS. See changelog.
+
 ## W06-PACER-SLIDER-001 — WAITING_FOR_TEST
 
 - User-authorized local extension of W06-GAME-PACER14-001: custom-only wait cap 1–17 ms or automatic; presets preserve exact existing 14/17 ms conditional policy. Existing START options, no protocol bump or new buffer. Requested/effective cap logged; physical/CI validation pending. Same-settings A/B automatic, 8 ms, 5 ms, Wi-Fi then USB, compare cadence and latency without regression. No new optimization accepted. See changelog.

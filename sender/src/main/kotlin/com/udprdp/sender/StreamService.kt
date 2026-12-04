@@ -469,7 +469,8 @@ class StreamService:Service() {
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true),
-                        FramePacer.normalizeWaitMs(i.getIntExtra("tvPacerWaitMs",FramePacer.AUTO_WAIT_MS)))
+                        FramePacer.normalizeWaitMs(i.getIntExtra("tvPacerWaitMs",FramePacer.AUTO_WAIT_MS)),
+                        ManualTuning.switchMode(i.getIntExtra("tvPhaseMode",0)),ManualTuning.audioTarget(i.getIntExtra("audioTargetMs",0)))
                     if(usbSession)session=UUID.randomUUID().toString()
                     remoteAudioFec=false;remoteAudioOpus=false;remoteAudioNegotiated=false
                     endReason="Остановка на смартфоне / завершение сервиса"
@@ -578,11 +579,14 @@ class StreamService:Service() {
         val nativeLow=i.getStringExtra("transport") in listOf("native","native_smooth") &&
             i.getBooleanExtra("low",true) && i.getBooleanExtra("realtime",true)
         val preferredRate=if(wantsHeadroom)fps*2 else if(nativeLow || (usbSession && i.getBooleanExtra("low",true)))fps*3/2 else fps
-        val requestedOperatingRate=if(preferredRate>fps &&
+        val manualCap=ManualTuning.rate(i.getIntExtra("encoderCap",0),fps)
+        val manualRate=ManualTuning.rate(i.getIntExtra("encoderRate",0),fps).takeIf { it==fps || (it>fps &&
+            runCatching { vc.areSizeAndRateSupported(width,height,it.toDouble()) }.getOrDefault(false)) } ?: 0
+        val requestedOperatingRate=if(manualRate!=0)manualRate else if(preferredRate>fps &&
             runCatching { vc.areSizeAndRateSupported(width,height,preferredRate.toDouble()) }.getOrDefault(false)) preferredRate else fps
         var configuredOperatingRate=requestedOperatingRate
         // One startup candidate; all recovery configurations use the proven baseline.
-        var trySourceRate=reason=="negotiated_fixed" && !wantsHeadroom
+        var trySourceRate=reason=="negotiated_fixed" && !wantsHeadroom && manualRate==0
         val sourceRefreshHz=runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()
         var requestedEncoderCap=choice.mode.encoderMaxFps
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
@@ -606,16 +610,19 @@ class StreamService:Service() {
             if(i.getBooleanExtra("noB",true)) setInteger(MediaFormat.KEY_MAX_B_FRAMES,0)
             if(i.getBooleanExtra("realtime",true)) setInteger(MediaFormat.KEY_PRIORITY,0)
         }
-        val qpRequested=Build.VERSION.SDK_INT>=31 && i.getStringExtra("transport") in listOf("native","native_smooth") && i.getBooleanExtra("qpGuard",true) &&
+        val qpRequested=Build.VERSION.SDK_INT>=31 && i.getStringExtra("transport") in listOf("native","native_smooth") && i.getBooleanExtra("qpGuard",true) && ManualTuning.qp(i.getIntExtra("encoderQp",0))!=ManualTuning.OFF &&
             info.getCapabilitiesForType(mime).isFeatureSupported("qp-bounds")
-        if(qpRequested) format.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,24)
+        val manualQp=ManualTuning.qp(i.getIntExtra("encoderQp",0))
+        val qpMin=manualQp.takeIf { it>0 } ?: 24
+        if(qpRequested) format.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,qpMin)
         var qpConfigured=qpRequested
         // Only use the Qualcomm encoder extension if the actual codec advertises
         // it. No vendor library, per-frame calls or extra processing stages.
         val vendorLatencyKey="vendor.qti-ext-enc-low-latency.enable"
         val tryVendorLatency=Build.VERSION.SDK_INT>=31 && i.getBooleanExtra("low",true) &&
             (usbSession || i.getStringExtra("transport") in listOf("native","native_smooth")) &&
-            (info.name.startsWith("c2.qti.") || info.name.startsWith("c2.qcom.") || info.name.startsWith("OMX.qcom."))
+            (info.name.startsWith("c2.qti.") || info.name.startsWith("c2.qcom.") || info.name.startsWith("OMX.qcom.")) &&
+            ManualTuning.switchMode(i.getIntExtra("vendorLatencyMode",0))!=ManualTuning.OFF
         var vendorLatencyConfigured=false
         var failedWithVendor=false
         val preserveVendor=EncoderFallbackPolicy.preserveVendor(info.canonicalName,mime,minOf(width,height),fps,sourceRefreshHz)
@@ -637,6 +644,7 @@ class StreamService:Service() {
                 // Reuse the same key; reduced-format retry must never reintroduce it.
                 if(format.containsKey(MediaFormat.KEY_MAX_FPS_TO_ENCODER)) {
                     requestedEncoderCap=choice.mode.encoderMaxFpsForSource(c.canonicalName,sourceRefreshHz,vendorHint,async)
+                    if(manualCap!=0)requestedEncoderCap=manualCap.toFloat()
                     format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,requestedEncoderCap)
                 }
                 if(trySourceRate && format.containsKey(MediaFormat.KEY_OPERATING_RATE) &&
@@ -723,7 +731,7 @@ class StreamService:Service() {
             }
             sessionReport?.setStream(stream,fitProfile!=null,callbacks!=null,qpConfigured,vendorLatencyConfigured,configuredOperatingRate,configuredMode)
         }
-        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; sourceRefreshHzAtConfigure=$sourceRefreshHz; maxFpsToEncoderRequested=$requestedEncoderCap; maxFpsToEncoderConfigured=${runCatching { format.getFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER) }.getOrNull()}; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
+        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; qpMinConfigured=${if(qpConfigured)qpMin else 0}; manualCap=$manualCap; manualRate=$manualRate; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; sourceRefreshHzAtConfigure=$sourceRefreshHz; maxFpsToEncoderRequested=$requestedEncoderCap; maxFpsToEncoderConfigured=${runCatching { format.getFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER) }.getOrNull()}; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
         sessionReport?.let { report ->
             val referenceKeys=if(Build.VERSION.SDK_INT>=31)runCatching {

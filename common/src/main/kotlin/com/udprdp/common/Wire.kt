@@ -268,17 +268,24 @@ data class ReceiverOptions(
     val wifiHigh: Boolean = false,
     val mute: Boolean = false,
     val overlay: Boolean = true,
-    val pacerWaitMs: Int = FramePacer.AUTO_WAIT_MS
+    val pacerWaitMs: Int = FramePacer.AUTO_WAIT_MS,
+    val phaseMode: Int = ManualTuning.AUTO,
+    val audioTargetMs: Int = ManualTuning.AUTO
 ) {
     fun json() = JSONObject().put("low",low).put("surface",surface)
         .put("balanced",balanced).put("wifiHigh",wifiHigh).put("mute",mute).put("overlay",overlay)
-        .apply { if(FramePacer.normalizeWaitMs(pacerWaitMs)!=FramePacer.AUTO_WAIT_MS)put("pacerWaitMs",pacerWaitMs) }
+        .apply {
+            if(FramePacer.normalizeWaitMs(pacerWaitMs)!=FramePacer.AUTO_WAIT_MS)put("pacerWaitMs",pacerWaitMs)
+            if(ManualTuning.switchMode(phaseMode)==ManualTuning.OFF)put("phaseMode",phaseMode)
+            if(ManualTuning.audioTarget(audioTargetMs)!=0)put("audioTargetMs",audioTargetMs)
+        }
     companion object {
         fun from(j: JSONObject?) = ReceiverOptions(
             j?.optBoolean("low",true) ?: true, j?.optBoolean("surface",true) ?: true,
             j?.optBoolean("balanced",false) ?: false, j?.optBoolean("wifiHigh",false) ?: false,
             j?.optBoolean("mute",false) ?: false, j?.optBoolean("overlay",true) ?: true,
-            FramePacer.normalizeWaitMs(j?.optInt("pacerWaitMs",FramePacer.AUTO_WAIT_MS) ?: FramePacer.AUTO_WAIT_MS)
+            FramePacer.normalizeWaitMs(j?.optInt("pacerWaitMs",FramePacer.AUTO_WAIT_MS) ?: FramePacer.AUTO_WAIT_MS),
+            ManualTuning.switchMode(j?.optInt("phaseMode",0) ?: 0),ManualTuning.audioTarget(j?.optInt("audioTargetMs",0) ?: 0)
         )
     }
 }

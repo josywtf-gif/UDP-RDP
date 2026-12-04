@@ -318,8 +318,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "SessionAudio(from.address,id.hashCode(),sessionRoute)",
-    "b": "SessionAudio(from.address,id.hashCode(),sessionRoute,embeddedReceiver)",
+    "a": "SessionAudio(from.address,id.hashCode(),sessionRoute,receiverOptions.audioTargetMs)",
+    "b": "SessionAudio(from.address,id.hashCode(),sessionRoute,receiverOptions.audioTargetMs,embeddedReceiver)",
     "count": 1
   },
   {
@@ -408,8 +408,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/SessionAudio.kt",
-    "a": "private val route:LocalRoute?=null) {",
-    "b": "private val route:LocalRoute?=null,private val localLoopback:Boolean=false) {",
+    "a": "private val route:LocalRoute?=null,private val requestedAudioTargetMs:Int=ManualTuning.AUTO) {",
+    "b": "private val route:LocalRoute?=null,private val requestedAudioTargetMs:Int=ManualTuning.AUTO,private val localLoopback:Boolean=false) {",
     "count": 1
   },
   {

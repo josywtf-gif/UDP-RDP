@@ -3,7 +3,7 @@ package com.udprdp.common
 /** Hardware headroom and the total PCM budget are deliberately separate.
  * A 20 ms AudioRecord burst must fit beside already scheduled real PCM.
  * Grow only on a real deadline miss and shrink after a quiet interval. */
-class AudioPlayoutBudget {
+class AudioPlayoutBudget(requestedTargetMs:Int=ManualTuning.AUTO) {
     companion object {
         const val MAX_FRAMES=3360 // 70 ms software + hardware
         const val TRACK_FRAMES=2160 // 45 ms allocated hardware capacity
@@ -18,7 +18,8 @@ class AudioPlayoutBudget {
         fun needsConcealment(started:Boolean,headroom:Int):Boolean =
             started && headroom<=DEADLINE_FRAMES
     }
-    var targetFrames=MIN_TARGET
+    val minimumTargetFrames=ManualTuning.audioTarget(requestedTargetMs).takeIf { it>0 }?.times(48) ?: MIN_TARGET
+    var targetFrames=minimumTargetFrames
         private set
     val totalFrames:Int get()=(targetFrames+1440).coerceAtMost(MAX_FRAMES)
     private var lastStarved:Long?=null
@@ -29,7 +30,7 @@ class AudioPlayoutBudget {
             if(lastChange?.let{nowMs-it>=1000}!=false && targetFrames<MAX_TARGET) {
                 targetFrames+=240;lastChange=nowMs
             }
-        } else if(targetFrames>MIN_TARGET && lastStarved?.let{nowMs-it>=15000}==true &&
+        } else if(targetFrames>minimumTargetFrames && lastStarved?.let{nowMs-it>=15000}==true &&
             lastChange?.let{nowMs-it>=5000}!=false) {
             targetFrames-=240;lastChange=nowMs
         }

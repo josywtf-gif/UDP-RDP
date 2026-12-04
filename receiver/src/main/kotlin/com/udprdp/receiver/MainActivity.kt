@@ -540,7 +540,7 @@ class MainActivity:Activity() {
             syncBeacons()
             runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
             presentationRetryUsed=false;presentationMismatchSince=0L
-            sessionAudio=SessionAudio(from.address,id.hashCode(),sessionRoute)
+            sessionAudio=SessionAudio(from.address,id.hashCode(),sessionRoute,receiverOptions.audioTargetMs)
             compatibilityAttempt=false;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.reset(now);recoveryVisible=false;videoStallVisible=false
             telemetry.clear();telemetrySeq=0;telemetryStart=SystemClock.elapsedRealtime();lastTelemetryReply=0;lastTelemetrySeq=0;rxLinkMbps=0
             if(!sessionUsb)runCatching { wifiLock=getSystemService(android.net.wifi.WifiManager::class.java).createWifiLock(wifiLockMode(),"UDP-RDP:playback").apply { setReferenceCounted(false); acquire() } }
@@ -728,7 +728,7 @@ class MainActivity:Activity() {
             }
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
             displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,route=sessionRoute,
-            requestedPacerWaitMs=receiverOptions.pacerWaitMs,
+            requestedPacerWaitMs=receiverOptions.pacerWaitMs,phaseMode=receiverOptions.phaseMode,
             reportLink={ f -> handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token)reply("linkFeedback",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation).put("decoderEpoch",token).put("sequence",f.sequence).put("packets",f.packets).put("repaired",f.repaired).put("missingShards",f.missingShards).put("expired",f.expired).put("socketDrops",f.socketDrops).put("fullBatches",f.fullBatches).put("pendingPeak",f.pendingPeak).put("lateFrames",f.lateFrames).put("decoderOverload",f.decoderOverload))
             } }) { e ->

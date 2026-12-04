@@ -15,7 +15,7 @@ import kotlin.concurrent.thread
 
 /** Audio is session-scoped, not decoder-scoped. The RX worker only receives
  * and copies PCM; the renderer is the sole owner of AudioTrack. */
-class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,private val route:LocalRoute?=null) {
+class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,private val route:LocalRoute?=null,private val requestedAudioTargetMs:Int=ManualTuning.AUTO) {
     @Volatile var fecEnabled=false
     @Volatile var opusEnabled=false
     @Volatile private var opusFailed=false
@@ -141,9 +141,9 @@ class SessionAudio(private val host:InetAddress,private val fecToken:Int=0,priva
             audioRateSupported.set(1)
             // Report the actual HAL capacity; do not assume the requested low-latency buffer was applied.
             if(t.performanceMode!=AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)Log.w("UDP-RDP","AudioTrack low-latency mode unavailable")
-            val budget=AudioPlayoutBudget()
+            val budget=AudioPlayoutBudget(requestedAudioTargetMs)
             val maximumTarget=t.bufferSizeInFrames.coerceAtLeast(1)
-            val requestedThreshold=minOf(AudioPlayoutBudget.MIN_TARGET,maximumTarget)
+            val requestedThreshold=minOf(budget.minimumTargetFrames,maximumTarget)
             val threshold=if(Build.VERSION.SDK_INT>=31) {
                 runCatching { t.setStartThresholdInFrames(requestedThreshold);t.startThresholdInFrames }
                     .getOrElse { runCatching { t.startThresholdInFrames }.getOrDefault(maximumTarget) }
