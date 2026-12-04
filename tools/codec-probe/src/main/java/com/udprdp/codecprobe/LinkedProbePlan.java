@@ -1,5 +1,5 @@
 package com.udprdp.codecprobe;
-/** One fixed 30-minute sweep, no runtime auto-tuning. */
+/** Fixed 30-minute external baseline and 60-minute local screening; no auto-tuning. */
 final class LinkedProbePlan {
     static final int SLOT_MS=90000, WARMUP_MS=10000;
     static final String AVC="video/avc", HEVC="video/hevc";
@@ -7,12 +7,19 @@ final class LinkedProbePlan {
         final String id,mime;
         final int edge,fps,mbps,idr;
         final boolean async,headroom,cbr,audio,tvLow,tvSurface,tvBalanced;
+        final int cap,rate;
+        final boolean vendor,stdLL,latency,priority,qp;
         Stage(String id,String mime,int edge,int fps,int mbps,int idr,boolean async,boolean headroom,boolean cbr,boolean audio,boolean tvLow,boolean tvSurface,boolean tvBalanced){
+            this(id,mime,edge,fps,mbps,idr,async,headroom,cbr,audio,tvLow,tvSurface,tvBalanced,0,0,true,true,true,true,true);
+        }
+        Stage(String id,String mime,int edge,int fps,int mbps,int idr,boolean async,boolean headroom,boolean cbr,boolean audio,boolean tvLow,boolean tvSurface,boolean tvBalanced,int cap,int rate,boolean vendor,boolean stdLL,boolean latency,boolean priority,boolean qp){
+            this.cap=cap;this.rate=rate;this.vendor=vendor;this.stdLL=stdLL;this.latency=latency;this.priority=priority;this.qp=qp;
             this.id=id;this.mime=mime;this.edge=edge;this.fps=fps;this.mbps=mbps;this.idr=idr;this.async=async;this.headroom=headroom;this.cbr=cbr;this.audio=audio;this.tvLow=tvLow;this.tvSurface=tvSurface;this.tvBalanced=tvBalanced;
         }
     }
     private static Stage normal(String id,String mime,int edge,int fps,int mbps,int idr){return new Stage(id,mime,edge,fps,mbps,idr,true,false,true,true,true,true,false);}
     private static Stage ref(){return normal("REF_AVC1080_60_12",AVC,1080,60,12,10);}
+    private static Stage tune(String id,int cap,int rate,boolean vendor,boolean stdLL,boolean latency,boolean priority,boolean qp){return new Stage(id,AVC,1080,60,12,10,true,false,true,true,true,true,false,cap,rate,vendor,stdLL,latency,priority,qp);}
     private static final Stage[] PLAN={
         ref(),new Stage("SYNC",AVC,1080,60,12,10,false,false,true,true,true,true,false),
         ref(),new Stage("RATE120_HINT",AVC,1080,60,12,10,true,true,true,true,true,true,false),ref(),
@@ -24,10 +31,18 @@ final class LinkedProbePlan {
         new Stage("TV_LL_OFF",AVC,1080,60,12,10,true,false,true,true,false,true,false),
         new Stage("TV_BALANCED",AVC,1080,60,12,10,true,false,true,true,true,true,true),
         new Stage("TV_TEXTURE",AVC,1080,60,12,10,true,false,true,true,true,false,false),
-        new Stage("AUDIO_OFF",AVC,1080,60,12,10,true,false,true,false,true,true,false),ref()
+        new Stage("AUDIO_OFF",AVC,1080,60,12,10,true,false,true,false,true,true,false),ref(),
+        tune("CAP60",60,0,true,true,true,true,true),tune("CAP61",61,0,true,true,true,true,true),tune("CAP65",65,0,true,true,true,true,true),ref(),
+        tune("CAP75",75,0,true,true,true,true,true),tune("RATE60",0,60,true,true,true,true,true),tune("VENDOR_LL_OFF",0,0,false,true,true,true,true),ref(),
+        tune("STANDARD_LL_OFF",0,0,true,false,true,true,true),tune("LATENCY_HINT_OFF",0,0,true,true,false,true,true),tune("PRIORITY_HINT_OFF",0,0,true,true,true,false,true),ref(),
+        tune("QP_GUARD_OFF",0,0,true,true,true,true,false),tune("CAP63",63,0,true,true,true,true,true),tune("CAP70_EXPLICIT",70,0,true,true,true,true,true),ref(),
+        new Stage("DIRECT_RELEASE_REPEAT",AVC,1080,60,12,10,true,false,true,true,false,true,false),
+        new Stage("AUDIO_OFF_REPEAT",AVC,1080,60,12,10,true,false,true,false,true,true,false),ref(),ref()
     };
-    static final int COUNT=PLAN.length,TOTAL_MS=COUNT*SLOT_MS;
+    static final int EXTERNAL_COUNT=20, COUNT=PLAN.length,TOTAL_MS=COUNT*SLOT_MS;
+    static int count(boolean local){return local?COUNT:EXTERNAL_COUNT;}
+    static int totalMs(boolean local){return count(local)*SLOT_MS;}
     static Stage at(int index){return PLAN[index];}
     static int indexAt(long elapsed){return elapsed<0?0:(int)Math.min(COUNT,elapsed/SLOT_MS);}
-    static String describe(int index){Stage s=at(index);return s.id+" mime="+s.mime+" edge="+s.edge+" fps="+s.fps+" mbps="+s.mbps+" idr="+s.idr+" async="+s.async+" headroom="+s.headroom+" cbr="+s.cbr+" audio="+s.audio+" tvLow="+s.tvLow+" tvSurface="+s.tvSurface+" tvBalanced="+s.tvBalanced;}
+    static String describe(int index){Stage s=at(index);return s.id+" mime="+s.mime+" edge="+s.edge+" fps="+s.fps+" mbps="+s.mbps+" idr="+s.idr+" async="+s.async+" headroom="+s.headroom+" cbr="+s.cbr+" audio="+s.audio+" tvLow="+s.tvLow+" tvSurface="+s.tvSurface+" tvBalanced="+s.tvBalanced+" capOverride="+s.cap+" rateOverride="+s.rate+" vendor="+s.vendor+" stdLL="+s.stdLL+" latencyHint="+s.latency+" priorityHint="+s.priority+" qpGuard="+s.qp;}
 }

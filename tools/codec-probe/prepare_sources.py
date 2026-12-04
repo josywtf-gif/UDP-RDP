@@ -181,7 +181,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
     "a": "                            lanRoute=LanRoute.find(this,host)\n                                ?: error(\"Wi-Fi: не найден локальный маршрут к телевизору\")\n                            val route=requireNotNull(mediaRoute())\n                            sessionReport?.noteEncoder(\"LAN route: \"+route.interfaceName+\"; local=\"+route.local+\"; target=\"+host+\"; pinned=\"+route.pinned,0)\n                            session=UUID.randomUUID().toString()\n                            val socket=Wire.socket(route=route,peer=host)",
-    "b": "                            lanRoute=if(localLoopback)null else LanRoute.find(this,host)\n                                ?: error(\"Wi-Fi: не найден локальный маршрут к телевизору\")\n                            val route=mediaRoute()\n                            if(localLoopback)sessionReport?.noteEncoder(\"LOOPBACK: same device; UDP/RTP/RS; no physical Wi-Fi; headless sink; combined load\",0)\n                            else sessionReport?.noteEncoder(\"LAN route: \"+requireNotNull(route).interfaceName+\"; local=\"+route.local+\"; target=\"+host+\"; pinned=\"+route.pinned,0)\n                            session=UUID.randomUUID().toString()\n                            val socket=Wire.socket(route=route,peer=host,bindLocal=if(localLoopback)host else null)",
+    "b": "                            lanRoute=if(localLoopback)null else LanRoute.find(this,host)\n                                ?: error(\"Wi-Fi: не найден локальный маршрут к телевизору\")\n                            val route=mediaRoute()\n                            if(localLoopback)sessionReport?.noteEncoder(\"LOOPBACK: same device; UDP/RTP/RS; no physical Wi-Fi; headless sink; combined load; NOT_MEASURED: physical USB/TCP, panel, exact GPU completion, physical A/V offset, isolated capture/encoder, injected loss\",0)\n                            else sessionReport?.noteEncoder(\"LAN route: \"+requireNotNull(route).interfaceName+\"; local=\"+route.local+\"; target=\"+host+\"; pinned=\"+route.pinned,0)\n                            session=UUID.randomUUID().toString()\n                            val socket=Wire.socket(route=route,peer=host,bindLocal=if(localLoopback)host else null)",
     "count": 1
   },
   {
@@ -436,6 +436,49 @@ PATCHES = json.loads(r'''[
     "b": "            val t=try{makeTrack(true)}catch(e:Exception){Log.w(\"UDP-RDP\",\"Low latency AudioTrack rejected; compatible output\",e);makeTrack(false)}\n            if(localLoopback)t.setVolume(0f)",
     "count": 1
   }
+,
+{
+  "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+  "a": "val preferredRate=if(wantsHeadroom)fps*2 else if(nativeLow || (usbSession && i.getBooleanExtra(\"low\",true)))fps*3/2 else fps",
+  "b": "val preferredRate=i.getIntExtra(\"diagRate\",0).takeIf{it>0} ?: (if(wantsHeadroom)fps*2 else if(nativeLow || (usbSession && i.getBooleanExtra(\"low\",true)))fps*3/2 else fps)",
+  "count": 1
+},
+{
+  "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+  "a": "setInteger(MediaFormat.KEY_LATENCY,0)\n                if(Build.VERSION.SDK_INT>=30) setInteger(MediaFormat.KEY_LOW_LATENCY,1)",
+  "b": "if(i.getBooleanExtra(\"diagLatency\",true))setInteger(MediaFormat.KEY_LATENCY,0)\n                if(Build.VERSION.SDK_INT>=30 && i.getBooleanExtra(\"diagStdLL\",true)) setInteger(MediaFormat.KEY_LOW_LATENCY,1)",
+  "count": 1
+},
+{
+  "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+  "a": "if(i.getBooleanExtra(\"realtime\",true)) setInteger(MediaFormat.KEY_PRIORITY,0)",
+  "b": "if(i.getBooleanExtra(\"realtime\",true) && i.getBooleanExtra(\"diagPriority\",true)) setInteger(MediaFormat.KEY_PRIORITY,0)",
+  "count": 1
+},
+{
+  "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+  "a": "val tryVendorLatency=Build.VERSION.SDK_INT>=31 && i.getBooleanExtra(\"low\",true) &&",
+  "b": "val tryVendorLatency=i.getBooleanExtra(\"diagVendor\",true) && Build.VERSION.SDK_INT>=31 && i.getBooleanExtra(\"low\",true) &&",
+  "count": 1
+},
+{
+  "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+  "a": "requestedEncoderCap=choice.mode.encoderMaxFpsForSource(c.canonicalName,sourceRefreshHz,vendorHint,async)",
+  "b": "requestedEncoderCap=i.getIntExtra(\"diagCap\",0).takeIf{it>=fps}?.toFloat() ?: choice.mode.encoderMaxFpsForSource(c.canonicalName,sourceRefreshHz,vendorHint,async)",
+  "count": 1
+},
+{
+  "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+  "a": "val sourceHealth=SourceHealthMonitor()",
+  "b": "val sourceHealth=SourceHealthMonitor()\n        var diagPreviousOutputUs=0L\n        var diagPreviousPtsUs=0L\n        var diagLastSpikeUs=0L",
+  "count": 1
+},
+{
+  "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+  "a": "ageWindow.add(if(validAge)deltaUs else null,false)",
+  "b": "ageWindow.add(if(validAge)deltaUs else null,false)\n                                // Bounded anomaly samples, not a per-frame report queue.\n                                val eventUs=(if(availableNs>0L)availableNs else drainedNs)/1000L\n                                val pts=info.presentationTimeUs\n                                val outputGap=if(diagPreviousOutputUs>0L)eventUs-diagPreviousOutputUs else -1L\n                                val ptsGap=if(diagPreviousPtsUs>0L && pts>0L)pts-diagPreviousPtsUs else -1L\n                                diagPreviousOutputUs=eventUs;diagPreviousPtsUs=pts\n                                val gapLimit=1_500_000L/currentSpec.fps.coerceAtLeast(1)\n                                if((outputGap>gapLimit || ptsGap>gapLimit || (validAge && deltaUs>40_000L) || callbackUs>5_000L) && eventUs-diagLastSpikeUs>=250_000L){\n                                    diagLastSpikeUs=eventUs\n                                    sessionReport?.noteEncoder(\"DIAG_SPIKE monoUs=$eventUs ptsUs=$pts outputGapUs=$outputGap ptsGapUs=$ptsGap ageUs=${if(validAge)deltaUs else -1L} preCallbackAgeUs=${preCallbackAgeUs ?: -1L} callbackDrainUs=$callbackUs key=$key bytes=$completeFrameBytes; sampled max 4/s\",currentSpec.generation)\n                                }",
+  "count": 1
+}
 ]''')
 
 def main():

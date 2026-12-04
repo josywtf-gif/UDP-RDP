@@ -187,3 +187,8 @@
 
 - Diagnostics-14: третий режим Loopback, 127.0.0.1, настоящий RTP/RS и общий код sender/receiver; без внешнего устройства. Встроенный приёмник в Activity, PRIVATE ImageReader вместо вывода на экран, звук RX исключён из повторного захвата. Двадцать этапов, один отчёт LOOPBACK, никаких искусственных потерь на первом прогоне.
 - Приёмка: CI, запуск с отключёнными Wi-Fi/USB, реальные входные/декодированные/потреблённые кадры, аудио и 20 этапов, освобождение ресурсов и повторный старт. Проверить Wi-Fi/USB отдельно. Измерения относятся к совместной нагрузке одного устройства, не к физической сети/панели ТВ; SurfaceView/TextureView сравнение неприменимо. Production W01/W05 не продвигаем до физического подтверждения.
+
+
+## DIAG-FULL-015 — WAITING_FOR_TEST
+
+- Diagnostics-15: 60-minute 40-stage loopback screening with single-action default UI; external 30-minute modes preserved. Compare actual negotiated settings, repeated reference, cadence and DIAG_SPIKE. Confirm CI and complete device report; COMPLETE is not quality PASS. Separate source isolation/direct EGL, injected loss and physical TV/USB/A/V timing are not yet covered by the unified run. Production W01/W05 remain open; no optimization before evidence.

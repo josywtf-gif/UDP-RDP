@@ -366,3 +366,8 @@
 
 - Base cc9c8ba0436c4bd3e40c347f8796e7211af5600b; main CI 47339693083 success; diagnostics CI 47339693207 failed Kotlin compilation, job 145064028656, generated receiver MainActivity.kt:839. Local UDP address/roundtrip test PASS, all 71 adapter anchors validated. Nullable ImageReader.close() became last expression of try/finally, inferring ()->Unit? instead of required ()->Unit for Playback.close/afterLifecycle. Explicit Unit return and callback type; no change in disposal order, route, stages or production source.
 - WAITING_FOR_TEST: new CI and real device Loopback test not yet verified. Diagnostics-14 retained. No production optimization accepted.
+
+
+## 2026-12-04 — DIAG-FULL-015 — Diagnostics-15 local screening
+
+- Base 261b8f5c1bf446f68e3f342f4d0f37158bb07f47; diagnostics CI 47341834057 and production CI 47341833987 success. Diagnostics-14 local device log completed 20 stages; steady-state loss/queue drops absent; uneven output intervals and direct-release difference require causal isolation. Expand diagnostic-only sweep to 40×90 s, new explicit CAP/rate/vendor/std LL/latency/priority/QP variants, repeated references, bounded DIAG_SPIKE event samples. Main phone diagnostic screen matches requested dark-green single-action design, defaults to loopback; external modes retain 20 stages/30 minutes and advanced source/history access. No change to production source, transport, dependencies or settings. Adapter anchors checked against base. WAITING_FOR_TEST: CI and physical run; no root cause or performance PASS. Remaining: unified isolated capture/encoder/direct input, controlled impairment, actual panel/audio timing, system trace as needed. Rollback by specific revert DIAG-FULL-015 after agreement.

@@ -11,7 +11,7 @@ final class SourceGameClock {
     private static long frames,previousNs,maxGapNs;
     static synchronized void reset(){origin=-1;remaining=SourceProbeProfile.AUTO_SECONDS*1000L;duration=0;failure=null;viewport=renderer="unavailable";drawCalls=triangles=0;lastFps=0;lastGapUs=0;frames=previousNs=maxGapNs=0;}
     static synchronized void begin(long now,int stage){origin=now;remaining=SourceProbeProfile.remainingMs(stage);duration=SourceProbeProfile.durationSeconds(stage)*1000L;frames=previousNs=maxGapNs=0;}
-    static synchronized void beginLinked(long now){origin=now;remaining=1800000;duration=1800000;frames=previousNs=maxGapNs=0;}
+    static synchronized void beginLinked(long now,long totalMs){origin=now;remaining=totalMs;duration=totalMs;frames=previousNs=maxGapNs=0;}
     static long remainingMs(long now){long start=origin;return start<0?remaining:Math.max(0,remaining-Math.min(duration,Math.max(0,now-start)));}
     static long phaseMs(long now){long start=origin;return start<0?0:Math.max(0,now-start)%(SourceProbeProfile.SLOT_SECONDS*1000L);}
     static synchronized void frame(long nowNs){if(origin<0)return;if(previousNs>0)maxGapNs=Math.max(maxGapNs,nowNs-previousNs);previousNs=nowNs;frames++;}

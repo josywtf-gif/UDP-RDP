@@ -12,8 +12,8 @@ android {
         applicationId = "com.udprdp.codecprobe"
         minSdk = 29
         targetSdk = 34
-        versionCode = 14
-        versionName = "Diagnostics-14"
+        versionCode = 15
+        versionName = "Diagnostics-15"
     }
     signingConfigs {
         create("permanent") {
