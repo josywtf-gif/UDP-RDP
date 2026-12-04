@@ -50,6 +50,12 @@
 - По согласованию пользователя сокращаем избыточный cooldown только первого IDR при готовности нового USB-видеоканала после native connect/write failure. Существующий флаг заменён одноразовым состоянием; transportReady, pending/outstanding guard, 160ms floor и обычные повторные запросы сохранены. Wi-Fi не меняем; см. changelog.
 - Приёмка: новый CI, тот же ТВ и обе APK, USB 1080p60 AVC12 FIT-OFF 5–7 мин, старт/разворот/игра/переподключение; сравнить waitingKeyDrops, паузы RX, ошибки и число IDR, стабильный FPS/задержку. При регрессии точечный revert; W01/W01.1 не PASS.
 
+## USB-TCP-SOCKET-EVIDENCE-001 — WAITING_FOR_TEST
+
+- v1.0.188 CI success, 9 body ETIMEDOUT/9 восстановлений, 218 waitingKeyDrops, USB smoke-test FAIL; первичная причина не локализована глубже локальной TCP отправки. Не изменять следующий этап или повторно корректировать IDR без доказательств.
+- Сохранить состояние TCP TX сокета непосредственно перед закрытием на header/body failure в существующих слотах статистики, вывести только в существующем USB отчёте. Не менять TCP параметры, очереди, протокол, USB bridge, Wi-Fi или частоту измерений. Native regression test моделирует backpressure. См. changelog.
+- Приёмка: CI нового SHA, одинаковые APK, тот же ТВ и сценарий 1080p60 AVC12 FIT-OFF 5–7 мин, сопоставить failureId и remainingBytes/wouldBlock/outq/notSent/TCP_INFO с USB мостами. Выбрать локальное исправление только после подтверждения причины; проверить контроль Wi-Fi. W01/W01.1 и USB-RECOVERY-IDR-001 не PASS.
+
 ## Этап W — Wi-Fi (первый)
 
 | ID | Статус | Шаг | Что подтвердить перед переходом |

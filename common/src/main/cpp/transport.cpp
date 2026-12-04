@@ -4,6 +4,9 @@
 #include "fec.hpp"
 #include <jni.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <linux/sockios.h>
+#include <cstddef>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
 #include <poll.h>
@@ -318,6 +321,27 @@ struct Engine {
     // Last TCP TX failure only; exported through existing sender stats.
     enum TcpFailure { TCP_NONE=0,TCP_DEADLINE=1,TCP_CONNECT=2,TCP_HEADER=3,TCP_BODY=4 };
     int tcpFailureStage=TCP_NONE,tcpFailureErrno=0;
+    int64_t tcpBytesRemaining=-1,tcpWouldBlock=0,tcpLastPoll=-1;
+    int64_t tcpOutq=-1,tcpNotSent=-1,tcpUnacked=-1,tcpProbes=-1,tcpRetransmits=-1,tcpRtoUs=-1;
+    void resetTcpFailure(){
+        tcpFailureStage=TCP_NONE;tcpFailureErrno=0;tcpBytesRemaining=tcpLastPoll=-1;tcpWouldBlock=0;
+        tcpOutq=tcpNotSent=tcpUnacked=tcpProbes=tcpRetransmits=tcpRtoUs=-1;
+    }
+    // Capture the local TCP socket before close destroys the evidence. No
+    // socket option changes, retries or extra system calls on successful writes.
+    void snapshotTcpFailure(){
+        int queued=0;
+        if(ioctl(fd,SIOCOUTQ,&queued)==0)tcpOutq=queued;
+#ifdef SIOCOUTQNSD
+        if(ioctl(fd,SIOCOUTQNSD,&queued)==0)tcpNotSent=queued;
+#endif
+        struct tcp_info info{};socklen_t len=sizeof(info);
+        if(getsockopt(fd,IPPROTO_TCP,TCP_INFO,&info,&len)==0&&
+           len>=offsetof(struct tcp_info,tcpi_unacked)+sizeof(info.tcpi_unacked)){
+            tcpUnacked=info.tcpi_unacked;tcpProbes=info.tcpi_probes;
+            tcpRetransmits=info.tcpi_retransmits;tcpRtoUs=info.tcpi_rto;
+        }
+    }
     ~Engine(){closeFd(client);closeFd(fd);}
     bool init(){
         if(tcp&&!receiver){
@@ -382,15 +406,18 @@ struct Engine {
             ssize_t r=send(fd,b,n,MSG_NOSIGNAL|MSG_DONTWAIT);
             if(r>0){b+=r;n-=size_t(r);continue;}
             if(r<0&&errno==EINTR)continue;
-            if(r<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){pollfd p{fd,POLLOUT,0};poll(&p,1,2);continue;}
-            tcpFailureErrno=r<0?errno:0;
+            if(r<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
+                ++tcpWouldBlock;pollfd p{fd,POLLOUT,0};const int ready=poll(&p,1,2);
+                tcpLastPoll=ready<0?-errno:p.revents;continue;
+            }
+            tcpFailureErrno=r<0?errno:0;tcpBytesRemaining=n;
             return false;
         }
-        if(n)tcpFailureErrno=cancelled.load(std::memory_order_relaxed)?ECANCELED:ETIMEDOUT;
+        if(n){tcpFailureErrno=cancelled.load(std::memory_order_relaxed)?ECANCELED:ETIMEDOUT;tcpBytesRemaining=n;}
         return n==0;
     }
     bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0){
-        if(tcp){tcpFailureStage=TCP_NONE;tcpFailureErrno=0;}
+        if(tcp)resetTcpFailure();
         if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
         const auto started=Clock::now();
         const uint32_t checksum=crc32(data,n);
@@ -405,7 +432,7 @@ struct Engine {
             if(!writeAll(b,sizeof(b),deadline))tcpFailureStage=TCP_HEADER;
             else if(!writeAll(data,n,deadline))tcpFailureStage=TCP_BODY;
             else return true;
-            closeFd(fd);return false;
+            snapshotTcpFailure();closeFd(fd);return false;
         }
         if(fd<0)return false;
         const int k=groupSize(flags),count=int((n+rs::SHARD-1)/rs::SHARD);
@@ -913,9 +940,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative
         s[27]=e->txDatagrams;s[28]=e->txCalls;s[29]=e->txPartial;s[30]=e->txBlocked;
         s[31]=e->txMaxGapUs;s[32]=e->txMaxPaceUs;s[33]=e->txTrafficClass;
         s[34]=e->txSmoothFrames;s[35]=e->txFastFrames;s[36]=e->txPacingRateMbps;s[37]=e->txBatchSize;
-        // Slots 27/28 are UDP-only counters on the sender; TCP TX uses
-        // them for the last failed write/connect stage and error code.
-        if(e->tcp&&!e->receiver){s[27]=e->tcpFailureStage;s[28]=e->tcpFailureErrno;}
+        // TCP TX reuses sender-only UDP slots for the last failure snapshot.
+        // Missing kernel data is -1; UDP TX and all RX slots are unchanged.
+        if(e->tcp&&!e->receiver){
+            s[27]=e->tcpFailureStage;s[28]=e->tcpFailureErrno;
+            s[29]=e->tcpBytesRemaining;s[30]=e->tcpWouldBlock;s[31]=e->tcpLastPoll;
+            s[32]=e->tcpOutq;s[33]=e->tcpNotSent;s[34]=e->tcpUnacked;
+            s[35]=e->tcpProbes;s[36]=e->tcpRetransmits;s[37]=e->tcpRtoUs;
+        }
         e->txSmoothFrames=e->txFastFrames=0;
         e->txDatagrams=e->txCalls=e->txPartial=e->txBlocked=e->txMaxPaceUs=0;e->txMaxGapUs=-1;
         s[38]=e->fastRecovery;s[39]=e->dependencyDiscard;

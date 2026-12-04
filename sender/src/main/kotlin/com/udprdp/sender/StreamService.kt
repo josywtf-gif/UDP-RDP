@@ -897,8 +897,13 @@ class StreamService:Service() {
                                 1->"deadline";2->"connect";3->"header";4->"body";else->"unknown"
                             }
                             sessionReport?.noteEncoder("TcpSendFailure: stage=$stage; error=${stats?.getOrNull(28) ?: 0L}; id=$id; key=$key; bytes=${unit.payload.size}; ageUs=$queueUs; budgetUs=$remaining; elapsedUs=$sendUs; discarded=$discarded",currentSpec.generation)
-                            if(usbTcp)UsbSenderBridge.videoTiming()?.let {
-                                sessionReport?.noteEncoder("USB sender bridge: failureId=$id; $it",currentSpec.generation)
+                            if(usbTcp) {
+                                if(failureCode==3 || failureCode==4)stats?.let { s ->
+                                    sessionReport?.noteEncoder("USB TCP socket: failureId=$id; remainingBytes=${s.getOrElse(29){-1L}}; wouldBlock=${s.getOrElse(30){-1L}}; lastPoll=${s.getOrElse(31){-1L}}; outqBytes=${s.getOrElse(32){-1L}}; notSentBytes=${s.getOrElse(33){-1L}}; unacked=${s.getOrElse(34){-1L}}; probes=${s.getOrElse(35){-1L}}; retransmits=${s.getOrElse(36){-1L}}; rtoUs=${s.getOrElse(37){-1L}}",currentSpec.generation)
+                                }
+                                UsbSenderBridge.videoTiming()?.let {
+                                    sessionReport?.noteEncoder("USB sender bridge: failureId=$id; $it",currentSpec.generation)
+                                }
                             }
                         }
                         sourceDrops.addAndGet(discarded)

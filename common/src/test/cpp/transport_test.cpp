@@ -552,10 +552,30 @@ static void tcpFailureDiagnostics(){
     tx.fd=pair[0];
     assert(tx.sendFrame(3,KEY,0,0,bytes,sizeof(bytes),12000000));
     assert(tx.tcpFailureStage==Engine::TCP_NONE&&tx.tcpFailureErrno==0);
+    assert(tx.tcpBytesRemaining==-1&&tx.tcpWouldBlock==0&&tx.tcpOutq==-1);
     close(pair[1]);
 }
+static void tcpBackpressureSnapshot(){
+    Engine rx,tx;rx.tcp=tx.tcp=true;rx.receiver=true;rx.token=tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=0;rx.peerLen=sizeof(*a);
+    assert(rx.init());sockaddr_in local{};socklen_t len=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&len)==0);
+    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+    assert(tx.init()&&tx.connectTcp());
+    // Deliberately do not consume the receiver's TCP stream. Limit the
+    // test sender buffer so a large frame cannot fit in the kernel queue.
+    int small=8192;assert(setsockopt(tx.fd,SOL_SOCKET,SO_SNDBUF,&small,sizeof(small))==0);
+    std::vector<uint8_t> bytes(MAX_FRAME,42);
+    assert(!tx.sendFrame(1,0,0,0,bytes.data(),bytes.size(),12000000,3,false,60000));
+    assert(tx.tcpFailureStage==Engine::TCP_BODY&&tx.tcpFailureErrno==ETIMEDOUT&&tx.fd==-1);
+    assert(tx.tcpBytesRemaining>0&&tx.tcpBytesRemaining<=int64_t(bytes.size()));
+    assert(tx.tcpWouldBlock>0&&tx.tcpOutq>=0&&tx.tcpUnacked>=0&&tx.tcpRtoUs>0);
+    // Unsupported SIOCOUTQNSD may return -1; a supported count cannot be negative.
+    assert(tx.tcpNotSent>=-1);
+}
 int main(){
-    tcpFailureDiagnostics();
+    tcpFailureDiagnostics();tcpBackpressureSnapshot();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
