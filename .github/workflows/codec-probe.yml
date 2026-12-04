@@ -5,6 +5,12 @@ on:
     branches: [main]
     paths:
       - 'tools/codec-probe/**'
+      - 'sender/src/main/**'
+      - 'receiver/src/main/**'
+      - 'common/src/main/**'
+      - 'common/build.gradle.kts'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
       - '.github/workflows/codec-probe.yml'
 permissions:
   contents: read
@@ -31,6 +37,8 @@ jobs:
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceProbeProfileTest
           javac -cp /tmp/probe-test -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/SourceGameClock.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceGameClockTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceGameClockTest
+          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LinkedProbePlan.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LinkedProbePlanTest.java
+          java -cp /tmp/probe-test com.udprdp.codecprobe.LinkedProbePlanTest
       - name: Build separate diagnostic APK
         run: |
           SDKMANAGER="$(command -v sdkmanager || true)"
@@ -39,7 +47,7 @@ jobs:
           fi
           test -x "$SDKMANAGER"
           for attempt in 1 2 3; do
-            if "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0"; then
+            if "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -49,11 +57,11 @@ jobs:
             echo "::warning::Android SDK installation failed; retrying (attempt $attempt)"
             sleep 10
           done
-          gradle -PcodecProbe=true :tools:codec-probe:assembleDebug --no-daemon
+          gradle -PcodecProbe=true :common:testDebugUnitTest :tools:codec-probe:assembleDebug --no-daemon
           mkdir -p dist
-          cp tools/codec-probe/build/outputs/apk/debug/codec-probe-debug.apk dist/UDP-RDP-CodecProbe.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify dist/UDP-RDP-CodecProbe.apk
+          cp tools/codec-probe/build/outputs/apk/debug/codec-probe-debug.apk dist/UDP-RDP-Diagnostics.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify dist/UDP-RDP-Diagnostics.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: UDP-RDP-CodecProbe
-          path: dist/UDP-RDP-CodecProbe.apk
+          name: UDP-RDP-Diagnostics
+          path: dist/UDP-RDP-Diagnostics.apk

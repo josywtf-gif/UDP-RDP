@@ -1,11 +1,18 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
     <uses-feature android:name="android.software.leanback" android:required="false"/>
-    <application android:label="UDP-RDP Codec Probe" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false">
+    <uses-feature android:name="android.hardware.usb.host" android:required="false"/>
+    <application android:label="UDP-RDP Diagnostics" android:theme="@style/AppTheme" android:icon="@drawable/diagnostics_icon" android:banner="@drawable/diagnostics_banner" android:allowBackup="false" android:allowAudioPlaybackCapture="true" android:enableOnBackInvokedCallback="false">
+        <service android:name="com.udprdp.sender.StreamService" android:exported="false" android:foregroundServiceType="mediaProjection" android:stopWithTask="false"/>
+        <activity android:name="com.udprdp.receiver.MainActivity" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".ProbeActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden"/>
         <service android:name=".SourceProbeService" android:exported="false" android:foregroundServiceType="mediaProjection"/>
-        <activity android:name=".ProbeActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden">
+        <activity android:name=".DiagnosticsActivity" android:exported="true" android:configChanges="orientation|screenSize|keyboardHidden|density|screenLayout|smallestScreenSize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>

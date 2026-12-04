@@ -20,6 +20,7 @@ public final class ProbeActivity extends Activity {
     private boolean sourceStarting,tv;
     private FrameLayout content;
     private LinearLayout menu;
+    private final com.udprdp.common.AmbientBackground ambient=new com.udprdp.common.AmbientBackground();
     private GameStressView game;
     private TextView gameHud;
     private int previousOrientation;
@@ -49,7 +50,7 @@ public final class ProbeActivity extends Activity {
         int p=(int)(12*getResources().getDisplayMetrics().density);
         root.setPadding(p,p,p,p);
         TextView heading=new TextView(this);
-        heading.setText("W01.1 • Codec Probe — остановите UDP-RDP на обоих устройствах перед тестом");
+        heading.setText("UDP-RDP Diagnostics • Локальные тесты");heading.setTextSize(20);heading.setTextColor(android.graphics.Color.WHITE);
         root.addView(heading);
         local=new Button(this);local.setText("1. Проверить кодеки устройства");root.addView(local);
         load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
@@ -64,6 +65,8 @@ public final class ProbeActivity extends Activity {
         report=new TextView(this);report.setTextIsSelectable(true);
         scroll.addView(report);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,2f));
         controls=new Button[]{local,load,save,source,sourceSave};
+        for(Button b:controls)com.udprdp.common.Ui.INSTANCE.styleButton(this,b,b==source,false);
+        root.setBackground(ambient);
         if(tv){
             root.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
             video.setFocusable(false);video.setFocusableInTouchMode(false);
@@ -72,9 +75,6 @@ public final class ProbeActivity extends Activity {
             scroll.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             for(Button b:controls){
                 b.setId(View.generateViewId());b.setFocusable(true);b.setFocusableInTouchMode(true);
-                b.setBackgroundTintList(new android.content.res.ColorStateList(
-                    new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{android.R.attr.state_focused},new int[]{}},
-                    new int[]{0xff303030,0xff397b55,0xff505050}));
                 b.setOnFocusChangeListener((v,focused)->{if(focused)preferredFocus=b;});
             }
         }
@@ -150,12 +150,12 @@ public final class ProbeActivity extends Activity {
         Intent consent=android.os.Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();
         try{startActivityForResult(consent,CAPTURE);}catch(Exception e){append("MediaProjection unavailable: "+e);}
     }
-    @Override protected void onResume(){super.onResume();sourceUi.removeCallbacks(refreshSource);sourceUi.post(refreshSource);}
-    @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);if(game!=null){stopGame();game.onPause();}super.onPause();}
+    @Override protected void onResume(){super.onResume();ambient.setAnimating(game==null);sourceUi.removeCallbacks(refreshSource);sourceUi.post(refreshSource);}
+    @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);if(game!=null){stopGame();game.onPause();}ambient.setAnimating(false);super.onPause();
     private void openGame(){
         previousOrientation=getRequestedOrientation();
         SourceGameClock.reset();
-        game=new GameStressView(this);menu.setVisibility(View.GONE);
+        ambient.setAnimating(false);game=new GameStressView(this);menu.setVisibility(View.GONE);
         content.addView(game,new FrameLayout.LayoutParams(-1,-1));
         gameHud=new TextView(this);gameHud.setTextColor(0xffe6f5ea);gameHud.setTextSize(12);
         gameHud.setTypeface(android.graphics.Typeface.MONOSPACE);gameHud.setBackgroundColor(0xb5101715);
@@ -173,7 +173,7 @@ public final class ProbeActivity extends Activity {
     private void closeGame(){
         if(game==null)return;
         if(gameHud!=null){content.removeView(gameHud);gameHud=null;}
-        content.removeView(game);game=null;menu.setVisibility(View.VISIBLE);
+        content.removeView(game);game=null;menu.setVisibility(View.VISIBLE);ambient.setAnimating(true);
         getWindow().getDecorView().setSystemUiVisibility(0);setRequestedOrientation(previousOrientation);
     }
     private void stopGame(){
