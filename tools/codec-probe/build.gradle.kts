@@ -6,8 +6,8 @@ android {
         applicationId = "com.udprdp.codecprobe"
         minSdk = 29
         targetSdk = 34
-        versionCode = 10
-        versionName = "W01.1+W05-DIAG-QUALCOMM96-ULTRA"
+        versionCode = 11
+        versionName = "W01.1+W05-DIAG-QUALCOMM60-EXTREME"
     }
     signingConfigs {
         create("permanent") {

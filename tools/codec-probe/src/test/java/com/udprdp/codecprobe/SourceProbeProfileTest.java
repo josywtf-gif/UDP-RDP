@@ -1,23 +1,29 @@
 package com.udprdp.codecprobe;
 public final class SourceProbeProfileTest {
+    private static void check(boolean ok){if(!ok)throw new AssertionError();}
     public static void main(String[] args){
-        long origin=123456;
-        if(SourceProbeProfile.AUTO_COUNT!=64||SourceProbeProfile.AUTO_SECONDS!=5760)throw new AssertionError("duration");
-        for(int i=0;i<64;i++){
-            int hz=i<32?60:120,k=i%32;SourceProbeProfile p=SourceProbeProfile.autoStage(i);
-            if(p==null||SourceProbeProfile.displayHz(i)!=hz||SourceProbeProfile.slotEnd(origin,i)!=origin+(i+1)*90000L
-                ||SourceProbeProfile.warmupEnd(origin,i)!=origin+i*90000L+10000L)throw new AssertionError("slot "+i);
-            if((k==0||k==31)&&p!=SourceProbeProfile.BASELINE)throw new AssertionError("baseline");
-            if(p.fps()!=0&&(p.maxFps(hz)<p.fps()||p.bitrate()<=0))throw new AssertionError("profile "+p);
+        check(SourceProbeProfile.AUTO_COUNT==45&&SourceProbeProfile.AUTO_SECONDS==2820);
+        check(SourceProbeProfile.DISPLAY_HZ==60&&SourceProbeProfile.matchesHz(59.94f)&&!SourceProbeProfile.matchesHz(90)&&!SourceProbeProfile.matchesHz(120)&&!SourceProbeProfile.matchesHz(Float.NaN));
+        check(SourceProbeProfile.autoStage(0)==SourceProbeProfile.CAPTURE_ONLY);
+        int variants=0,controls=0;
+        for(int i=1;i<40;i++){
+            SourceProbeProfile p=SourceProbeProfile.autoStage(i);
+            check(p!=null&&SourceProbeProfile.durationSeconds(i)==60);
+            if(p==SourceProbeProfile.REFERENCE){check(variants<=3);variants=0;controls++;}
+            else variants++;
+            if(p.fps()!=0)check(p.maxFps()>=p.fps()&&p.bitrate()>0);
         }
-        if(SourceProbeProfile.REFERENCE.maxFps(60)!=70||SourceProbeProfile.REFERENCE.maxFps(120)!=60||
-            SourceProbeProfile.HEVC_ALT.maxFps(60)!=60||SourceProbeProfile.HEVC_ALT.maxFps(120)!=70||
-            SourceProbeProfile.NATIVE30.width()!=2510||SourceProbeProfile.NATIVE30.height()!=1156||
-            SourceProbeProfile.NATIVE30.bitrate()!=16000000||SourceProbeProfile.NATIVE31.maxFps(120)!=31||
-            SourceProbeProfile.RATE120.requestedRate()!=120||SourceProbeProfile.NO_RATE.requestedRate()!=0||
-            SourceProbeProfile.IDR5.idrSeconds()!=5||SourceProbeProfile.IDR30.idrSeconds()!=30||
-            !SourceProbeProfile.NATIVE_HEVC30.mime().equals("video/hevc")||
-            !SourceProbeProfile.matchesHz(59.94f,60)||SourceProbeProfile.matchesHz(120,90))throw new AssertionError("policy");
+        check(controls==11&&variants==0);
+        check(SourceProbeProfile.autoStage(40)==SourceProbeProfile.CHECK_REF);
+        check(SourceProbeProfile.autoStage(41)==SourceProbeProfile.CHECK_COMBO);
+        check(SourceProbeProfile.autoStage(42)==SourceProbeProfile.CHECK_COMBO);
+        check(SourceProbeProfile.autoStage(43)==SourceProbeProfile.CHECK_REF);
+        check(SourceProbeProfile.autoStage(44)==SourceProbeProfile.FINAL);
+        check(SourceProbeProfile.durationSeconds(44)==180&&SourceProbeProfile.remainingMs(0)==2820000&&SourceProbeProfile.remainingMs(44)==180000&&SourceProbeProfile.remainingMs(45)==0);
+        check(SourceProbeProfile.REFERENCE.maxFps()==70&&SourceProbeProfile.HEVC_ALT.maxFps()==60);
+        check(SourceProbeProfile.RATE120.requestedRate()==120&&SourceProbeProfile.NO_RATE.requestedRate()==0);
+        check(SourceProbeProfile.NATIVE30.width()==2510&&SourceProbeProfile.NATIVE30.height()==1156&&SourceProbeProfile.NATIVE31.maxFps()==31);
+        check(SourceProbeProfile.CHECK_COMBO.combo()&&SourceProbeProfile.FINAL.combo()&&!SourceProbeProfile.CHECK_REF.combo());
         System.out.println("SourceProbeProfileTest PASS");
     }
 }

@@ -92,6 +92,7 @@
 
 ### W05-DIAG — предварительная диагностика источника без изменения рабочего пути
 
+- W05-DIAG-010 WAITING_FOR_TEST: manual physical 60 Hz only; EXTREME ~5× HEAVY, 45 stages / 47 min nominal, no cooling slots by user instruction, sampled Hz stop, per-stage checkpoint/resume, interleaved reference, provisional CAP/rate repeats, 3-min final. W05-DIAG-009 CI PASS, physical partial: 9/64, all actual 120 Hz, battery stop 45.1 C, no valid 60 Hz measurements. Production unchanged; other parameters require offline comparison and real A/B.
 - W05-DIAG-009 WAITING_FOR_TEST: QUALCOMM96 ULTRA, 64×90 s, два блока 60/120 Гц, целевой Qualcomm c2.qti. Расширенный источник, CAP/rate/LL/priority/QP/IDR/bitrate/codec/размер/30 FPS/sync/capture-only/request-key, stage P50/95/99 histogram, нагрузка ~10× по отправляемым треугольникам, батарея/thermal stop. W05-FPS-001 CI success, физическая A/B остаётся открытой. Рабочее ядро не изменено.
 
 - W05-FPS-001 WAITING_FOR_TEST: согласованный пользователем ограниченный эксперимент в существующем startup encoder cap после GAME30 MATRIX. Только измеренные canonical Qualcomm AVC (30 FPS при 60/120 Гц → cap30, 60 FPS при 120 Гц → cap60), HEVC 60 FPS при 120 Гц → cap60, только async + поддержанный vendor LL. Остальные режимы, неизвестная/90 Гц, fallback и negotiation без изменений. Физическая частота считывается один раз на конфигурацию, не переключается. Диагностика 30/30, реальный 90 Гц не получен; CI матрицы success. W01/W05 не PASS, иных оптимизаций не начинаем до A/B Wi-Fi и USB. См. changelog.

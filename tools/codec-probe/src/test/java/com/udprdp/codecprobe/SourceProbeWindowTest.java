@@ -33,6 +33,19 @@ public final class SourceProbeWindowTest {
         hist.observe(2000000,1999501,1,false);hist.observe(2100000,2089999,1,false);hist.snapshot(2100000,1000);
         hist.observe(4000000,2000000,1,false);hist.snapshot(4000000,1900);
         has(hist.summary(),"stageAgeP50UpperMs=11 ");has(hist.summary(),"stageAgeP95UpperMs=1001 ");has(hist.summary(),"stageAgeSamples=3 ");has(hist.summary(),"ageOver1000ms=1");
+        SourceProbeWindow candidate=new SourceProbeWindow(60);
+        long now=1000000;
+        for(int sec=0;sec<50;sec++){
+            for(int frame=0;frame<60;frame++){now+=16667;candidate.observe(now,now-12000,1,frame==0);}
+            candidate.snapshot(now,1000);
+        }
+        if(candidate.candidateScore()==Long.MAX_VALUE)throw new AssertionError("eligible candidate");
+        has(candidate.summary(),"stageKeyFrames=50 ");has(candidate.summary(),"stageMaxKeyAgeUs=12000 ");
+        candidate.observe(now+16667,now+16667-160000,1,false);candidate.snapshot(now+16667,1000);
+        if(candidate.candidateScore()!=Long.MAX_VALUE)throw new AssertionError("reject old frame");
+        SourceProbeWindow stale=new SourceProbeWindow();
+        stale.observe(1000000,800000,1,false);stale.observe(1016667,816667,1,false);stale.observe(1033334,1023334,1,false);
+        stale.snapshot(1033334,1000);has(stale.summary(),"oldRuns=1 ");has(stale.summary(),"longestOldRunUs=33334");
         System.out.println("Source probe window tests passed");
     }
 }

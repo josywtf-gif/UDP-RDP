@@ -50,7 +50,7 @@ final class GameStressView extends GLSurfaceView {
             "c+=vec3(0.12,0.19,0.29)*fresnel*(0.35+detail.r);"+
             "float fog=clamp(length(vWorld-uEye)/155.0,0.0,0.85);"+
             "gl_FragColor=vec4(mix(c,vec3(0.13,0.20,0.29),fog),uAlpha);}";
-        private static final int CUBE_VERTICES=36, ROUND_LAT=64, ROUND_LON=64, ROUND_VERTICES=ROUND_LAT*ROUND_LON*6;
+        private static final int CUBE_VERTICES=36, ROUND_LAT=44, ROUND_LON=46, ROUND_VERTICES=ROUND_LAT*ROUND_LON*6;
         private final FloatBuffer vertices=mesh();
         private int drawCalls,triangles;
         private final float[] projection=new float[16],view=new float[16],vp=new float[16];

@@ -5,7 +5,7 @@ import java.util.Arrays;
 final class SourceProbeWindow {
     private final long[] ages=new long[1024];
     private final long[] ageHistogram=new long[1002];
-    private long ageCount;
+    private long ageCount,peakKeyAge,peakDeltaAge,peakKeyBytes,totalKeys,oldRunStart=-1,longestOldRunUs,oldRuns;
     private int frames,valid,n,invalid,old,backwards,keys,partial;
     private long bytes,prevOut,prevPts,gap,ptsGap,max,keyMax,deltaMax,keyBytes;
     private long totalMs,totalFrames,totalBytes,totalOld,totalInvalid,totalBackwards,totalPartial,peakAge=-1,peakGap,peakPts;
@@ -48,6 +48,8 @@ final class SourceProbeWindow {
         ageHistogram[(int)Math.min(1001,(age+999)/1000)]++;ageCount++;
         max=Math.max(max,age);if(age>=150000)old++;
         if(key)keyMax=Math.max(keyMax,age);else deltaMax=Math.max(deltaMax,age);
+        if(age>=150000){if(oldRunStart<0){oldRunStart=now;oldRuns++;}longestOldRunUs=Math.max(longestOldRunUs,now-oldRunStart);}
+        else if(oldRunStart>=0){longestOldRunUs=Math.max(longestOldRunUs,now-oldRunStart);oldRunStart=-1;}
     }
     private long p(int percentile){return n==0?-1:ages[(int)Math.ceil(n*percentile/100.0)-1];}
     String snapshot(long now,long dt){
@@ -68,6 +70,7 @@ final class SourceProbeWindow {
         totalMs+=dt;totalFrames+=frames;totalBytes+=bytes;totalOld+=old;totalInvalid+=invalid;
         totalBackwards+=backwards;totalPartial+=partial;
         if(valid>0)peakAge=Math.max(peakAge,max);
+        peakKeyAge=Math.max(peakKeyAge,keyMax);peakDeltaAge=Math.max(peakDeltaAge,deltaMax);peakKeyBytes=Math.max(peakKeyBytes,keyBytes);totalKeys+=keys;
         peakGap=Math.max(peakGap,gap);peakPts=Math.max(peakPts,ptsGap);
         totalGap33+=gap33;totalGap50+=gap50;totalGap100+=gap100;totalPts33+=pts33;totalPts50+=pts50;totalPts100+=pts100;
         peakSilence=Math.max(peakSilence,silence);
@@ -82,6 +85,11 @@ final class SourceProbeWindow {
         for(int i=0;i<ageHistogram.length;i++){seen+=ageHistogram[i];if(seen>=rank)return i;}
         return -1;
     }
+    /** Candidate only, same workload and target. Lower P95 then P99 then cadence deviation. */
+    long candidateScore(){
+        if(targetFps!=60||totalMs<48000||ageCount!=totalFrames||totalFrames==0||totalOld!=0||totalInvalid!=0||totalBackwards!=0||totalPartial!=0||emptyWindows!=0||totalGap100!=0||Math.abs(1000.0*totalFrames/totalMs-60)>1)return Long.MAX_VALUE;
+        return stageAgeUpperMs(95)*100000000L+stageAgeUpperMs(99)*100000L+Math.min(99999,Math.round(mean(totalPtsDeviation,totalPtsCadence)));
+    }
     String summary(){
         return "measuredMs="+totalMs+" frames="+totalFrames+" fps="+(totalMs>0?1000.0*totalFrames/totalMs:0)+
             " bytes="+totalBytes+" maxUs="+peakAge+" outputGapUs="+peakGap+" ptsGapUs="+peakPts+
@@ -91,6 +99,7 @@ final class SourceProbeWindow {
             " ptsGapCounts33_50_100="+totalPts33+"/"+totalPts50+"/"+totalPts100+" payloadMbps="+(totalMs>0?totalBytes*0.008/totalMs:0)+
             " cadenceTargetFps="+targetFps+" ptsCadenceBins="+bins(totalPtsCadence)+" outCadenceBins="+bins(totalOutCadence)+
             " ptsMeanAbsDeviationUs="+mean(totalPtsDeviation,totalPtsCadence)+" outMeanAbsDeviationUs="+mean(totalOutDeviation,totalOutCadence)+" fpsOutsideTarget1Windows="+totalOutsideTarget+
-            " stageAgeP50UpperMs="+stageAgeUpperMs(50)+" stageAgeP95UpperMs="+stageAgeUpperMs(95)+" stageAgeP99UpperMs="+stageAgeUpperMs(99)+" stageAgeSamples="+ageCount+" ageOver1000ms="+ageHistogram[1001];
+            " stageAgeP50UpperMs="+stageAgeUpperMs(50)+" stageAgeP95UpperMs="+stageAgeUpperMs(95)+" stageAgeP99UpperMs="+stageAgeUpperMs(99)+" stageAgeSamples="+ageCount+" ageOver1000ms="+ageHistogram[1001]+
+            " stageKeyFrames="+totalKeys+" stageMaxKeyAgeUs="+peakKeyAge+" stageMaxDeltaAgeUs="+peakDeltaAge+" stageMaxKeyBytes="+peakKeyBytes+" oldRuns="+oldRuns+" longestOldRunUs="+longestOldRunUs;
     }
 }

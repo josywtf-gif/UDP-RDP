@@ -22,11 +22,11 @@ public final class ProbeActivity extends Activity {
     private LinearLayout menu;
     private GameStressView game;
     private TextView gameHud;
-    private int previousOrientation,previousDisplayMode,appliedHz;
+    private int previousOrientation;
     private Button[] controls;
     private Button preferredFocus;
     private final android.os.Handler sourceUi=new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)closeGame();buttons();if(gameHud!=null){applyGameDisplayMode();updateGameHud();}sourceUi.postDelayed(this,500);}}};
+    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)closeGame();buttons();if(gameHud!=null){updateGameHud();}sourceUi.postDelayed(this,500);}}};
     private static final long SAMPLE_LIMIT=24L*1024*1024, TOTAL_LIMIT=100L*1024*1024;
     private Button local,load,save;
     private TextView report;
@@ -54,7 +54,7 @@ public final class ProbeActivity extends Activity {
         local=new Button(this);local.setText("1. Проверить кодеки устройства");root.addView(local);
         load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
         save=new Button(this);save.setText("3. Сохранить отчёт и образцы ZIP");root.addView(save);
-        source=new Button(this);source.setText("4. Qualcomm ULTRA — 96 минут");root.addView(source);
+        source=new Button(this);source.setText("4. Qualcomm EXTREME — 60 Гц");root.addView(source);
         sourceSave=new Button(this);sourceSave.setText("5. Сохранить отчёт задержки TXT");root.addView(sourceSave);
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
@@ -118,7 +118,7 @@ public final class ProbeActivity extends Activity {
         Surface s=video.getHolder().getSurface();
         boolean ready=s!=null&&s.isValid();
         local.setEnabled(idle&&ready);load.setEnabled(idle&&ready);save.setEnabled(idle);
-        source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Qualcomm ULTRA — 96 минут");
+        source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Qualcomm EXTREME — 60 Гц");
         source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);
         sourceStatus.setText(SourceProbeService.status);
         if(tv)updateRemoteFocus();
@@ -154,7 +154,6 @@ public final class ProbeActivity extends Activity {
     @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);if(game!=null){stopGame();game.onPause();}super.onPause();}
     private void openGame(){
         previousOrientation=getRequestedOrientation();
-        previousDisplayMode=getWindow().getAttributes().preferredDisplayModeId;appliedHz=0;
         SourceGameClock.reset();
         game=new GameStressView(this);menu.setVisibility(View.GONE);
         content.addView(game,new FrameLayout.LayoutParams(-1,-1));
@@ -166,32 +165,15 @@ public final class ProbeActivity extends Activity {
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
-    private void applyGameDisplayMode(){
-        int requested=SourceGameClock.requestedHz;if(appliedHz==requested)return;
-        Display d=getWindowManager().getDefaultDisplay();Display.Mode current=d.getMode(),best=null;
-        for(Display.Mode m:d.getSupportedModes()){
-            if(m.getPhysicalWidth()!=current.getPhysicalWidth()||m.getPhysicalHeight()!=current.getPhysicalHeight()||!SourceProbeProfile.matchesHz(m.getRefreshRate(),requested))continue;
-            if(best==null||Math.abs(m.getRefreshRate()-requested)<Math.abs(best.getRefreshRate()-requested))best=m;
-        }
-        try{
-            WindowManager.LayoutParams attrs=getWindow().getAttributes();
-            attrs.preferredDisplayModeId=best==null?previousDisplayMode:best.getModeId();getWindow().setAttributes(attrs);
-            SourceGameClock.modeRequest=best==null?"UNSUPPORTED_SAME_RES":"REQUESTED_mode"+best.getModeId();
-        }catch(RuntimeException e){SourceGameClock.modeRequest="FAILED_"+e.getClass().getSimpleName();}
-        appliedHz=requested;
-    }
     private void updateGameHud(){
         long seconds=(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
-        String text=String.format(Locale.ROOT,"QUALCOMM96 ULTRA  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
+        String text=String.format(Locale.ROOT,"QUALCOMM EXTREME  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
         if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
     }
     private void closeGame(){
         if(game==null)return;
         if(gameHud!=null){content.removeView(gameHud);gameHud=null;}
         content.removeView(game);game=null;menu.setVisibility(View.VISIBLE);
-        try{WindowManager.LayoutParams attrs=getWindow().getAttributes();attrs.preferredDisplayModeId=previousDisplayMode;getWindow().setAttributes(attrs);}
-        catch(RuntimeException e){android.util.Log.w("CodecProbe","Restore display preference",e);}
-        appliedHz=0;
         getWindow().getDecorView().setSystemUiVisibility(0);setRequestedOrientation(previousOrientation);
     }
     private void stopGame(){
@@ -201,8 +183,8 @@ public final class ProbeActivity extends Activity {
     private void chooseSource(){
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
-        new android.app.AlertDialog.Builder(this).setTitle("Qualcomm ULTRA — 96 минут")
-            .setMessage("Остановите трансляцию UDP-RDP. После разрешения захвата запустится тяжёлая 3D-сцена: 64 этапа, запрос 60/120 Гц только для окна теста. Неподдерживаемые частоты отмечаются в отчёте. Запускайте без зарядки, с достаточным зарядом. При высокой температуре или низком заряде тест остановится. Не сворачивайте приложение. Назад — остановка с сохранением отчёта.")
+        new android.app.AlertDialog.Builder(this).setTitle("Qualcomm EXTREME — 60 Гц")
+            .setMessage("Вручную установите 60 Гц в настройках смартфона. Остановите UDP-RDP. Непрерывный тест: "+SourceProbeProfile.AUTO_COUNT+" этапов, без охлаждающих пауз. При отклонении герцовки, перегреве или низком заряде тест остановится. Следующий запуск продолжит незавершённый этап. Без зарядки, не сворачивайте приложение.")
             .setPositiveButton("Начать",(d,which)->requestSourceConsent())
             .setNegativeButton("Отмена",null).show();
     }
@@ -233,7 +215,7 @@ public final class ProbeActivity extends Activity {
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data);
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append("3D-стресс-тест запущен. Все 64 этапа проверяются автоматически.");
+                append("EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
             }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();
@@ -241,7 +223,7 @@ public final class ProbeActivity extends Activity {
             File f=sourceExport;
             if(f!=null)start(()->{
                 try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(uri,"w")){
-                    if(out==null)throw new IOException("Cannot open destination");copy(in,out,4L*1024*1024);
+                    if(out==null)throw new IOException("Cannot open destination");copy(in,out,16L*1024*1024);
                 }append("Отчёт задержки сохранён");
             });return;
         }
