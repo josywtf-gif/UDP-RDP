@@ -816,14 +816,13 @@ class MainActivity: Activity() {
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         val advice=settingCard()
-        advice.full(label("Для стабильной трансляции",15f,Color.WHITE,true))
+        advice.full(label("Для стабильной работы рекомендуется:",15f,Color.WHITE,true))
         advice.space(5)
-        advice.full(label("На ТВ полностью остановите Miracast / Беспроводной дисплей (Настройки → Приложения → Принудительно остановить, если доступно). На смартфоне и ТВ добавьте UDP-RDP в исключения энергосбережения, если устройство позволяет. Это поможет избежать конфликтов и фоновых ограничений.",12f,mutedColor))
+        advice.full(label("• Отключите Miracast / Беспроводной дисплей на ТВ (Настройки → Приложения → Принудительно остановить, если доступно).\n\n• Перед трансляцией в 60 FPS установите 60 Гц в настройках экрана смартфона.\n\n• Добавьте UDP-RDP в исключения энергосбережения на смартфоне и ТВ, если доступно.",12f,mutedColor))
         appOptions.full(advice);appOptions.space(12)
         fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
         playback.full(label("Android 15+ · Требуется Shizuku. После остановки исходное разрешение и DPI восстанавливаются.",12f,mutedColor))
-        playback.full(label("Перед трансляцией в 60 FPS установите 60 Гц в системных настройках экрана смартфона для более плавного вывода.",12f,mutedColor))
         prefs.edit().remove("fit_display_refresh_v1").remove("limit_display_60hz_v1").apply()
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         fitDisplay.setOnCheckedChangeListener { _, checked ->

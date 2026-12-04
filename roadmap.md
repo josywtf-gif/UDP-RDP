@@ -221,7 +221,7 @@
 
 ## DISPLAY-60HZ-NOTICE-002 — WAITING_FOR_TEST
 
-- Manual 60 Hz recommendation for 60 FPS, in existing display section. No automatic refresh control; visual inspection and CI pending. No effect claimed on runtime.
+- Superseded by DISPLAY-60HZ-NOTICE-003: v1.0.213 CI success; relocate manual 60 Hz recommendation for 60 FPS to existing stability advice card alongside Miracast and energy-saving exceptions, no duplicate label or automatic refresh control. New CI and visual check pending. No runtime changes; W06 acceptance unchanged.
 
 ## W06-GAME-PACER14-001 — WAITING_FOR_TEST
 
