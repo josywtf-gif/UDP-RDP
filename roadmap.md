@@ -210,3 +210,7 @@
 
 
 - DISPLAY-60HZ-UI-001 — WAITING_FOR_TEST: one compact shared warning below the two display switches; visual-only change, base DISPLAY-60HZ-001 CI success. New CI and visual check pending, physical display behavior acceptance unchanged.
+
+## DISPLAY-60HZ-REMOVE-001 — WAITING_FOR_TEST
+
+- DISPLAY-60HZ-001/UI-001 superseded by explicit removal request. Remove switch, preference, privileged refresh writes/restore and obsolete test, retain resolution fit and refresh telemetry. New CI, fit restoration and Wi-Fi/USB smoke-test pending. Next: W05 source pacing, isolate PTS spacing vs encoder output spacing with existing SourceHealth/SenderNet; no parallel pacing queue, no fake PTS or forced display refresh; choose one candidate only after evidence and removal acceptance. W01/W05 remain open.
