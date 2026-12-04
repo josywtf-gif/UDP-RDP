@@ -165,6 +165,276 @@ PATCHES = json.loads(r'''[
     "a": "Intent(this,MainActivity::class.java),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)",
     "b": "Intent(this,com.udprdp.codecprobe.DiagnosticsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)",
     "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "    @Volatile private var lanRoute:LocalRoute?=null",
+    "b": "    @Volatile private var lanRoute:LocalRoute?=null\n    @Volatile private var localLoopback=false",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "                usbSession=i.getBooleanExtra(\"adbUsb\",false)",
+    "b": "                usbSession=i.getBooleanExtra(\"adbUsb\",false)\n                localLoopback=i.getBooleanExtra(\"diagnosticLoopback\",false)\n                if(localLoopback && (usbSession || i.getStringExtra(\"ip\")!=com.udprdp.codecprobe.LoopbackAddress.HOST)){endReason=\"Invalid diagnostic loopback target\";stopSelf();return START_NOT_STICKY}",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "                            lanRoute=LanRoute.find(this,host)\n                                ?: error(\"Wi-Fi: не найден локальный маршрут к телевизору\")\n                            val route=requireNotNull(mediaRoute())\n                            sessionReport?.noteEncoder(\"LAN route: \"+route.interfaceName+\"; local=\"+route.local+\"; target=\"+host+\"; pinned=\"+route.pinned,0)\n                            session=UUID.randomUUID().toString()\n                            val socket=Wire.socket(route=route,peer=host)",
+    "b": "                            lanRoute=if(localLoopback)null else LanRoute.find(this,host)\n                                ?: error(\"Wi-Fi: не найден локальный маршрут к телевизору\")\n                            val route=mediaRoute()\n                            if(localLoopback)sessionReport?.noteEncoder(\"LOOPBACK: same device; UDP/RTP/RS; no physical Wi-Fi; headless sink; combined load\",0)\n                            else sessionReport?.noteEncoder(\"LAN route: \"+requireNotNull(route).interfaceName+\"; local=\"+route.local+\"; target=\"+host+\"; pinned=\"+route.pinned,0)\n                            session=UUID.randomUUID().toString()\n                            val socket=Wire.socket(route=route,peer=host,bindLocal=if(localLoopback)host else null)",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "val socket=shared ?: Wire.socket(route=mediaRoute(),peer=target)",
+    "b": "val socket=shared ?: Wire.socket(route=mediaRoute(),peer=target,bindLocal=if(localLoopback)target else null)",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "else runCatching { wifiLock=getSystemService",
+    "b": "else if(!localLoopback)runCatching { wifiLock=getSystemService",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "check(host!=null && mediaRoute()?.valid(host)==true)",
+    "b": "check(host!=null && (if(localLoopback)com.udprdp.codecprobe.LoopbackAddress.matches(host) else mediaRoute()?.valid(host)==true))",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "val txMbps=if(!usbSession && Build.VERSION.SDK_INT>=29)",
+    "b": "val txMbps=if(!usbSession && !localLoopback && Build.VERSION.SDK_INT>=29)",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "val linkFrequency=if(usbSession)null",
+    "b": "val linkFrequency=if(usbSession||localLoopback)null",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "val linkRssi=if(usbSession)null",
+    "b": "val linkRssi=if(usbSession||localLoopback)null",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "AudioPlaybackCaptureConfiguration.Builder(p).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_MEDIA).build()",
+    "b": "AudioPlaybackCaptureConfiguration.Builder(p).addMatchingUsage(AudioAttributes.USAGE_GAME).addMatchingUsage(AudioAttributes.USAGE_MEDIA).apply { if(localLoopback)addMatchingUid(android.os.Process.myUid()) }.build()",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "                mediaRoute()?.let { route ->\n                    route.prepare(tx.socket(),target.address)",
+    "b": "                if(localLoopback)tx.bind(InetSocketAddress(target.address,0))\n                mediaRoute()?.let { route ->\n                    route.prepare(tx.socket(),target.address)",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/SessionReport.kt",
+    "a": "private val connection=if(options.getBooleanExtra(\"adbUsb\",false))\"ADB-USB\" else \"WIFI\"",
+    "b": "private val connection=if(options.getBooleanExtra(\"diagnosticLoopback\",false))\"LOOPBACK\" else if(options.getBooleanExtra(\"adbUsb\",false))\"ADB-USB\" else \"WIFI\"",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "class MainActivity:Activity() {",
+    "b": "open class MainActivity:Activity() {\n    protected open val embeddedReceiver:Boolean=false\n    private var localReader:android.media.ImageReader?=null\n    private var localFrames=0L\n    protected fun embeddedReceiverAvailable()=embeddedReceiver && !active.get() && !closingSession && drainingSessions.get()==0\n    protected fun startEmbeddedReceiver(){\n        check(embeddedReceiverAvailable()){\"Встроенный приёмник ещё освобождает ресурсы\"}\n        active.set(true);syncBeacons();handler.removeCallbacks(watchdog);handler.post(watchdog)\n    }\n    protected fun stopEmbeddedReceiver(){\n        if(!embeddedReceiver||!active.getAndSet(false))return\n        stopSession(false);handler.removeCallbacks(watchdog);syncControl(lanControl,false)\n        replyWorker.queue.clear();telemetryWorker.queue.clear()\n    }",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "if(session!=null && !sessionUsb && (route==null || !route.valid(peer?.address)))",
+    "b": "if(!embeddedReceiver && session!=null && !sessionUsb && (route==null || !route.valid(peer?.address)))",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        showHome()\n    }\n    override fun onStart()",
+    "b": "        if(!embeddedReceiver)showHome()\n    }\n    override fun onStart()",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        active.set(true);usb.start();syncBeacons();handler.post(watchdog)",
+    "b": "        if(!embeddedReceiver){active.set(true);usb.start();syncBeacons();handler.post(watchdog)}",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        val draining=drainingSessions.get()>0\n        val idle=",
+    "b": "        val draining=drainingSessions.get()>0\n        if(embeddedReceiver){syncControl(lanControl,active.get()&&!draining);return}\n        val idle=",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "    override fun onStop() {\n        active.set(false);",
+    "b": "    override fun onStop() {\n        if(embeddedReceiver){stopEmbeddedReceiver();super.onStop();return}\n        active.set(false);",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        super.onResume();homeResumed=true",
+    "b": "        super.onResume();if(embeddedReceiver)return;homeResumed=true",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "    private fun requestDisplayCadence(fps:Int) {\n",
+    "b": "    private fun requestDisplayCadence(fps:Int) {\n        if(embeddedReceiver)return\n",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "bindLocal=if(slot.kind==ControlKind.USB)UsbTunnel.loopback else null",
+    "b": "bindLocal=if(embeddedReceiver)java.net.InetAddress.getByName(com.udprdp.codecprobe.LoopbackAddress.HOST) else if(slot.kind==ControlKind.USB)UsbTunnel.loopback else null",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address))) {",
+    "b": "ControlKind.LAN -> if(if(embeddedReceiver)!com.udprdp.codecprobe.LoopbackAddress.matches(from.address) else (from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address)))) {",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "if(slot.kind==ControlKind.LAN && Build.VERSION.SDK_INT>=29",
+    "b": "if(!embeddedReceiver && slot.kind==ControlKind.LAN && Build.VERSION.SDK_INT>=29",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        if(from.address.isLoopbackAddress && !usb.isPeer(from))return",
+    "b": "        if(embeddedReceiver){if(!com.udprdp.codecprobe.LoopbackAddress.matches(from.address)||kind!=ControlKind.LAN)return}\n        else if(from.address.isLoopbackAddress && !usb.isPeer(from))return",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        val next=StreamSpec.from(j) ?: return",
+    "b": "        val next=StreamSpec.from(j) ?: return\n        if(embeddedReceiver && !next.isNativeUdp)return",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "if(kind==ControlKind.LAN && (route==null || !route.valid(from.address)))return",
+    "b": "if(!embeddedReceiver && kind==ControlKind.LAN && (route==null || !route.valid(from.address)))return",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "SessionAudio(from.address,id.hashCode(),sessionRoute)",
+    "b": "SessionAudio(from.address,id.hashCode(),sessionRoute,embeddedReceiver)",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "if(!sessionUsb)runCatching { wifiLock=",
+    "b": "if(!sessionUsb && !embeddedReceiver)runCatching { wifiLock=",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": ".put(\"pictureReady\",(currentPlayer?.lastFrameReleasedMs ?: 0L)>0L)",
+    "b": ".put(\"pictureReady\",(currentPlayer?.lastFrameReleasedMs ?: 0L)>0L && (!embeddedReceiver || localFrames>0L))",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "val diag=org.json.JSONObject().put(\"wire\",Wire.VERSION).put(\"generation\",current.generation).put(\"detail\",detail)",
+    "b": "val diag=org.json.JSONObject().put(\"wire\",Wire.VERSION).put(\"generation\",current.generation).put(\"detail\",detail+if(embeddedReceiver)\"; sink=PRIVATE_ImageReader; consumed=$localFrames; no panel\" else \"\")",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        val oldOutput=output\n        val oldOwned=ownsOutput\n        val oldPlayer=playback",
+    "b": "        val oldOutput=output\n        val oldOwned=ownsOutput\n        val oldReader=localReader;localReader=null;localFrames=0L\n        val oldPlayer=playback",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "            if(oldOwned)oldOutput?.release()\n            handler.post { if(active.get() && session!=null && playbackToken==token)showPlayer() }",
+    "b": "            if(oldOwned)oldOutput?.release()\n            oldReader?.close()\n            handler.post { if(active.get() && session!=null && playbackToken==token)showPlayer() }",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "    private fun showPlayer() {\n",
+    "b": "    private fun showPlayer() {\n        if(embeddedReceiver){\n            val current=spec ?: return\n            try {\n                check(localReader==null)\n                val reader=android.media.ImageReader.newInstance(current.width,current.height,android.graphics.ImageFormat.PRIVATE,2,android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE)\n                localReader=reader;localFrames=0L\n                reader.setOnImageAvailableListener({ source ->\n                    if(localReader===source)runCatching { source.acquireLatestImage()?.use { localFrames++ } }\n                },handler)\n                output=reader.surface;ownsOutput=false\n                reply(\"videoDiag\",org.json.JSONObject().put(\"wire\",Wire.VERSION).put(\"generation\",current.generation).put(\"detail\",\"LOOPBACK headless PRIVATE ImageReader; requestedSurface=\"+receiverOptions.surface+\"; no panel\"))\n                restartPlayback()\n            }catch(e:Exception){receiverError=\"Loopback output: \"+e.message;stopSession(true)}\n            return\n        }\n",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "if(receiverOptions.surface && Build.VERSION.SDK_INT>=30)",
+    "b": "if(!embeddedReceiver && receiverOptions.surface && Build.VERSION.SDK_INT>=30)",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "rxLinkMbps=if(!sessionUsb && Build.VERSION.SDK_INT>=29)",
+    "b": "rxLinkMbps=if(!embeddedReceiver && !sessionUsb && Build.VERSION.SDK_INT>=29)",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "if(sessionUsb)null else wifi?.rssi",
+    "b": "if(sessionUsb||embeddedReceiver)null else wifi?.rssi",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "if(sessionUsb)null else wifi?.frequency",
+    "b": "if(sessionUsb||embeddedReceiver)null else wifi?.frequency",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken",
+    "b": "        val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken\n        val oldReader=localReader;localReader=null;localFrames=0L",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "val videoDone={ try { if(oldOwned)oldOutput?.release() } finally { done() } }",
+    "b": "val videoDone={ try { if(oldOwned)oldOutput?.release();oldReader?.close() } finally { done() } }",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        closingUsb=false;usb.update(false,false)\n        if(!active.get())usb.stop()",
+    "b": "        closingUsb=false;if(!embeddedReceiver){usb.update(false,false);if(!active.get())usb.stop()}",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "if(session==null && playbackToken==token)showHome()",
+    "b": "if(!embeddedReceiver && session==null && playbackToken==token)showHome()",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/SessionAudio.kt",
+    "a": "private val route:LocalRoute?=null) {",
+    "b": "private val route:LocalRoute?=null,private val localLoopback:Boolean=false) {",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/SessionAudio.kt",
+    "a": "Wire.socket(Wire.AUDIO,route,host)",
+    "b": "Wire.socket(Wire.AUDIO,route,host,bindLocal=if(localLoopback)host else null)",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/SessionAudio.kt",
+    "a": "setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build())",
+    "b": "setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).apply { if(localLoopback)setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_NONE) }.build())",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/SessionAudio.kt",
+    "a": "            val t=try{makeTrack(true)}catch(e:Exception){Log.w(\"UDP-RDP\",\"Low latency AudioTrack rejected; compatible output\",e);makeTrack(false)}",
+    "b": "            val t=try{makeTrack(true)}catch(e:Exception){Log.w(\"UDP-RDP\",\"Low latency AudioTrack rejected; compatible output\",e);makeTrack(false)}\n            if(localLoopback)t.setVolume(0f)",
+    "count": 1
   }
 ]''')
 

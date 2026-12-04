@@ -18,7 +18,8 @@ import com.udprdp.sender.UsbSenderBridge
 import java.util.Locale
 import kotlin.math.*
 
-class DiagnosticsActivity:Activity() {
+class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
+    override val embeddedReceiver=true
     private val ui=Handler(Looper.getMainLooper())
     private val ambient=AmbientBackground()
     private lateinit var root:FrameLayout
@@ -27,12 +28,14 @@ class DiagnosticsActivity:Activity() {
     private lateinit var start:Button
     private lateinit var wifi:Button
     private lateinit var usb:Button
+    private lateinit var loopback:Button
     private lateinit var receiver:Button
     private lateinit var local:Button
     private var discovery:Discovery?=null
     private data class Seen(val tv:Tv,val at:Long)
     private val devices=LinkedHashMap<String,Seen>()
     private var useUsb=false
+    private var useLoopback=false
     private var foreground=false
     private var awaiting=false
     private var target:String?=null
@@ -56,6 +59,8 @@ class DiagnosticsActivity:Activity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor=Ui.ink;window.navigationBarColor=Ui.ink
         useUsb=getPreferences(MODE_PRIVATE).getBoolean("usb",false)
+        useLoopback=getPreferences(MODE_PRIVATE).getBoolean("loopback",false)
+        if(useLoopback)useUsb=false
         root=FrameLayout(this).apply{background=ambient}
         menu=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(20),dp(20),dp(20))}
         showMenu();setContentView(root)
@@ -65,10 +70,11 @@ class DiagnosticsActivity:Activity() {
         add(Ui.text(this,"Подключение",18f),20)
         wifi=button("Wi-Fi · RTP / RS-FEC"){select(false)}
         usb=button("ADB USB · TCP"){select(true)}
-        add(wifi);add(usb)
+        loopback=button("Локальный тест · Loopback"){select(false,true)}
+        add(wifi);add(usb);add(loopback)
         status=Ui.text(this,"Поиск приёмника…",15f).apply{setTextColor(Ui.mint);setPadding(dp(14),dp(14),dp(14),dp(14));background=Ui.shape(this@DiagnosticsActivity,Ui.cardFill,16,Ui.outline)}
         add(status,18)
-        add(Ui.text(this,"20 этапов · 3D + кодек + сеть + декодер + звук. Установите 60 Гц и остановите обычный UDP-RDP на обоих устройствах. Отчёт сохраняется в Downloads.",14f).apply{setTextColor(Ui.muted)})
+        add(Ui.text(this,"20 этапов · 3D + кодек + сеть + декодер + звук. Loopback не требует ТВ; вывод невидимый, нагрузка общая. Установите 60 Гц и остановите обычный UDP-RDP. Отчёт сохраняется в Downloads.",14f).apply{setTextColor(Ui.muted)})
         start=button("Запустить диагностику",true){begin()};add(start,18)
         receiver=button("Режим приёмника"){openReceiver()};add(receiver,22)
         local=button("Локальные тесты и история"){startActivity(Intent(this,ProbeActivity::class.java))};add(local)
@@ -80,21 +86,23 @@ class DiagnosticsActivity:Activity() {
         root.addView(ScrollView(this).apply{isFillViewport=true;addView(menu,FrameLayout.LayoutParams(-1,-2))},FrameLayout.LayoutParams(-1,-1))
     }
     private fun openReceiver(){startActivity(Intent(this,com.udprdp.receiver.MainActivity::class.java));if(tvRole)finish()}
-    private fun select(value:Boolean){
+    private fun select(value:Boolean,localMode:Boolean=false){
         if(awaiting||game!=null||StreamService.running||StreamService.cleaningUp)return
-        if(useUsb!=value){useUsb=value;getPreferences(MODE_PRIVATE).edit().putBoolean("usb",value).apply();stopBrowse();syncBrowse()}
+        if(useUsb!=value||useLoopback!=localMode){stopBrowse();useUsb=value;useLoopback=localMode;getPreferences(MODE_PRIVATE).edit().putBoolean("usb",value).putBoolean("loopback",localMode).apply();syncBrowse()}
         updateSelection();refresh()
     }
-    private fun updateSelection(){Ui.styleButton(this,wifi,!useUsb,false);Ui.styleButton(this,usb,useUsb,false)}
+    private fun updateSelection(){Ui.styleButton(this,wifi,!useUsb&&!useLoopback,false);Ui.styleButton(this,usb,useUsb,false);Ui.styleButton(this,loopback,useLoopback,false)}
     private fun syncBrowse(){
         if(!foreground||awaiting||game!=null||StreamService.running||StreamService.cleaningUp)return
+        if(useLoopback)return
         if(useUsb){UsbSenderBridge.activity(true)}
         else if(discovery==null){
-            discovery=Discovery(this,false){tv->ui.post{if(foreground&&!useUsb&&!awaiting&&game==null&&tv.ip.isNotBlank())devices[tv.ip]=Seen(tv,SystemClock.elapsedRealtime())}}.also{it.start()}
+            discovery=Discovery(this,false){tv->ui.post{if(foreground&&!useUsb&&!useLoopback&&!awaiting&&game==null&&tv.ip.isNotBlank())devices[tv.ip]=Seen(tv,SystemClock.elapsedRealtime())}}.also{it.start()}
         }
     }
     private fun stopBrowse(){discovery?.stop();discovery=null;devices.clear();UsbSenderBridge.activity(false)}
     private fun available():List<Tv>{
+        if(useLoopback)return if(embeddedReceiverAvailable())listOf(Tv("Встроенный приёмник","Loopback",LoopbackAddress.HOST)) else emptyList()
         if(useUsb)return listOfNotNull(UsbSenderBridge.availableTv())
         val now=SystemClock.elapsedRealtime();devices.entries.removeAll{now-it.value.at>3000};return devices.values.map{it.tv}
     }
@@ -112,9 +120,9 @@ class DiagnosticsActivity:Activity() {
         syncBrowse()
         val found=available()
         val busy=awaiting||StreamService.running||StreamService.cleaningUp
-        wifi.isEnabled=!busy;usb.isEnabled=!busy;receiver.isEnabled=!busy;local.isEnabled=!busy
+        wifi.isEnabled=!busy;usb.isEnabled=!busy;loopback.isEnabled=!busy;receiver.isEnabled=!busy;local.isEnabled=!busy
         start.isEnabled=!busy&&found.isNotEmpty()
-        status.text=when { awaiting->"Ожидание разрешения Android…";StreamService.cleaningUp->"Сохранение отчёта…";found.isEmpty()->"Поиск приёмника…";else->found.joinToString("\n"){it.name+" · "+if(useUsb)"USB" else it.ip} }
+        status.text=when { awaiting->"Ожидание разрешения Android…";StreamService.cleaningUp->"Сохранение отчёта…";useLoopback->if(found.isEmpty())"Встроенный приёмник освобождает ресурсы…" else "Встроенный приёмник готов · внешняя сеть не требуется";found.isEmpty()->"Поиск приёмника…";else->found.joinToString("\n"){it.name+" · "+if(useUsb)"USB" else it.ip} }
         if(!busy&&DiagnosticSuite.status!="Готов к запуску")status.text=status.text.toString()+"\n"+DiagnosticSuite.status
     }
     private fun begin(){
@@ -155,9 +163,10 @@ class DiagnosticsActivity:Activity() {
         awaiting=false
         try{
             DiagnosticSuite.reset();openScene();startTone()
+            if(useLoopback)startEmbeddedReceiver()
             val intent=DiagnosticSuite.configure(Intent(this,StreamService::class.java).setAction(StreamService.START)
                 .putExtra("permission",data).putExtra("result",result).putExtra("ip",address).putExtra("adbUsb",useUsb)
-                .putExtra("usbConnectionId",usbId).putExtra("transport",if(useUsb)"tcp" else "native"),0)
+                .putExtra("usbConnectionId",usbId).putExtra("diagnosticLoopback",useLoopback).putExtra("transport",if(useUsb)"tcp" else "native"),0)
             launchAt=SystemClock.elapsedRealtime();seenRunning=false;startForegroundService(intent)
         }catch(e:Exception){closeScene();cancelStart("Ошибка запуска: "+e.message)}
     }
@@ -192,6 +201,7 @@ class DiagnosticsActivity:Activity() {
     }
     private fun stopRun(){if(game!=null){DiagnosticSuite.status="Остановка…";stopService(Intent(this,StreamService::class.java))}}
     private fun closeScene(){
+        if(useLoopback)stopEmbeddedReceiver()
         tone?.let{runCatching{it.stop()};it.release()};tone=null
         game?.onPause();game=null;hud=null
         showMenu();window.decorView.systemUiVisibility=0;requestedOrientation=previousOrientation

@@ -39,6 +39,8 @@ jobs:
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceGameClockTest
           javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LinkedProbePlan.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LinkedProbePlanTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.LinkedProbePlanTest
+          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LoopbackAddress.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LoopbackAddressTest.java
+          java -cp /tmp/probe-test com.udprdp.codecprobe.LoopbackAddressTest
       - name: Build separate diagnostic APK
         run: |
           SDKMANAGER="$(command -v sdkmanager || true)"
