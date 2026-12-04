@@ -1,47 +1,40 @@
 package com.udprdp.codecprobe;
 
-/** One source-test profile per menu item; ordinal is the existing intent index. */
+/** Diagnostic profiles, private to the single automatic source sweep. */
 enum SourceProbeProfile {
-    BASELINE("baseline","База AVC 1080p60 — текущие параметры",70),
-    SYNC("sync","Синхронный drain вместо callback",70),
-    RATE60("rate60","Operating rate 60 вместо 90",70),
-    NO_FPS_CAP("noFpsCap","Без ограничения MAX_FPS_TO_ENCODER",0),
-    NO_VENDOR("noVendor","Без Qualcomm low-latency hint",70),
-    P720("720p","720p60 (1560×720), тот же битрейт",70),
-    CAPTURE_ONLY("captureOnly","Только захват ImageReader, без кодера",0),
-    CAP63("cap63","MAX_FPS_TO_ENCODER 63",63),
-    CAP65("cap65","MAX_FPS_TO_ENCODER 65",65),
-    CAP70("cap70","MAX_FPS_TO_ENCODER 70",70),
-    NO_RATE("noRate","Без operating-rate",70),
-    NO_LOW_LATENCY("noLowLatency","Без стандартного low-latency hint",70),
-    RATE120("rate120","Operating rate 120 (если поддерживается)",70),
-    HEVC("hevc","HEVC 2344×1080 60 FPS",70),
-    P1080_16_9("1080p16x9","1920×1080 60 FPS (16:9)",70);
+    BASELINE("baseline",70),
+    SYNC("sync",70),
+    RATE60("rate60",70),
+    RATE120("rate120",70),
+    NO_VENDOR("noVendor",70),
+    NO_RATE("noRate",70),
+    NO_LOW_LATENCY("noLowLatency",70),
+    NO_LATENCY("noLatency",70),
+    CAP61("cap61",61),
+    CAP65("cap65",65),
+    CAP75("cap75",75),
+    HEVC("hevc",70),
+    P1080_16_9("1080p16x9",70),
+    P720("720p",70),
+    IDR30("idr30",70),
+    VBR("vbr",70),
+    FPS30("fps30",35),
+    CAPTURE_ONLY("captureOnly",0);
 
-    static final int AUTO=-1, SLOT_SECONDS=90, WARMUP_SECONDS=10;
-    private static final SourceProbeProfile[] AUTO_STAGES={BASELINE,SYNC,RATE60,RATE120,NO_VENDOR,NO_RATE,NO_LOW_LATENCY,HEVC,P1080_16_9,P720,CAPTURE_ONLY,BASELINE};
+    static final int SLOT_SECONDS=90, WARMUP_SECONDS=10;
+    private static final SourceProbeProfile[] AUTO_STAGES={BASELINE,SYNC,RATE60,RATE120,NO_VENDOR,NO_RATE,NO_LOW_LATENCY,NO_LATENCY,CAP61,CAP65,CAP75,BASELINE,HEVC,P1080_16_9,P720,IDR30,VBR,FPS30,CAPTURE_ONLY,BASELINE};
     static final int AUTO_COUNT=AUTO_STAGES.length, AUTO_SECONDS=AUTO_COUNT*SLOT_SECONDS;
     static SourceProbeProfile autoStage(int stage){return AUTO_STAGES[stage];}
     static long slotEnd(long origin,int stage){return origin+(stage+1)*SLOT_SECONDS*1000L;}
     static long warmupEnd(long origin,int stage){return origin+(stage*SLOT_SECONDS+WARMUP_SECONDS)*1000L;}
 
-    final String id,label;
+    final String id;
     final int maxFps;
-    SourceProbeProfile(String id,String label,int maxFps){
-        this.id=id;this.label=label;this.maxFps=maxFps;
-    }
+    SourceProbeProfile(String id,int maxFps){this.id=id;this.maxFps=maxFps;}
     String mime(){return this==HEVC?"video/hevc":"video/avc";}
     int width(){return this==P720?1560:this==P1080_16_9?1920:2344;}
     int height(){return this==P720?720:1080;}
-    int requestedRate(){return this==RATE60?60:this==RATE120?120:this==NO_RATE?0:90;}
-    static SourceProbeProfile fromIndex(int index){
-        SourceProbeProfile[] all=values();
-        return index>=0&&index<all.length?all[index]:null;
-    }
-    static String[] labels(){
-        SourceProbeProfile[] all=values();
-        String[] result=new String[all.length];
-        for(int i=0;i<all.length;i++)result[i]=all[i].label;
-        return result;
-    }
+    int fps(){return this==FPS30?30:60;}
+    int requestedRate(){return this==RATE60?60:this==RATE120?120:this==NO_RATE?0:this==FPS30?45:90;}
+    int idrSeconds(){return this==IDR30?30:10;}
 }

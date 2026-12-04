@@ -14,7 +14,6 @@ import java.util.Arrays;
 /** Opt-in, bounded foreground test. No network, decoder, audio or saved pixels. */
 public final class SourceProbeService extends Service {
     static final String STOP="com.udprdp.codecprobe.STOP_SOURCE";
-    static final String[] LABELS=SourceProbeProfile.labels();
     static volatile boolean running;
     static volatile String status="Готов к тесту";
     private HandlerThread thread;
@@ -26,13 +25,16 @@ public final class SourceProbeService extends Service {
     private ImageReader reader;
     private PrintWriter out;
     private SourceProbeWindow window=new SourceProbeWindow();
-    private boolean automatic,measuring,skipped;
+    private boolean measuring,skipped;
+    private long lastCpuMs;
+    private int completed,unsupported,failed;
     private int dpi;
     private int stage;
     private long suiteStart;
     private long start,last;
     private SourceProbeProfile profile;
-    private int duration,width,height;
+    private static final int DURATION=SourceProbeProfile.AUTO_SECONDS;
+    private int width,height;
     private boolean done,codecStarted;
     private final MediaProjection.Callback projectionCallback=new MediaProjection.Callback(){
         @Override public void onStop(){finish("projection stopped");}
@@ -45,16 +47,15 @@ public final class SourceProbeService extends Service {
         if(STOP.equals(i.getAction())){if(h!=null)h.post(()->finish("user stop"));else stopSelf();return START_NOT_STICKY;}
         if(running)return START_NOT_STICKY;
         Intent permission=i.getParcelableExtra("permission");
-        int requested=i.getIntExtra("profile",0);automatic=requested==SourceProbeProfile.AUTO;
-        profile=automatic?SourceProbeProfile.autoStage(0):SourceProbeProfile.fromIndex(requested);duration=i.getIntExtra("duration",360);
-        if(permission==null||profile==null||(automatic?duration!=SourceProbeProfile.AUTO_SECONDS:(duration!=90&&duration!=360))){stopSelf();return START_NOT_STICKY;}
+        profile=SourceProbeProfile.autoStage(0);
+        if(permission==null){stopSelf();return START_NOT_STICKY;}
         try{
             NotificationManager nm=getSystemService(NotificationManager.class);
             nm.createNotificationChannel(new NotificationChannel("source-probe","Source probe",NotificationManager.IMPORTANCE_LOW));
             PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,SourceProbeService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             PendingIntent open=PendingIntent.getActivity(this,2,new Intent(this,ProbeActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n=new Notification.Builder(this,"source-probe").setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("UDP-RDP: тест задержки").setContentText(automatic?"Автотест 18 минут. Откройте видео.":"Откройте видео или игру. Видео не сохраняется.")
+                .setContentTitle("UDP-RDP: тест задержки").setContentText("Автотест 30 минут. Откройте видео. Видео не сохраняется.")
                 .setOngoing(true).setContentIntent(open).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Остановить",stop).build()).build();
             startForeground(61,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             running=true;status="Подготовка "+profile.id;
@@ -67,15 +68,15 @@ public final class SourceProbeService extends Service {
         try{
             File dir=new File(getFilesDir(),"source-reports");
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("report directory");
-            out=new PrintWriter(new BufferedWriter(new FileWriter(new File(dir,"source-"+(automatic?"auto18":profile.id)+"-"+System.currentTimeMillis()+".txt"))));
+            out=new PrintWriter(new BufferedWriter(new FileWriter(new File(dir,"source-auto30-"+System.currentTimeMillis()+".txt"))));
             width=profile.width();height=profile.height();
             dpi=getResources().getDisplayMetrics().densityDpi;
-            note("W05-DIAG-004 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile="+(automatic?"auto18":profile.id)+" duration="+duration+" size="+width+"x"+height+" dpi="+dpi);
+            note("W05-DIAG-005 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile=auto30 duration="+DURATION+" size="+width+"x"+height+" dpi="+dpi);
             note("PTS age assumes nanoTime clock as in sender; includes capture/encode/callback. No saved pixels or source recovery. Canvas fixed within each stage; use landscape.");
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,permission);
             if(projection==null)throw new IllegalStateException("MediaProjection unavailable");
             projection.registerCallback(projectionCallback,h);
-            if(automatic)note("AUTO_PLAN stages="+SourceProbeProfile.AUTO_COUNT+" slotSeconds=90 warmupSeconds=10; one projection/display, sequential consumers, baseline repeated last");
+            note("AUTO_PLAN stages="+SourceProbeProfile.AUTO_COUNT+" slotSeconds=90 warmupSeconds=10; one projection/display, sequential consumers, three baselines");
             prepareConsumer();
             display=projection.createVirtualDisplay("UDP-RDP source probe",width,height,dpi,DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,null,new VirtualDisplay.Callback(){
                 @Override public void onPaused(){note("VD_PAUSED");}
@@ -84,7 +85,7 @@ public final class SourceProbeService extends Service {
             },h);
             if(display==null)throw new IllegalStateException("VirtualDisplay unavailable");
             start=last=SystemClock.elapsedRealtime();
-            if(automatic){suiteStart=start;noteStage();}
+            suiteStart=start;noteStage();
             display.setSurface(input);
             note("ATTACHED virtualHz="+display.getDisplay().getRefreshRate()+" attachElapsedMs="+(SystemClock.elapsedRealtime()-start));
             h.postDelayed(tick,1000);if(profile==SourceProbeProfile.SYNC)h.post(poll);
@@ -113,25 +114,27 @@ public final class SourceProbeService extends Service {
             if(!info.isEncoder()||!info.isHardwareAccelerated()||info.isSoftwareOnly()||!Arrays.asList(info.getSupportedTypes()).contains(mime))continue;
             try{
                 MediaCodecInfo.CodecCapabilities c=info.getCapabilitiesForType(mime);
-                if(!c.getVideoCapabilities().areSizeAndRateSupported(width,height,60)||!Arrays.stream(c.colorFormats).anyMatch(x->x==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface))continue;
+                if(!c.getVideoCapabilities().areSizeAndRateSupported(width,height,profile.fps())||!Arrays.stream(c.colorFormats).anyMatch(x->x==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface))continue;
                 if(selected==null||info.getName().equals(mime.equals("video/avc")?"c2.qti.avc.encoder":"c2.qti.hevc.encoder"))selected=info;
             }catch(RuntimeException e){note("CAP_FAILED "+info.getName()+" "+e);}
         }
         if(selected==null)throw new UnsupportedProfile("No exact hardware "+mime+" Surface encoder");
         MediaCodecInfo.CodecCapabilities caps=selected.getCapabilitiesForType(mime);
         int rate=profile.requestedRate();
-        if(rate>60&&!caps.getVideoCapabilities().areSizeAndRateSupported(width,height,rate)){
+        if(rate>profile.fps()&&!caps.getVideoCapabilities().areSizeAndRateSupported(width,height,rate)){
             if(profile==SourceProbeProfile.RATE120)throw new UnsupportedProfile("Operating rate 120 not advertised");
-            note("RATE_FALLBACK requested="+rate+" configured=60");rate=60;
+            note("RATE_FALLBACK requested="+rate+" configured="+profile.fps());rate=profile.fps();
         }
-        if(!caps.getEncoderCapabilities().isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR))throw new UnsupportedProfile("CBR unavailable; no silent fallback");
+        int bitrateMode=profile==SourceProbeProfile.VBR?MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR:MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
+        if(!caps.getEncoderCapabilities().isBitrateModeSupported(bitrateMode))throw new UnsupportedProfile("Requested bitrate mode unavailable; no silent fallback");
         MediaFormat f=MediaFormat.createVideoFormat(mime,width,height);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        f.setInteger(MediaFormat.KEY_BIT_RATE,12000000);f.setInteger(MediaFormat.KEY_BITRATE_MODE,MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR);
-        f.setInteger(MediaFormat.KEY_FRAME_RATE,60);
+        f.setInteger(MediaFormat.KEY_BIT_RATE,12000000);f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
+        f.setInteger(MediaFormat.KEY_FRAME_RATE,profile.fps());
         if(rate>0)f.setInteger(MediaFormat.KEY_OPERATING_RATE,rate);
         if(profile.maxFps>0)f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,(float)profile.maxFps);
-        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,10f);f.setInteger(MediaFormat.KEY_LATENCY,0);
+        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,profile.idrSeconds());
+        if(profile!=SourceProbeProfile.NO_LATENCY)f.setInteger(MediaFormat.KEY_LATENCY,0);
         // Keep live baseline hint for comparison; Android documents it for decoders.
         if(Build.VERSION.SDK_INT>=30&&profile!=SourceProbeProfile.NO_LOW_LATENCY)f.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
         f.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);f.setInteger(MediaFormat.KEY_PRIORITY,0);
@@ -178,33 +181,35 @@ public final class SourceProbeService extends Service {
         try{
             long now=SystemClock.elapsedRealtime();Display d=getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
             float hz=d==null?-1:d.getRefreshRate();int thermal=getSystemService(PowerManager.class).getCurrentThermalStatus();
-            if(automatic){autoTick(now,hz,thermal);return;}
-            long elapsed=now-start;note("tMs="+elapsed+" physicalHz="+hz+" thermal="+thermal+" "+window.snapshot(System.nanoTime()/1000,now-last));
-            last=now;status=profile.id+": "+elapsed/1000+"/"+duration+" с";
-            if(elapsed>=duration*1000L)finish("COMPLETE timed run");else h.postDelayed(this,1000);
+            autoTick(now,hz,thermal);
         }catch(Exception e){finish("FAILED metrics "+e);}
     }};
     private void noteStage(){
-        note("STAGE_BEGIN index="+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" profile="+profile.id+" size="+width+"x"+height+" suiteMs="+(SystemClock.elapsedRealtime()-suiteStart));
+        Intent battery=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        int batteryTemp=battery==null?Integer.MIN_VALUE:battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE);
+        note("STAGE_BEGIN index="+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" profile="+profile.id+" size="+width+"x"+height+" targetFps="+profile.fps()+" batteryTempDeciC="+batteryTemp+" suiteMs="+(SystemClock.elapsedRealtime()-suiteStart));
     }
     private void autoTick(long now,float hz,int thermal) throws Exception {
         long end=SourceProbeProfile.slotEnd(suiteStart,stage);
         long warm=SourceProbeProfile.warmupEnd(suiteStart,stage);
-        status="Автотест "+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" "+profile.id+": "+Math.min(duration,(now-suiteStart)/1000)+"/"+duration+" с";
+        status="Автотест "+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" "+profile.id+": "+Math.min(DURATION,(now-suiteStart)/1000)+"/"+DURATION+" с";
         if(!skipped&&!measuring&&now>=warm){
             if(now>=end)throw new IllegalStateException("Stage missed measurement window");
             note("WARMUP_END suiteMs="+(now-suiteStart)+" "+window.snapshot(System.nanoTime()/1000,now-last));
-            window=new SourceProbeWindow();last=now;measuring=true;
+            window=new SourceProbeWindow();last=now;lastCpuMs=android.os.Process.getElapsedCpuTime();measuring=true;
             note("MEASURE_BEGIN profile="+profile.id+" suiteMs="+(now-suiteStart));
         }else if(!skipped&&measuring&&now>last){
-            note("tMs="+(now-start)+" suiteMs="+(now-suiteStart)+" physicalHz="+hz+" thermal="+thermal+" "+window.snapshot(System.nanoTime()/1000,now-last));
+            long cpu=android.os.Process.getElapsedCpuTime();
+            note("tMs="+(now-start)+" suiteMs="+(now-suiteStart)+" physicalHz="+hz+" thermal="+thermal+
+                " cpuOneCorePct="+(100.0*(cpu-lastCpuMs)/(now-last))+" "+window.snapshot(System.nanoTime()/1000,now-last));
+            lastCpuMs=cpu;
             last=now;
         }
         if(now>=end){
             if(skipped)note("STAGE_SKIPPED index="+(stage+1)+" profile="+profile.id);
-            else note("STAGE_END index="+(stage+1)+" profile="+profile.id+" "+window.summary());
+            else {completed++;note("STAGE_END index="+(stage+1)+" profile="+profile.id+" "+window.summary());}
             start=0;
-            if(++stage==SourceProbeProfile.AUTO_COUNT){finish("COMPLETE auto18");return;}
+            if(++stage==SourceProbeProfile.AUTO_COUNT){finish("COMPLETE auto30 completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
             measuring=false;skipped=false;
             display.setSurface(null);
             releaseConsumer();
@@ -224,7 +229,12 @@ public final class SourceProbeService extends Service {
                 if(now>=SourceProbeProfile.warmupEnd(suiteStart,stage))throw new IllegalStateException("Consumer restart exceeded warmup budget");
                 if(profile==SourceProbeProfile.SYNC)h.post(poll);
             }catch(UnsupportedProfile e){
-                releaseConsumer();skipped=true;start=0;note("UNSUPPORTED profile="+profile.id+" "+e.getMessage());
+                if(profile==SourceProbeProfile.BASELINE)throw e;
+                releaseConsumer();skipped=true;start=0;unsupported++;note("UNSUPPORTED profile="+profile.id+" "+e.getMessage());
+            }catch(IllegalArgumentException|MediaCodec.CodecException e){
+                if(profile==SourceProbeProfile.BASELINE)throw e;
+                display.setSurface(null);
+                releaseConsumer();skipped=true;start=0;failed++;note("FAILED_START profile="+profile.id+" "+e);
             }
         }
         long next=(measuring||skipped)?SourceProbeProfile.slotEnd(suiteStart,stage):SourceProbeProfile.warmupEnd(suiteStart,stage);
@@ -245,8 +255,8 @@ public final class SourceProbeService extends Service {
     private void finish(String reason){
         if(done)return;done=true;
         if(h!=null)h.removeCallbacksAndMessages(null);
-        if(start>0){long now=SystemClock.elapsedRealtime();if(now>last)note((automatic&&!measuring?"FINAL_WARMUP":"FINAL")+" tMs="+(now-start)+" "+window.snapshot(System.nanoTime()/1000,now-last));
-            if(automatic)note("STAGE_INCOMPLETE index="+(stage+1)+" profile="+profile.id+" measuring="+measuring+" "+window.summary());}
+        if(start>0){long now=SystemClock.elapsedRealtime();if(now>last)note((!measuring?"FINAL_WARMUP":"FINAL")+" tMs="+(now-start)+" "+window.snapshot(System.nanoTime()/1000,now-last));
+            note("STAGE_INCOMPLETE index="+(stage+1)+" profile="+profile.id+" measuring="+measuring+" "+window.summary());}
         note("END "+reason);
         if(display!=null){try{display.release();}catch(Exception ignored){}display=null;}
         if(projection!=null){try{projection.unregisterCallback(projectionCallback);projection.stop();}catch(Exception ignored){}projection=null;}

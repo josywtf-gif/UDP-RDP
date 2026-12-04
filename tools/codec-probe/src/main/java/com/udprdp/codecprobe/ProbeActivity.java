@@ -14,7 +14,6 @@ import java.util.zip.*;
 
 public final class ProbeActivity extends Activity {
     private static final int EXPORT=1, IMPORT=2, CAPTURE=3, EXPORT_SOURCE=4;
-    private int sourceProfile,sourceDuration;
     private File sourceExport;
     private Button source,sourceSave;
     private TextView sourceStatus;
@@ -33,7 +32,6 @@ public final class ProbeActivity extends Activity {
     private boolean destroyed;
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        if(state!=null){sourceProfile=state.getInt("sourceProfile");sourceDuration=state.getInt("sourceDuration");}
         tv=getSystemService(android.app.UiModeManager.class).getCurrentModeType()==android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
             ||getPackageManager().hasSystemFeature("android.software.leanback");
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -51,7 +49,7 @@ public final class ProbeActivity extends Activity {
         local=new Button(this);local.setText("1. Проверить кодеки устройства");root.addView(local);
         load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
         save=new Button(this);save.setText("3. Сохранить отчёт и образцы ZIP");root.addView(save);
-        source=new Button(this);source.setText("4. Тест задержки смартфона");root.addView(source);
+        source=new Button(this);source.setText("4. Автотест источника — 30 минут");root.addView(source);
         sourceSave=new Button(this);sourceSave.setText("5. Сохранить отчёт задержки TXT");root.addView(sourceSave);
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
@@ -115,7 +113,7 @@ public final class ProbeActivity extends Activity {
         Surface s=video.getHolder().getSurface();
         boolean ready=s!=null&&s.isValid();
         local.setEnabled(idle&&ready);load.setEnabled(idle&&ready);save.setEnabled(idle);
-        source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Тест задержки смартфона");
+        source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Автотест источника — 30 минут");
         source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);
         sourceStatus.setText(SourceProbeService.status);
         if(tv)updateRemoteFocus();
@@ -142,10 +140,6 @@ public final class ProbeActivity extends Activity {
         super.onWindowFocusChanged(focused);
         if(focused&&tv&&!destroyed)updateRemoteFocus();
     }
-    @Override protected void onSaveInstanceState(Bundle state){
-        state.putInt("sourceProfile",sourceProfile);state.putInt("sourceDuration",sourceDuration);
-        super.onSaveInstanceState(state);
-    }
     private void requestSourceConsent(){
         android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
         Intent consent=android.os.Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();
@@ -156,22 +150,10 @@ public final class ProbeActivity extends Activity {
     private void chooseSource(){
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
-        String[] choices=new String[SourceProbeService.LABELS.length+1];
-        choices[0]="Автотест — 18 минут";
-        System.arraycopy(SourceProbeService.LABELS,0,choices,1,SourceProbeService.LABELS.length);
-        new android.app.AlertDialog.Builder(this).setTitle("Остановите трансляцию. Подготовьте видео 60 FPS.")
-            .setItems(choices,(d,index)->{
-                if(index==0){
-                    sourceProfile=SourceProbeProfile.AUTO;sourceDuration=SourceProbeProfile.AUTO_SECONDS;
-                    requestSourceConsent();return;
-                }
-                sourceProfile=index-1;
-                new android.app.AlertDialog.Builder(this).setTitle("После разрешения откройте игру в горизонтальном режиме")
-                    .setItems(new String[]{"6 минут — основная проверка","90 секунд — предварительный тест"},(dialog,which)->{
-                        sourceDuration=which==0?360:90;
-                        requestSourceConsent();
-                    }).setNegativeButton("Отмена",null).show();
-            }).setNegativeButton("Отмена",null).show();
+        new android.app.AlertDialog.Builder(this).setTitle("Автотест источника — 30 минут")
+            .setMessage("Остановите трансляцию UDP-RDP. Подготовьте локальное видео 60 FPS на повторе. После разрешения захвата сразу откройте видео в альбомном режиме.")
+            .setPositiveButton("Начать",(d,which)->requestSourceConsent())
+            .setNegativeButton("Отмена",null).show();
     }
     private void chooseSourceReport(){
         File dir=new File(getFilesDir(),"source-reports");File[] files=dir.listFiles(f->f.isFile()&&f.getName().endsWith(".txt"));
@@ -197,10 +179,10 @@ public final class ProbeActivity extends Activity {
         super.onActivityResult(request,result,data);
         if(result!=RESULT_OK||data==null||worker!=null||SourceProbeService.running)return;
         if(request==CAPTURE){
-            Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("profile",sourceProfile).putExtra("duration",sourceDuration);
+            Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data);
             try{sourceStarting=true;buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append(sourceProfile==SourceProbeProfile.AUTO?"Сразу откройте видео в альбомном режиме на 18 минут. Профили меняются автоматически.":"Откройте видео или игру; остановка по кнопке 4 или уведомлению.");
+                append("Сразу откройте видео в альбомном режиме на 30 минут. Профили меняются автоматически.");
             }catch(Exception e){sourceStarting=false;buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();
