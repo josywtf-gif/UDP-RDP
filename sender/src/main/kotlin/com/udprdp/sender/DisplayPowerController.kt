@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.Display
 import com.udprdp.common.DisplayFitProfile
+import com.udprdp.common.DisplayRefreshPolicy
 import rikka.shizuku.Shizuku
 import java.util.concurrent.Executors
 
@@ -31,12 +32,13 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
     private val worker=Executors.newSingleThreadExecutor { task -> Thread(task,"display-fit") }
     private val token=Binder()
     private val args=Shizuku.UserServiceArgs(ComponentName(app,DisplayPowerService::class.java))
-        .daemon(true).processNameSuffix("display_power").version(10)
+        .daemon(true).processNameSuffix("display_power").version(11)
     private var remote:IDisplayPowerService?=null
     private var bound=false
     private var closed=false
     private var failed=false
     private var requestedShort=0
+    private var requestedRefresh=false
     private var profile:DisplayFitProfile?=null
     private var prepared:((DisplayFitProfile?)->Unit)?=null
     private var stableSamples=0
@@ -51,12 +53,13 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
             @Suppress("DEPRECATION")
             display?.getRealMetrics(metrics)
             val geometryOk=p==null || p.matches(metrics.widthPixels,metrics.heightPixels,metrics.densityDpi)
-            if(geometryOk)stableSamples++ else stableSamples=0
+            val refreshOk=!requestedRefresh || (DisplayRefreshPolicy.is60(display?.refreshRate) && DisplayRefreshPolicy.is60(display?.mode?.refreshRate))
+            if(geometryOk && refreshOk)stableSamples++ else stableSamples=0
             if(stableSamples>=2) {
                 val callback=prepared;prepared=null
                 callback?.invoke(p)
             } else if(SystemClock.elapsedRealtime()<verifyUntil)main.postDelayed(this,150L)
-            else fail("Смартфон не применил выбранные разрешение или DPI.")
+            else fail(if(!refreshOk)"Прошивка не установила 60 Гц. Настройки будут восстановлены." else "Смартфон не применил выбранные разрешение или DPI.")
         }
     }
     private val connection=object:ServiceConnection {
@@ -66,15 +69,16 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
             val service=IDisplayPowerService.Stub.asInterface(binder)
             remote=service
             val short=requestedShort
+            val limit=requestedRefresh
             worker.execute {
                 val applied=IntArray(3)
-                val error=runCatching { service.prepareDisplay(token,short,applied) }.getOrElse { "Не удалось настроить дисплей через Shizuku" }
+                val error=runCatching { service.prepareDisplay(token,short,limit,applied) }.getOrElse { "Не удалось настроить дисплей через Shizuku" }
                 main.post {
                     if(!closed && !failed) {
                         if(error.isNotEmpty())fail(error)
-                        else if(applied.any { it<=0 })fail("Shizuku не вернул применённый профиль дисплея")
+                        else if(short!=0 && applied.any { it<=0 })fail("Shizuku не вернул применённый профиль дисплея")
                         else {
-                            profile=DisplayFitProfile(applied[0],applied[1],applied[2])
+                            profile=if(short!=0)DisplayFitProfile(applied[0],applied[1],applied[2]) else null
                             stableSamples=0;verifyUntil=SystemClock.elapsedRealtime()+5000L;main.post(verify)
                         }
                     }
@@ -85,11 +89,15 @@ internal class DisplayPowerController(context:Context, private val onError:(Stri
             if(!closed)fail("Связь с Shizuku потеряна.")
         }
     }
-    fun prepare(shortEdge:Int,onReady:(DisplayFitProfile?)->Unit) {
+    fun prepare(shortEdge:Int,limitRefresh:Boolean,onReady:(DisplayFitProfile?)->Unit) {
         if(closed || bound)return
         if(restoring){fail("Дождитесь восстановления исходных настроек дисплея");return}
         if(!authorized()){fail("Для трансляции запустите Shizuku и предоставьте доступ.");return}
-        requestedShort=shortEdge;prepared=onReady
+        if(limitRefresh && (android.os.Build.VERSION.SDK_INT<30 ||
+            manager.getDisplay(Display.DEFAULT_DISPLAY)?.supportedModes?.none { DisplayRefreshPolicy.is60(it.refreshRate) }!=false)) {
+            fail("Дисплей не сообщает поддержку 60 Гц");return
+        }
+        requestedShort=shortEdge;requestedRefresh=limitRefresh;prepared=onReady
         try {
             bound=true
             Shizuku.bindUserService(args,connection)

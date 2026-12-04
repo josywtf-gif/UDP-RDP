@@ -108,33 +108,34 @@ class MainActivity: Activity() {
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
     private lateinit var fitDisplay: Switch
+    private lateinit var limitRefresh: Switch
     private var qualityResolutionLabel:TextView?=null
     private var changingFitDisplay=false
-    // 0 = idle; 1 = geometry permission; 2 = stream permission.
+    // 0 = idle; 1 = geometry permission; 2 = stream permission; 3 = refresh permission.
     private var fitPermissionStage=0
-    private fun setFitPreference(enabled:Boolean) {
+    private fun setFitPreference(enabled:Boolean,refresh:Boolean=false) {
         changingFitDisplay=true
-        fitDisplay.isChecked=enabled
+        if(refresh)limitRefresh.isChecked=enabled else fitDisplay.isChecked=enabled
         changingFitDisplay=false
-        prefs.edit().putBoolean("fit_display_resolution_v1",enabled).apply()
+        prefs.edit().putBoolean(if(refresh)"limit_display_60hz_v1" else "fit_display_resolution_v1",enabled).apply()
         refreshSummary()
     }
-    private fun finishFitPermission(enabled:Boolean,message:String?=null) {
+    private fun finishFitPermission(enabled:Boolean,message:String?=null,refresh:Boolean=fitPermissionStage==3) {
         fitPermissionStage=0
-        setFitPreference(enabled)
+        setFitPreference(enabled,refresh)
         refreshConnection()
         if(message!=null)Toast.makeText(this,message,Toast.LENGTH_LONG).show()
     }
-    private fun requestFitPermission() {
+    private fun requestFitPermission(refresh:Boolean=false) {
         if(fitPermissionStage!=0 || StreamService.running)return
-        if(Build.VERSION.SDK_INT<35) {
-            finishFitPermission(false,"Подгонка разрешения требует Android 15+");return
+        if(Build.VERSION.SDK_INT<(if(refresh)30 else 35)) {
+            finishFitPermission(false,if(refresh)"Ограничение частоты требует Android 11+" else "Подгонка разрешения требует Android 15+",refresh);return
         }
         if(DisplayPowerController.authorized()) {
-            finishFitPermission(true);return
+            finishFitPermission(true,refresh=refresh);return
         }
-        setFitPreference(false)
-        fitPermissionStage=1
+        setFitPreference(false,refresh)
+        fitPermissionStage=if(refresh)3 else 1
         refreshConnection()
         val requested=runCatching {
             if(Shizuku.pingBinder() && !Shizuku.isPreV11() && !Shizuku.shouldShowRequestPermissionRationale()) {
@@ -161,7 +162,7 @@ class MainActivity: Activity() {
             if(!isDestroyed && fitPermissionStage==2) {
                 fitPermissionStage=0;refreshConnection()
                 Toast.makeText(this,if(DisplayPowerController.authorized())"Доступ Shizuku получен. Нажмите «Запустить» повторно." else "Нет разрешения Shizuku",Toast.LENGTH_LONG).show()
-            } else if(!isDestroyed && ::fitDisplay.isInitialized && fitPermissionStage==1) {
+            } else if(!isDestroyed && ::fitDisplay.isInitialized && ::limitRefresh.isInitialized && fitPermissionStage in listOf(1,3)) {
                 if(result==PackageManager.PERMISSION_GRANTED && DisplayPowerController.authorized())finishFitPermission(true)
                 else finishFitPermission(false,"Нет разрешения Shizuku")
             }
@@ -536,6 +537,7 @@ class MainActivity: Activity() {
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
         "save_report" -> "Записывать диагностический отчёт в Download после сеанса." to "report"
         "fit_display_resolution_v1" -> "Подстраивает разрешение дисплея под выбранное качество трансляции." to "screen"
+        "limit_display_60hz_v1" -> "Ограничивает частоту дисплея до 60 Гц только на время трансляции." to "screen"
         else -> "" to "chip"
     }
     // Each page has a normal scrolling column and a fixed, fading header above it.
@@ -819,7 +821,7 @@ class MainActivity: Activity() {
         val advice=settingCard()
         advice.full(label("Для стабильной трансляции",15f,Color.WHITE,true))
         advice.space(5)
-        advice.full(label("Shizuku нужен только для подгонки разрешения и DPI смартфона. Если подгонка выключена, трансляция работает без Shizuku.",12f,mutedColor))
+        advice.full(label("Shizuku нужен для подгонки разрешения, DPI или ограничения частоты экрана. Если обе настройки выключены, трансляция работает без Shizuku.",12f,mutedColor))
         advice.space(5)
         advice.full(label("На ТВ полностью остановите Miracast / Беспроводной дисплей (Настройки → Приложения → Принудительно остановить, если доступно). На смартфоне и ТВ добавьте UDP-RDP в исключения энергосбережения, если устройство позволяет. Это поможет избежать конфликтов и фоновых ограничений.",12f,mutedColor))
         appOptions.full(advice);appOptions.space(12)
@@ -827,6 +829,15 @@ class MainActivity: Activity() {
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
         playback.full(label("Android 15+ · Требуется Shizuku. Разрешение применяется один раз перед трансляцией и восстанавливается после остановки. Видеопоток фиксирован в формате 16:9 (720p, 1080p или до 1440p); родное качество при подгонке ограничено физическим разрешением смартфона. Поворот смартфона не блокируется.",12f,mutedColor))
         prefs.edit().remove("fit_display_refresh_v1").apply()
+        limitRefresh=toggle(playback,"Ограничить экран до 60 Гц","limit_display_60hz_v1",false)
+        limitRefresh.isEnabled=Build.VERSION.SDK_INT>=30
+        playback.full(label("Android 11+ · Требуется Shizuku. Частота проверяется перед запуском. Исходные настройки восстанавливаются при завершении. Для режимов до 60 FPS.",12f,mutedColor))
+        limitRefresh.setOnCheckedChangeListener { _, checked ->
+            if(!changingFitDisplay) {
+                if(checked)requestFitPermission(true)
+                else setFitPreference(false,true)
+            }
+        }
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         fitDisplay.setOnCheckedChangeListener { _, checked ->
             if(!changingFitDisplay) {
@@ -836,6 +847,8 @@ class MainActivity: Activity() {
         }
         if(fitDisplay.isChecked && !DisplayPowerController.authorized() && !StreamService.running)
             setFitPreference(false)
+        if(limitRefresh.isChecked && !DisplayPowerController.authorized() && !StreamService.running)
+            setFitPreference(false,true)
         val footer=stack().apply {
             background=panelScrim(bottom=true)
             setPadding(dp(18),dp(32),dp(18),dp(16))
@@ -954,6 +967,9 @@ class MainActivity: Activity() {
         if(::fitDisplay.isInitialized) {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
             fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
+        }
+        if(::limitRefresh.isInitialized) {
+            limitRefresh.isEnabled=Build.VERSION.SDK_INT>=30 && !running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
         }
         ambient.setAnimating(foregroundPage && !running && !draining && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime() && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
@@ -1127,7 +1143,10 @@ class MainActivity: Activity() {
         }
         if(supported.isEmpty()) { Toast.makeText(this,"Аппаратный кодер не найден",Toast.LENGTH_LONG).show();return }
         if(fitPermissionStage!=0)return
-        if(fitDisplay.isChecked && !DisplayPowerController.authorized()) {
+        if(limitRefresh.isChecked && fps.selectedItemPosition>=2) {
+            Toast.makeText(this,"Для 90/120 FPS отключите ограничение экрана до 60 Гц",Toast.LENGTH_LONG).show();return
+        }
+        if((fitDisplay.isChecked || limitRefresh.isChecked) && !DisplayPowerController.authorized()) {
             requestStreamPermission();return
         }
         prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
@@ -1166,7 +1185,7 @@ class MainActivity: Activity() {
         val address=pendingAddress ?: run { if(isUsb)UsbSenderBridge.stream(false);return }
         if(isUsb && (usbConnection==null || UsbSenderBridge.connectionId()!=usbConnection)) { UsbSenderBridge.stream(false);pendingAddress=null;refreshConnection();Toast.makeText(this,"ADB USB отключён",Toast.LENGTH_LONG).show();return }
         if(supported.isEmpty()) { if(isUsb)UsbSenderBridge.stream(false);pendingAddress=null;refreshConnection();return }
-        if(fitDisplay.isChecked && !DisplayPowerController.authorized()) {
+        if((fitDisplay.isChecked || limitRefresh.isChecked) && !DisplayPowerController.authorized()) {
             if(isUsb)UsbSenderBridge.stream(false);pendingAddress=null;requestStreamPermission();refreshConnection();return
         }
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
@@ -1178,7 +1197,7 @@ class MainActivity: Activity() {
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
-            .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
+            .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked).putExtra("limitDisplay60Hz",limitRefresh.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         ambient.setAnimating(false)
         runCatching { startForegroundService(i) }.onFailure { if(isUsb)UsbSenderBridge.stream(false);pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()

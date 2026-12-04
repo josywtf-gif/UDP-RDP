@@ -202,3 +202,8 @@
 ## W05-CODEC-RECOVERY-001 — WAITING_FOR_TEST
 
 - Diagnostics-16 partially completed (4 isolation + 44 linked, TCP stage45 failed). Vendor-off severe stale output confirmed; preserve tested Qualcomm AVC1080p60 / physical 60Hz vendor hint during optional-rate/QP and API fallback, keep bounded vendor-off escape. Normal success path unchanged. CI and physical Wi-Fi/USB game logs pending; regular encoder output cadence still unresolved. No additional long diagnostic required. W01/W05 not PASS.
+
+
+## DISPLAY-60HZ-001 — WAITING_FOR_TEST
+
+- Optional independent 60Hz display limit beside fit, default OFF; shared Shizuku session, snapshot/verify/restore, no per-frame processing or transport changes. Actual 60Hz checked at startup; OEM changes during stream and loss of privileged process/reboot remain limitations. Verify Android/CI, original settings on stop/app death, fit combinations, Wi-Fi/USB and normal game logs; previous MediaCodec recovery still WAITING_FOR_TEST. No new long diagnostic required.
