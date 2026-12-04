@@ -40,7 +40,10 @@ internal object UsbSenderBridge {
     }
 
     fun connectionId(): String? = runner?.controlId
-    fun videoListenerReady():Boolean = runner?.let { it.awaitingVideo || it.videoConnected }==true
+    fun videoListenerReady():Boolean = runner?.let { it.videoAcceptReady || it.videoConnected }==true
+    fun videoAcceptReady():Boolean = runner?.let {
+        it.controlId!=null && retainedConnection==it.controlId && it.videoAcceptReady
+    }==true
 
     fun advertisedConnectionId(): String? {
         val id=connectionId() ?: return null
@@ -53,7 +56,8 @@ internal object UsbSenderBridge {
         @Volatile var tv: Tv? = null
         @Volatile var lastBeacon = 0L
         @Volatile var controlId: String? = null
-        @Volatile var awaitingVideo=false
+        @Volatile private var videoListener:ServerSocket?=null
+        val videoAcceptReady get()=videoListener?.isClosed==false
         @Volatile var videoConnected=false
 
         private fun <T : Closeable> track(c: T): T {
@@ -173,8 +177,9 @@ internal object UsbSenderBridge {
             val server = track(UsbTunnel.tcpListener(Wire.VIDEO))
             val watcher = watchRemote(remote, server)
             try {
-                awaitingVideo=true
-                val local = try { track(server.accept()).also { videoConnected=true } } finally { awaitingVideo=false }
+                videoListener=server
+                val local = try { track(UsbTunnel.acceptSingle(server)).also { videoConnected=true } }
+                    finally { videoListener=null;forget(server) }
                 try {
                     UsbTunnel.prepare(local);local.soTimeout=250
                     val input = local.getInputStream()
@@ -186,11 +191,11 @@ internal object UsbSenderBridge {
                         output.write(buffer, 0, n)
                     }
                 } finally { videoConnected=false;forget(local) }
-            } finally { awaitingVideo=false;videoConnected=false;forget(server); forget(remote); watcher.join(500) }
+            } finally { videoListener=null;videoConnected=false;forget(server); forget(remote); watcher.join(500) }
         }
         override fun close() {
             if (!alive.compareAndSet(true, false)) return
-            tv = null; controlId = null; awaitingVideo=false;videoConnected=false
+            tv = null; controlId = null; videoListener=null;videoConnected=false
             resources.toList().forEach(::forget)
         }
     }

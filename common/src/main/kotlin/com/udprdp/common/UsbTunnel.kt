@@ -17,6 +17,9 @@ object UsbTunnel {
     fun tcpListener(port: Int) = ServerSocket().apply {
         reuseAddress = true; bind(InetSocketAddress(loopback, port), 1)
     }
+    /** ADB video relays exactly one TCP byte stream. Refuse a second client
+     * rather than letting it connect to an obsolete, unserviced backlog. */
+    fun acceptSingle(server: ServerSocket): Socket = server.use { it.accept() }
     fun udp(port: Int = 0) = DatagramSocket(null).apply {
         bind(InetSocketAddress(loopback, port)); soTimeout = 250
     }

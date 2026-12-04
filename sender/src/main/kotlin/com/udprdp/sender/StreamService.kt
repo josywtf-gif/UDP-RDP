@@ -780,6 +780,7 @@ class StreamService:Service() {
         val legacy=currentSpec.transport=="legacy"
         val budget=PipelineBudget(currentSpec.fps)
         val reliableTcp=currentSpec.transport=="tcp"
+        val usbTcp=reliableTcp && usbSession
         val guardEnabled=currentSpec.isNativeUdp || reliableTcp
         val sourceHealth=SourceHealthMonitor()
         var startupRecoveryCheckAt=0L
@@ -800,6 +801,9 @@ class StreamService:Service() {
             sendEpoch.incrementAndGet();keyCatchUpUntilNs.set(0);clearSendQueue()
         }
         val sendFailed=AtomicBoolean(false)
+        // Only a failed native TCP connect/write invalidates the socket.
+        // Do not wait for a new ADB listener after a purely local queue drop.
+        val usbReconnectNeeded=AtomicBoolean(false)
         val sending=AtomicBoolean(true)
         val localDrops=AtomicInteger()
         val sendWorker=thread(name="video-network") {
@@ -839,6 +843,12 @@ class StreamService:Service() {
                     if(unit.epoch!=workerEpoch) { workerEpoch=unit.epoch; workerNeedsKey=true }
                     val key=unit.flags and Wire.KEY!=0
                     if(workerNeedsKey && !key) { sourceDrops.incrementAndGet();waitingKeyDrops.incrementAndGet();continue }
+                    if(usbTcp && usbReconnectNeeded.get() && !UsbSenderBridge.videoAcceptReady()) {
+                        val discarded=1+recoverSend(unit.epoch)
+                        sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
+                        if(reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=usb_wait; key=$key; discarded=$discarded",currentSpec.generation)
+                        continue
+                    }
                     if(start-unit.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(key,catchUp(start)) else budget.recoverySendAgeLimit(key,catchUp(start))) && !legacy) {
                         val discarded=1+recoverSend(unit.epoch)
                         if(reliableTcp && reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=worker; key=$key; bytes=${unit.payload.size}; ageUs=${(start-unit.queuedNs)/1000L}; discarded=$discarded",currentSpec.generation)
@@ -875,10 +885,13 @@ class StreamService:Service() {
                     if(!sent) {
                         if(guardEnabled)localVideoPressure.incrementAndGet()
                         sendFailures.incrementAndGet()
+                        val stats=if(reliableTcp && (usbTcp || reportEnabled) && remaining>0)native?.takeStats() else null
+                        val failureCode=stats?.getOrNull(27)?.toInt()
+                        // Native stages 2/3/4 leave no connected socket.
+                        if(usbTcp && failureCode!=null && failureCode in 2..4)usbReconnectNeeded.set(true)
                         val discarded=1+recoverSend(unit.epoch)
                         if(reliableTcp && reportEnabled) {
-                            val stats=if(remaining>0)native?.takeStats() else null
-                            val stage=if(remaining<=0)"budget" else when(stats?.getOrNull(27)?.toInt()) {
+                            val stage=if(remaining<=0)"budget" else when(failureCode) {
                                 1->"deadline";2->"connect";3->"header";4->"body";else->"unknown"
                             }
                             sessionReport?.noteEncoder("TcpSendFailure: stage=$stage; error=${stats?.getOrNull(28) ?: 0L}; id=$id; key=$key; bytes=${unit.payload.size}; ageUs=$queueUs; budgetUs=$remaining; elapsedUs=$sendUs; discarded=$discarded",currentSpec.generation)
@@ -886,6 +899,8 @@ class StreamService:Service() {
                         sourceDrops.addAndGet(discarded)
                         continue
                     }
+                    if(usbTcp && usbReconnectNeeded.getAndSet(false) && reportEnabled)
+                        sessionReport?.noteEncoder("Tcp USB channel recovered; id=$id; key=$key",currentSpec.generation)
                     if(key) {
                         if(guardEnabled && unit.epoch==sendEpoch.get()) {
                             lastKeySentMs.set(SystemClock.elapsedRealtime())
@@ -963,6 +978,7 @@ class StreamService:Service() {
                 val pendingKey=pendingKeyEpoch.get()==sendEpoch.get()
                 val localReset=needsKey && !syncOutstanding
                 if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey || remotePending) &&
+                    (!usbTcp || !usbReconnectNeeded.get() || UsbSenderBridge.videoAcceptReady()) &&
                     (!guardEnabled || firstSourceOutputGeneration==currentSpec.generation ||
                         (attachedAtMs>0 && now-attachedAtMs>=350)) &&
                     (if(currentSpec.isNativeUdp)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,lastKeySentMs.get(),pendingKey,videoCongested,localReset)

@@ -33,6 +33,36 @@ class UsbTunnelTest {
         assertTrue(runCatching { UsbTunnel.read(DataInputStream(ByteArrayInputStream(byteArrayOf(2,0,4,1)))) }.exceptionOrNull() is EOFException)
         assertTrue(runCatching { UsbTunnel.read(DataInputStream(ByteArrayInputStream(byteArrayOf(99,0,0)))) }.isFailure)
     }
+    @Test fun videoListenerAcceptsExactlyOneConnectionPerChannel() {
+        val listener=UsbTunnel.tcpListener(0)
+        val port=listener.localPort
+        java.net.Socket(UsbTunnel.loopback,port).use { first ->
+            UsbTunnel.acceptSingle(listener).use { accepted ->
+                assertTrue(listener.isClosed)
+                // The old relay is still alive, but its listener must no
+                // longer let a reconnect succeed into an unserviced backlog.
+                java.net.Socket().use { stale ->
+                    assertTrue(runCatching {
+                        stale.connect(java.net.InetSocketAddress(UsbTunnel.loopback,port),500)
+                    }.exceptionOrNull() is java.io.IOException)
+                }
+                first.getOutputStream().write(byteArrayOf(1,2))
+                accepted.soTimeout=500
+                assertEquals(1,accepted.getInputStream().read())
+                // Abandon an incomplete frame on the old connection.
+            }
+        }
+        UsbTunnel.tcpListener(port).use { next ->
+            java.net.Socket(UsbTunnel.loopback,port).use { second ->
+                UsbTunnel.acceptSingle(next).use { accepted ->
+                    second.getOutputStream().write(9)
+                    accepted.soTimeout=500
+                    assertEquals(9,accepted.getInputStream().read())
+                    assertTrue(next.isClosed)
+                }
+            }
+        }
+    }
     @Test fun usbListenerIsLoopbackOnly() {
         UsbTunnel.tcpListener(0).use { assertTrue(it.inetAddress.isLoopbackAddress) }
         UsbTunnel.udp().use { assertTrue(it.localAddress.isLoopbackAddress) }
