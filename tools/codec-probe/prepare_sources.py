@@ -397,7 +397,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
     "a": "val videoDone={ try { if(oldOwned)oldOutput?.release() } finally { done() } }",
-    "b": "val videoDone={ try { if(oldOwned)oldOutput?.release();oldReader?.close() } finally { done() } }",
+    "b": "val videoDone:()->Unit={ try { if(oldOwned)oldOutput?.release();oldReader?.close() } finally { done() }; Unit }",
     "count": 1
   },
   {
