@@ -18,10 +18,14 @@ public final class ProbeActivity extends Activity {
     private Button source,sourceSave;
     private TextView sourceStatus;
     private boolean sourceStarting,tv;
+    private FrameLayout content;
+    private LinearLayout menu;
+    private GameStressView game;
+    private int previousOrientation;
     private Button[] controls;
     private Button preferredFocus;
     private final android.os.Handler sourceUi=new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;buttons();sourceUi.postDelayed(this,500);}}};
+    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)closeGame();buttons();sourceUi.postDelayed(this,500);}}};
     private static final long SAMPLE_LIMIT=24L*1024*1024, TOTAL_LIMIT=100L*1024*1024;
     private Button local,load,save;
     private TextView report;
@@ -73,7 +77,7 @@ public final class ProbeActivity extends Activity {
                 b.setOnFocusChangeListener((v,focused)->{if(focused)preferredFocus=b;});
             }
         }
-        setContentView(root);
+        menu=root;content=new FrameLayout(this);content.addView(menu,new FrameLayout.LayoutParams(-1,-1));setContentView(content);
         local.setOnClickListener(v->{
             Surface s=video.getHolder().getSurface();
             if(s==null||!s.isValid()){append("Surface not ready");return;}
@@ -146,12 +150,29 @@ public final class ProbeActivity extends Activity {
         try{startActivityForResult(consent,CAPTURE);}catch(Exception e){append("MediaProjection unavailable: "+e);}
     }
     @Override protected void onResume(){super.onResume();sourceUi.removeCallbacks(refreshSource);sourceUi.post(refreshSource);}
-    @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);super.onPause();}
+    @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);if(game!=null){stopGame();game.onPause();}super.onPause();}
+    private void openGame(){
+        previousOrientation=getRequestedOrientation();
+        SourceGameClock.reset();
+        game=new GameStressView(this);menu.setVisibility(View.GONE);
+        content.addView(game,new FrameLayout.LayoutParams(-1,-1));
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+    }
+    private void closeGame(){
+        if(game==null)return;
+        content.removeView(game);game=null;menu.setVisibility(View.VISIBLE);
+        getWindow().getDecorView().setSystemUiVisibility(0);setRequestedOrientation(previousOrientation);
+    }
+    private void stopGame(){
+        if(SourceProbeService.running||sourceStarting)startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));
+    }
+    @Override public void onBackPressed(){if(game!=null){stopGame();return;}super.onBackPressed();}
     private void chooseSource(){
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
         new android.app.AlertDialog.Builder(this).setTitle("Автотест источника — 30 минут")
-            .setMessage("Остановите трансляцию UDP-RDP. Подготовьте локальное видео 60 FPS на повторе. После разрешения захвата сразу откройте видео в альбомном режиме.")
+            .setMessage("Остановите трансляцию UDP-RDP. После разрешения захвата автоматически запустится 3D-игровая сцена на 30 минут. Не сворачивайте приложение. Назад — остановка с сохранением отчёта.")
             .setPositiveButton("Начать",(d,which)->requestSourceConsent())
             .setNegativeButton("Отмена",null).show();
     }
@@ -180,10 +201,10 @@ public final class ProbeActivity extends Activity {
         if(result!=RESULT_OK||data==null||worker!=null||SourceProbeService.running)return;
         if(request==CAPTURE){
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data);
-            try{sourceStarting=true;buttons();startForegroundService(i);
+            try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append("Сразу откройте видео в альбомном режиме на 30 минут. Профили меняются автоматически.");
-            }catch(Exception e){sourceStarting=false;buttons();append("Не удалось запустить тест: "+e);}return;
+                append("3D-стресс-тест запущен. Все 20 профилей проверяются автоматически.");
+            }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();
         if(request==EXPORT_SOURCE){
@@ -273,6 +294,6 @@ public final class ProbeActivity extends Activity {
         StringBuilder text=new StringBuilder();for(byte b:md.digest())text.append(String.format(Locale.ROOT,"%02x",b&255));return text.toString();
     }
     @Override protected void onDestroy(){
-        destroyed=true;sourceUi.removeCallbacksAndMessages(null);Thread w=worker;if(w!=null)w.interrupt();super.onDestroy();
+        destroyed=true;if(game!=null){stopGame();closeGame();}sourceUi.removeCallbacksAndMessages(null);Thread w=worker;if(w!=null)w.interrupt();super.onDestroy();
     }
 }

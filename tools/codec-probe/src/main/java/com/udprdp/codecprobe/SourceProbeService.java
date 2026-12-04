@@ -53,9 +53,9 @@ public final class SourceProbeService extends Service {
             NotificationManager nm=getSystemService(NotificationManager.class);
             nm.createNotificationChannel(new NotificationChannel("source-probe","Source probe",NotificationManager.IMPORTANCE_LOW));
             PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,SourceProbeService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
-            PendingIntent open=PendingIntent.getActivity(this,2,new Intent(this,ProbeActivity.class),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
+            PendingIntent open=PendingIntent.getActivity(this,2,new Intent(this,ProbeActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n=new Notification.Builder(this,"source-probe").setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("UDP-RDP: тест задержки").setContentText("Автотест 30 минут. Откройте видео. Видео не сохраняется.")
+                .setContentTitle("UDP-RDP: тест задержки").setContentText("3D-стресс-тест 30 минут. Не сворачивайте приложение.")
                 .setOngoing(true).setContentIntent(open).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Остановить",stop).build()).build();
             startForeground(61,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             running=true;status="Подготовка "+profile.id;
@@ -68,10 +68,10 @@ public final class SourceProbeService extends Service {
         try{
             File dir=new File(getFilesDir(),"source-reports");
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("report directory");
-            out=new PrintWriter(new BufferedWriter(new FileWriter(new File(dir,"source-auto30-"+System.currentTimeMillis()+".txt"))));
+            out=new PrintWriter(new BufferedWriter(new FileWriter(new File(dir,"source-game30-"+System.currentTimeMillis()+".txt"))));
             width=profile.width();height=profile.height();
             dpi=getResources().getDisplayMetrics().densityDpi;
-            note("W05-DIAG-005 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile=auto30 duration="+DURATION+" size="+width+"x"+height+" dpi="+dpi);
+            note("W05-DIAG-006 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile=game30 duration="+DURATION+" size="+width+"x"+height+" dpi="+dpi);
             note("PTS age assumes nanoTime clock as in sender; includes capture/encode/callback. No saved pixels or source recovery. Canvas fixed within each stage; use landscape.");
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,permission);
             if(projection==null)throw new IllegalStateException("MediaProjection unavailable");
@@ -85,7 +85,7 @@ public final class SourceProbeService extends Service {
             },h);
             if(display==null)throw new IllegalStateException("VirtualDisplay unavailable");
             start=last=SystemClock.elapsedRealtime();
-            suiteStart=start;noteStage();
+            suiteStart=start;SourceGameClock.begin(start);note("WORKLOAD game3d-v1 GLES2 repeat90s native viewport; submitted frames, not physical presentation; cpuOneCorePct includes renderer; GPU utilization not measured");noteStage();
             display.setSurface(input);
             note("ATTACHED virtualHz="+display.getDisplay().getRefreshRate()+" attachElapsedMs="+(SystemClock.elapsedRealtime()-start));
             h.postDelayed(tick,1000);if(profile==SourceProbeProfile.SYNC)h.post(poll);
@@ -181,6 +181,8 @@ public final class SourceProbeService extends Service {
         try{
             long now=SystemClock.elapsedRealtime();Display d=getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
             float hz=d==null?-1:d.getRefreshRate();int thermal=getSystemService(PowerManager.class).getCurrentThermalStatus();
+            if(SourceGameClock.failure!=null){finish("FAILED 3D "+SourceGameClock.failure);return;}
+            if(thermal>=PowerManager.THERMAL_STATUS_CRITICAL){finish("THERMAL_STOP status="+thermal);return;}
             autoTick(now,hz,thermal);
         }catch(Exception e){finish("FAILED metrics "+e);}
     }};
@@ -195,13 +197,15 @@ public final class SourceProbeService extends Service {
         status="Автотест "+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" "+profile.id+": "+Math.min(DURATION,(now-suiteStart)/1000)+"/"+DURATION+" с";
         if(!skipped&&!measuring&&now>=warm){
             if(now>=end)throw new IllegalStateException("Stage missed measurement window");
-            note("WARMUP_END suiteMs="+(now-suiteStart)+" "+window.snapshot(System.nanoTime()/1000,now-last));
+            if(!SourceGameClock.hasFrames())throw new IllegalStateException("No 3D frames during warmup");
+            note("SCENE_VIEWPORT "+SourceGameClock.viewport);
+            note("WARMUP_END suiteMs="+(now-suiteStart)+" "+window.snapshot(System.nanoTime()/1000,now-last)+" "+SourceGameClock.drain(now-last));
             window=new SourceProbeWindow();last=now;lastCpuMs=android.os.Process.getElapsedCpuTime();measuring=true;
             note("MEASURE_BEGIN profile="+profile.id+" suiteMs="+(now-suiteStart));
         }else if(!skipped&&measuring&&now>last){
             long cpu=android.os.Process.getElapsedCpuTime();
             note("tMs="+(now-start)+" suiteMs="+(now-suiteStart)+" physicalHz="+hz+" thermal="+thermal+
-                " cpuOneCorePct="+(100.0*(cpu-lastCpuMs)/(now-last))+" "+window.snapshot(System.nanoTime()/1000,now-last));
+                " cpuOneCorePct="+(100.0*(cpu-lastCpuMs)/(now-last))+" "+window.snapshot(System.nanoTime()/1000,now-last)+" "+SourceGameClock.drain(now-last));
             lastCpuMs=cpu;
             last=now;
         }
@@ -209,8 +213,9 @@ public final class SourceProbeService extends Service {
             if(skipped)note("STAGE_SKIPPED index="+(stage+1)+" profile="+profile.id);
             else {completed++;note("STAGE_END index="+(stage+1)+" profile="+profile.id+" "+window.summary());}
             start=0;
-            if(++stage==SourceProbeProfile.AUTO_COUNT){finish("COMPLETE auto30 completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
+            if(++stage==SourceProbeProfile.AUTO_COUNT){finish("COMPLETE game30 completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
             measuring=false;skipped=false;
+            SourceGameClock.drain(0);
             display.setSurface(null);
             releaseConsumer();
             window=new SourceProbeWindow();
@@ -255,7 +260,7 @@ public final class SourceProbeService extends Service {
     private void finish(String reason){
         if(done)return;done=true;
         if(h!=null)h.removeCallbacksAndMessages(null);
-        if(start>0){long now=SystemClock.elapsedRealtime();if(now>last)note((!measuring?"FINAL_WARMUP":"FINAL")+" tMs="+(now-start)+" "+window.snapshot(System.nanoTime()/1000,now-last));
+        if(start>0){long now=SystemClock.elapsedRealtime();if(now>last)note((!measuring?"FINAL_WARMUP":"FINAL")+" tMs="+(now-start)+" "+window.snapshot(System.nanoTime()/1000,now-last)+" "+SourceGameClock.drain(now-last));
             note("STAGE_INCOMPLETE index="+(stage+1)+" profile="+profile.id+" measuring="+measuring+" "+window.summary());}
         note("END "+reason);
         if(display!=null){try{display.release();}catch(Exception ignored){}display=null;}
