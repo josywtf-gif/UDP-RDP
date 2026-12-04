@@ -151,7 +151,7 @@ public final class ProbeActivity extends Activity {
         try{startActivityForResult(consent,CAPTURE);}catch(Exception e){append("MediaProjection unavailable: "+e);}
     }
     @Override protected void onResume(){super.onResume();ambient.setAnimating(game==null);sourceUi.removeCallbacks(refreshSource);sourceUi.post(refreshSource);}
-    @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);if(game!=null){stopGame();game.onPause();}ambient.setAnimating(false);super.onPause();
+    @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);if(game!=null){stopGame();game.onPause();}ambient.setAnimating(false);super.onPause();}
     private void openGame(){
         previousOrientation=getRequestedOrientation();
         SourceGameClock.reset();

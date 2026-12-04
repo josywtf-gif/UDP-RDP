@@ -341,3 +341,9 @@
 
 - Base 62c88a12880c6639879000b938795ef2242683d2; [diagnostic CI 47333278665](https://github.com/josywtf-gif/UDP-RTP/actions/runs/47333278665) failed at :tools:codec-probe:compileDebugKotlin, job 145042121026. JVM diagnostic tests passed; generated 11 Kotlin sources with 26 validated anchors; manifest/resources processed. Compiler reported DiagnosticsActivity.kt:80:89 Unresolved reference 'LayoutParams'. ScrollView extends FrameLayout; use FrameLayout.LayoutParams explicitly in showMenu. No test profiles, lifecycle, protocol, transport or production changes.
 - Main CI 47333278615 still in progress at review. WAITING_FOR_TEST: rerun CI; install only after successful APK build, then physical Wi-Fi and USB tests as in DIAG-LINK-001. Revert this specific fix only if necessary. Debug native Opus optimization warning also observed in previous CI; diagnostic performance equivalence to production release not yet established (separate verification needed).
+
+
+## 2026-12-04 — DIAG-LINK-001-FIX2 — Java UI compile fix
+
+- Base 135b0c9e20f0bea8b7dc4be5c1ca613b8949cfdd; [diagnostic CI 47333826601](https://github.com/josywtf-gif/UDP-RTP/actions/runs/47333826601) failed at :tools:codec-probe:compileDebugJavaWithJavac, job 145043984953. Kotlin compilation and common Debug unit-test task completed before failure; JVM diagnostic test step passed and 26 adapter anchors validated. ProbeActivity.java:155 illegal start of expression caused by missing closing brace of onPause() at line 154 in the diagnostic UI change. Restore brace, inspect all changes against previous ProbeActivity and check balanced Java delimiters. No changes to test profiles, lifecycle behavior, transport or production source.
+- Main CI 47333826664: completed/success at review. WAITING_FOR_TEST: full new CI and physical Wi-Fi/USB tests; no APK readiness claimed. Revert this specific fix only if necessary.
