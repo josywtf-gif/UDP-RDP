@@ -104,6 +104,7 @@ class MainActivity: Activity() {
     private lateinit var tvSurface: Switch
     private lateinit var tvWifi: Switch
     private lateinit var tvBalanced: Switch
+    private lateinit var tvPacerWait: SeekBar
     private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
@@ -788,6 +789,28 @@ class MainActivity: Activity() {
         tvLow = toggle(receiver, "Низкая задержка декодера", "tv_low", true)
         tvSurface = toggle(receiver, "SurfaceView (выкл. — TextureView)", "tv_surface", true)
         tvBalanced = toggle(receiver, "Адаптивная плавность кадров", "tv_balanced", true)
+        val pacerCard=option(receiver,"Ожидание Frame Pacer","Максимальное ожидание перед выводом кадра. Меньше — ниже возможная задержка, но могут появиться микрорывки. Применяется при следующем подключении, если используется Frame Pacer.","latency")
+        val pacerValue=label("",16f,brightAccent,true)
+        pacerCard.full(pacerValue)
+        fun pacerLabel(ms:Int)=if(ms==FramePacer.AUTO_WAIT_MS)"По умолчанию (14 / 17 мс)" else "$ms мс"
+        tvPacerWait=SeekBar(this).apply {
+            max=FramePacer.MAX_WAIT_MS
+            progress=FramePacer.normalizeWaitMs(prefs.getInt("custom_tv_pacer_wait_ms",FramePacer.AUTO_WAIT_MS))
+            pacerValue.text=pacerLabel(progress)
+            setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s:SeekBar,p:Int,fromUser:Boolean) {
+                    pacerValue.text=pacerLabel(p)
+                    if(fromUser)prefs.edit().putInt("custom_tv_pacer_wait_ms",p).apply()
+                }
+                override fun onStartTrackingTouch(s:SeekBar) {}
+                override fun onStopTrackingTouch(s:SeekBar) {}
+            })
+        }
+        tvPacerWait.progressTintList=ColorStateList.valueOf(accentColor)
+        tvPacerWait.thumbTintList=ColorStateList.valueOf(brightAccent)
+        pacerCard.full(tvPacerWait)
+        pacerCard.foreground=pressOverlay(16)
+        mirrorControlPress(pacerCard,tvPacerWait)
         tvWifi = toggle(receiver, "Wi-Fi High Performance (ТВ с Android до 14)", "tv_wifi_high", false)
         // Preserve the effective old preference: either old switch could disable audio.
         if(!prefs.contains("transmit_audio")) {
@@ -1174,6 +1197,7 @@ class MainActivity: Activity() {
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
+            .putExtra("tvPacerWaitMs",if(selectedPreset==StreamQualityPreset.entries.size)tvPacerWait.progress else FramePacer.AUTO_WAIT_MS)
             .putExtra("tvMute",false).putExtra("tvOverlay",tvOverlay.isChecked)
             .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L

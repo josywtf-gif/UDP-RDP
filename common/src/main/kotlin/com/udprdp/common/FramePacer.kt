@@ -3,6 +3,15 @@ package com.udprdp.common
 /** Source-clock pacing with a bounded delay, never accumulating vsync rounding error.
  * Learn actual capture cadence from PTS, not network arrival times. */
 class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
+    companion object {
+        const val AUTO_WAIT_MS=0
+        const val MAX_WAIT_MS=17
+
+        // Zero or invalid values select the historical session-specific policy.
+        fun normalizeWaitMs(value:Int):Int = if(value in 1..MAX_WAIT_MS)value else AUTO_WAIT_MS
+        fun resolveWaitMs(requested:Int,fps:Int,gamingPace:Boolean):Int =
+            normalizeWaitMs(requested).takeIf { it!=AUTO_WAIT_MS } ?: if(gamingPace && fps==60)14 else MAX_WAIT_MS
+    }
     private val maxWaitNs=minOf((1_000_000_000L/fps.coerceAtLeast(1)+333_334L).coerceIn(5_000_000L,17_000_000L),maxPacingNs.coerceIn(1L,17_000_000L))
     private val minBudgetNs=minOf(8_000_000L,maxWaitNs)
     private var displayPeriodNs=0L

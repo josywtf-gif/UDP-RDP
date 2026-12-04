@@ -223,6 +223,10 @@
 
 - Superseded by DISPLAY-60HZ-NOTICE-003: v1.0.213 CI success; relocate manual 60 Hz recommendation for 60 FPS to existing stability advice card alongside Miracast and energy-saving exceptions, no duplicate label or automatic refresh control. New CI and visual check pending. No runtime changes; W06 acceptance unchanged.
 
+## W06-PACER-SLIDER-001 — WAITING_FOR_TEST
+
+- User-authorized local extension of W06-GAME-PACER14-001: custom-only wait cap 1–17 ms or automatic; presets preserve exact existing 14/17 ms conditional policy. Existing START options, no protocol bump or new buffer. Requested/effective cap logged; physical/CI validation pending. Same-settings A/B automatic, 8 ms, 5 ms, Wi-Fi then USB, compare cadence and latency without regression. No new optimization accepted. See changelog.
+
 ## W06-GAME-PACER14-001 — WAITING_FOR_TEST
 
 - User-authorized local 60 FPS low-latency game pacing trial, control v1.0.212; evidence: interval Pacer wait P95 exceeds 14 ms in 185/234 Wi-Fi and 299/405 USB windows. Pass existing 14ms cap only in native RTP/RS/TCP 60 FPS game mode; other modes unchanged. Existing algorithm and age budget unchanged. CI and matched game A/B required, compare latency and cadence/VSync/drop/audio, no regression. Physical latency NOT_MEASURED. No 12ms/decoder tuning before acceptance; W01/W05/W06 not PASS. See changelog.

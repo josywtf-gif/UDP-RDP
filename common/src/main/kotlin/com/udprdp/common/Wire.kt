@@ -267,15 +267,18 @@ data class ReceiverOptions(
     val balanced: Boolean = false,
     val wifiHigh: Boolean = false,
     val mute: Boolean = false,
-    val overlay: Boolean = true
+    val overlay: Boolean = true,
+    val pacerWaitMs: Int = FramePacer.AUTO_WAIT_MS
 ) {
     fun json() = JSONObject().put("low",low).put("surface",surface)
         .put("balanced",balanced).put("wifiHigh",wifiHigh).put("mute",mute).put("overlay",overlay)
+        .apply { if(FramePacer.normalizeWaitMs(pacerWaitMs)!=FramePacer.AUTO_WAIT_MS)put("pacerWaitMs",pacerWaitMs) }
     companion object {
         fun from(j: JSONObject?) = ReceiverOptions(
             j?.optBoolean("low",true) ?: true, j?.optBoolean("surface",true) ?: true,
             j?.optBoolean("balanced",false) ?: false, j?.optBoolean("wifiHigh",false) ?: false,
-            j?.optBoolean("mute",false) ?: false, j?.optBoolean("overlay",true) ?: true
+            j?.optBoolean("mute",false) ?: false, j?.optBoolean("overlay",true) ?: true,
+            FramePacer.normalizeWaitMs(j?.optInt("pacerWaitMs",FramePacer.AUTO_WAIT_MS) ?: FramePacer.AUTO_WAIT_MS)
         )
     }
 }

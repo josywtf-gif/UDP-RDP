@@ -23,7 +23,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,private val error:(Throwable)->Unit) {
+    private val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
+    private val pacerWaitMs=FramePacer.resolveWaitMs(requestedPacerWaitMs,spec.fps,gamingPace)
     private val active=AtomicBoolean(false)
     private val renderLock=ReentrantLock()
     @Volatile var ready=false; private set
@@ -117,7 +119,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     inlineConfig=compatibility || (info.name==preferredParts.getOrNull(0) && hints.name==preferredParts.getOrNull(1) && preferredParts.getOrNull(2)=="inline")
                     configuredDecoder="${info.name}|${hints.name}|${if(inlineConfig) "inline" else "separate"}"
                     decoderLowLatency=hints.lowLatency && runCatching { info.getCapabilitiesForType(spec.codec).isFeatureSupported("low-latency") }.getOrDefault(false)
-                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; singlePacer=true; localSurfaceClock=true; localDecoderPts=${spec.transport!="legacy"}; advertisedLowLatency=$decoderLowLatency"
+                    decoderInfo="${info.name}; mode=${hints.name}; low=${hints.lowLatency}; ${spec.width}x${spec.height}/${spec.fps}; inlineCsd=$inlineConfig; refresh=$refreshRate; pacing=$balanced; singlePacer=true; localSurfaceClock=true; localDecoderPts=${spec.transport!="legacy"}; advertisedLowLatency=$decoderLowLatency; pacerCapMs=$pacerWaitMs"
                     android.util.Log.i("UDP-RDP","Decoder $decoderInfo; transport=${spec.transport}; refresh=$refreshRate")
                     return instance
                 } catch(e:Exception) {
@@ -300,9 +302,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val inputTimes=HashMap<Long,Long>()
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
-                val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
-                // Trial: shorten only the existing low-latency 60 FPS game pacing budget.
-                val pacer=FramePacer(spec.fps,refreshRate,maxPacingNs=if(gamingPace && spec.fps==60)14_000_000L else 17_000_000L)
+                val pacer=FramePacer(spec.fps,refreshRate,maxPacingNs=pacerWaitMs*1_000_000L)
 
                  val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1

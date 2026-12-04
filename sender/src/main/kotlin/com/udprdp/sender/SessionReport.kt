@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import com.udprdp.common.SessionMetrics
+import com.udprdp.common.FramePacer
 import com.udprdp.common.ReportFileName
 import com.udprdp.common.StreamSpec
 import com.udprdp.common.StreamResolution
@@ -67,6 +68,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Filename flags: LL=low latency; NB=no B frames; RT=realtime; HR=headroom; QP=QP guard; A=async; AF=AF41; SV=SurfaceView; VS=balanced; WH=Wi-Fi high performance; M=mute; OSD=overlay; V=vendor latency; R=operating rate.")
                 w.appendLine("CBR=${options.getBooleanExtra("cbr",true)}; выбранный битрейт — фиксированная цель кодера; UDP адаптирует FEC и pacing, но не целевой битрейт; звук=${options.getBooleanExtra("audio",false)}; lowLatency=${options.getBooleanExtra("low",true)}; noB=${options.getBooleanExtra("noB",true)}")
                 w.appendLine("Connection: "+(when { options.getBooleanExtra("adbUsb",false)->"ADB USB"; else->"LAN" }))
+                w.appendLine("Frame Pacer requested cap: "+FramePacer.normalizeWaitMs(options.getIntExtra("tvPacerWaitMs",FramePacer.AUTO_WAIT_MS)).let { if(it==FramePacer.AUTO_WAIT_MS)"default (14/17 ms)" else "$it ms" })
                 w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; Adaptive RTP pacing")
                 w.appendLine("Async encoder requested=${options.getBooleanExtra("asyncEncoder",false)}; callback mode uses event wait instead of dequeue wait.")
                 w.appendLine("Audio: Opus 160 kbit/s, 5 ms (negotiated); PCM16 fallback; AudioTX pcmPeak is sampled before compression.")
@@ -112,7 +114,8 @@ internal class SessionReport private constructor(
             "-QP"+bool(options,"qpGuard",true)+"-A"+bool(options,"asyncEncoder",true)+"-AF"+bool(options,"videoQos",false)
         private val tvFlags="TV-LL"+bool(options,"tvLow",true)+"-SV"+bool(options,"tvSurface",true)+
             "-VS"+bool(options,"tvBalanced",false)+"-WH"+bool(options,"tvWifiHigh",false)+
-            "-M"+bool(options,"tvMute",false)+"-OSD"+bool(options,"tvOverlay",true)
+            "-M"+bool(options,"tvMute",false)+"-OSD"+bool(options,"tvOverlay",true)+
+            FramePacer.normalizeWaitMs(options.getIntExtra("tvPacerWaitMs",FramePacer.AUTO_WAIT_MS)).let { if(it==FramePacer.AUTO_WAIT_MS)"" else "-FP${it}ms" }
         private val dimensions=mutableSetOf<String>()
         private val codecs=mutableSetOf<String>()
         private val fps=mutableSetOf<String>()

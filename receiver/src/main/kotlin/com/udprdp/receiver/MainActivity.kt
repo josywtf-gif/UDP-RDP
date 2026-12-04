@@ -728,6 +728,7 @@ class MainActivity:Activity() {
             }
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
             displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,route=sessionRoute,
+            requestedPacerWaitMs=receiverOptions.pacerWaitMs,
             reportLink={ f -> handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token)reply("linkFeedback",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation).put("decoderEpoch",token).put("sequence",f.sequence).put("packets",f.packets).put("repaired",f.repaired).put("missingShards",f.missingShards).put("expired",f.expired).put("socketDrops",f.socketDrops).put("fullBatches",f.fullBatches).put("pendingPeak",f.pendingPeak).put("lateFrames",f.lateFrames).put("decoderOverload",f.decoderOverload))
             } }) { e ->

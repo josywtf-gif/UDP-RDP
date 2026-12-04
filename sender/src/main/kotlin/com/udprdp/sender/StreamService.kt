@@ -468,7 +468,8 @@ class StreamService:Service() {
                     options=i
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
-                        i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true))
+                        i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true),
+                        FramePacer.normalizeWaitMs(i.getIntExtra("tvPacerWaitMs",FramePacer.AUTO_WAIT_MS)))
                     if(usbSession)session=UUID.randomUUID().toString()
                     remoteAudioFec=false;remoteAudioOpus=false;remoteAudioNegotiated=false
                     endReason="Остановка на смартфоне / завершение сервиса"

@@ -2,6 +2,30 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class FramePacerTest {
+    @Test fun sessionCapDefaultsPreserveOldPolicyAndCustomIsBounded() {
+        for(fps in listOf(30,60,90,120))for(gaming in listOf(false,true)) {
+            val original=if(gaming && fps==60)14 else 17
+            for(value in listOf(Int.MIN_VALUE,-1,0,18,Int.MAX_VALUE))
+                assertEquals(original,FramePacer.resolveWaitMs(value,fps,gaming))
+            for(value in 1..17)assertEquals(value,FramePacer.resolveWaitMs(value,fps,gaming))
+        }
+    }
+    @Test fun selectedCapsRespectAgeBudgetAndBypassWithoutChangingCadence() {
+        for(fps in listOf(30,60,90,120))for(ms in 1..17) {
+            val p=FramePacer(fps,60f,FramePacer.resolveWaitMs(ms,fps,true)*1_000_000L)
+            repeat(80) { i ->
+                val pts=1_000_000L+i*(1_000_000L/fps)
+                val now=pts*1000+12_000_000L+(i%3)*1_000_000L
+                val remaining=if(i%7==0)500_000L else Long.MAX_VALUE
+                val due=p.target(now,pts,now-1_000_000L,true,remainingNs=remaining)
+                assertTrue(due in now..now+minOf(ms*1_000_000L,remaining))
+            }
+            assertEquals(fps.toFloat(),p.estimatedFps,0.1f)
+            val now=10_000_000_000L
+            assertEquals(now,p.target(now,9_900_000L,0,true,late=true))
+            assertEquals(now,p.target(now,9_900_001L,0,false))
+        }
+    }
     @Test fun fourteenMillisecondGameCapDoesNotWaitForOutOfBudgetVsync() {
         val baseline=FramePacer(60,60f)
         val candidate=FramePacer(60,60f,14_000_000L)
