@@ -29,6 +29,8 @@ jobs:
       - name: Test diagnostic bitstream evidence
         run: |
           mkdir -p /tmp/probe-test
+          g++ -std=c++17 -Wall -Wextra -Werror common/src/test/cpp/diagnostic_impairment_test.cpp -o /tmp/probe-test/diagnostic_impairment_test
+          /tmp/probe-test/diagnostic_impairment_test
           javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LayerEvidence.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LayerEvidenceTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.LayerEvidenceTest
           javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/SourceProbeWindow.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeWindowTest.java

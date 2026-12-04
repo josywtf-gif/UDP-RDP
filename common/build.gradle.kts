@@ -8,6 +8,7 @@ android {
     ndkVersion = "27.2.12479018"
     defaultConfig {
         minSdk = 29
+        externalNativeBuild { cmake { arguments += if(project.providers.gradleProperty("codecProbe").orNull=="true") "-DUDPRDP_DIAGNOSTIC=ON" else "-DUDPRDP_DIAGNOSTIC=OFF" } }
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }
     }
     externalNativeBuild {

@@ -2,6 +2,9 @@
 #define _GNU_SOURCE
 #endif
 #include "fec.hpp"
+#ifdef UDPRDP_DIAGNOSTIC
+#include "diagnostic_impairment.hpp"
+#endif
 #include <jni.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
@@ -27,6 +30,10 @@
 namespace {
 using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
+#ifdef UDPRDP_DIAGNOSTIC
+std::atomic<int> diagMode{0};
+std::atomic<int64_t> diagDropped{0},diagReordered{0},diagStalled{0};
+#endif
 constexpr size_t HEADER=40, MAX_FRAME=4*1024*1024;
 constexpr size_t MAX_PENDING_FRAMES=16, MAX_PENDING_BYTES=32*1024*1024;
 constexpr size_t RX_BATCH=16, TX_BATCH=8;
@@ -178,6 +185,12 @@ struct Pending {
     std::unique_ptr<Frame> verifiedFrame; // only set after full CRC validation
 };
 struct Engine {
+#ifdef UDPRDP_DIAGNOSTIC
+    uint64_t diagBatch=0;
+    int impairmentMode() const {
+        return receiver && !tcp && peer.ss_family==AF_INET && reinterpret_cast<const sockaddr_in*>(&peer)->sin_addr.s_addr==htonl(INADDR_LOOPBACK) ? diagMode.load(std::memory_order_relaxed):0;
+    }
+#endif
     std::atomic<bool> cancelled{false};
     sockaddr_storage peer{};socklen_t peerLen=0;
     sockaddr_storage localRoute{};bool hasRoute=false;std::string routeInterface;
@@ -580,6 +593,9 @@ struct Engine {
         if(!total||total>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY))||parity>3){invalid++;return;}
         int count=int((total+rs::SHARD-1)/rs::SHARD),k=groupSize(flags);
         if(idx>=count||(parity&&idx%k)||n!=HEADER+parityBytes(total,idx)){invalid++;return;}
+#ifdef UDPRDP_DIAGNOSTIC
+        if(diag_impairment::drop(impairmentMode(),u16(b+2),id,(flags&KEY)!=0,parity)){diagDropped.fetch_add(1,std::memory_order_relaxed);return;}
+#endif
         observePacket(u16(b+2),n,kernelUs);
         if(!haveExpected){expected=id;haveExpected=true;}
         if(delta(id,expected)<0){
@@ -758,7 +774,17 @@ struct Engine {
             if(n<=0)break;
             i+=n;
             if(n==int(RX_BATCH))fullRxBatches++;
+#ifdef UDPRDP_DIAGNOSTIC
+            const int mode=impairmentMode();
+            const auto serial=++diagBatch;
+            const bool reorder=diag_impairment::reorder(mode,serial,n);
+            if(reorder)diagReordered.fetch_add(1,std::memory_order_relaxed);
+            if(diag_impairment::stall(mode,serial)){diagStalled.fetch_add(1,std::memory_order_relaxed);std::this_thread::sleep_for(8ms);}
+            for(int order=0;order<n;order++){
+                const int j=reorder && order<2?1-order:order;
+#else
             for(int j=0;j<n;j++){
+#endif
                 auto& d=batch[j];auto& m=messages[j];
                 int64_t kernelUs=0;
                 for(auto* h=CMSG_FIRSTHDR(&m.msg_hdr);h;h=CMSG_NXTHDR(&m.msg_hdr,h)){
@@ -835,6 +861,16 @@ struct Engine {
 };
 Engine* engine(jlong h){return reinterpret_cast<Engine*>(static_cast<intptr_t>(h));}
 }
+#ifdef UDPRDP_DIAGNOSTIC
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_setMode(JNIEnv*,jclass,jint mode){
+    diagMode.store(std::clamp<int>(mode,0,4),std::memory_order_relaxed);
+}
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_takeCounters(JNIEnv* env,jclass){
+    jlongArray result=env->NewLongArray(3);if(!result)return nullptr;
+    const jlong values[3]={jlong(diagDropped.exchange(0)),jlong(diagReordered.exchange(0)),jlong(diagStalled.exchange(0))};
+    env->SetLongArrayRegion(result,0,3,values);return result;
+}
+#endif
 extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface){
     try{
         auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
