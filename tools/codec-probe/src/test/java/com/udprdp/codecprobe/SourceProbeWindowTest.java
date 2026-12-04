@@ -24,6 +24,11 @@ public final class SourceProbeWindowTest {
         s=gaps.snapshot(1200000,1000);has(s,"outputGapCounts33_50_100=2/1/1 ");has(s,"ptsGapCounts33_50_100=2/1/1 ");has(s,"payloadMbps=0.024 ");
         gaps.snapshot(2200000,1000);
         has(gaps.summary(),"emptyWindows=1 ");has(gaps.summary(),"peakSilenceUs=1040000 ");has(gaps.summary(),"outputGapCounts33_50_100=2/1/1 ");
+        SourceProbeWindow thirty=new SourceProbeWindow(30);
+        thirty.observe(1000000,990000,10,false);thirty.observe(1033333,1023333,10,false);thirty.observe(1040000,1030000,10,false);thirty.observe(1100000,1090000,10,false);
+        s=thirty.snapshot(1100000,1000);has(s,"ptsCadenceBins=1/1/0/1 ");has(s,"outCadenceBins=1/1/0/1 ");has(s,"fpsOutsideTarget1=1");
+        thirty.snapshot(2100000,1000);has(thirty.summary(),"ptsCadenceBins=1/1/0/1 ");has(thirty.summary(),"fpsOutsideTarget1Windows=2");
+        SourceProbeWindow capture=new SourceProbeWindow(0);capture.observe(1000000,990000,0,false);capture.observe(1010000,1000000,0,false);has(capture.snapshot(1010000,1000),"ptsCadenceBins=0/0/0/0 ");
         System.out.println("Source probe window tests passed");
     }
 }

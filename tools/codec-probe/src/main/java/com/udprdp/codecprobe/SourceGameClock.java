@@ -5,11 +5,12 @@ final class SourceGameClock {
     private static volatile long origin=-1;
     static volatile String failure;
     static volatile String viewport="unavailable",renderer="unavailable";
-    static volatile int drawCalls,triangles;
+    static volatile int drawCalls,triangles,requestedHz=60;
+    static volatile String modeRequest="pending";
     static volatile double lastFps;
     static volatile long lastGapUs;
     private static long frames,previousNs,maxGapNs;
-    static synchronized void reset(){origin=-1;failure=null;viewport=renderer="unavailable";drawCalls=triangles=0;lastFps=0;lastGapUs=0;frames=previousNs=maxGapNs=0;}
+    static synchronized void reset(){origin=-1;failure=null;viewport=renderer="unavailable";drawCalls=triangles=0;requestedHz=60;modeRequest="pending";lastFps=0;lastGapUs=0;frames=previousNs=maxGapNs=0;}
     static synchronized void begin(long now){origin=now;frames=previousNs=maxGapNs=0;}
     static long remainingMs(long now){
         long start=origin;

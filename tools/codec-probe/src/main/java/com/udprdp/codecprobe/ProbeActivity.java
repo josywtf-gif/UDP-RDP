@@ -22,11 +22,11 @@ public final class ProbeActivity extends Activity {
     private LinearLayout menu;
     private GameStressView game;
     private TextView gameHud;
-    private int previousOrientation;
+    private int previousOrientation,previousDisplayMode,appliedHz;
     private Button[] controls;
     private Button preferredFocus;
     private final android.os.Handler sourceUi=new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)closeGame();buttons();if(gameHud!=null)updateGameHud();sourceUi.postDelayed(this,500);}}};
+    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)closeGame();buttons();if(gameHud!=null){applyGameDisplayMode();updateGameHud();}sourceUi.postDelayed(this,500);}}};
     private static final long SAMPLE_LIMIT=24L*1024*1024, TOTAL_LIMIT=100L*1024*1024;
     private Button local,load,save;
     private TextView report;
@@ -154,6 +154,7 @@ public final class ProbeActivity extends Activity {
     @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);if(game!=null){stopGame();game.onPause();}super.onPause();}
     private void openGame(){
         previousOrientation=getRequestedOrientation();
+        previousDisplayMode=getWindow().getAttributes().preferredDisplayModeId;appliedHz=0;
         SourceGameClock.reset();
         game=new GameStressView(this);menu.setVisibility(View.GONE);
         content.addView(game,new FrameLayout.LayoutParams(-1,-1));
@@ -165,15 +166,32 @@ public final class ProbeActivity extends Activity {
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
+    private void applyGameDisplayMode(){
+        int requested=SourceGameClock.requestedHz;if(appliedHz==requested)return;
+        Display d=getWindowManager().getDefaultDisplay();Display.Mode current=d.getMode(),best=null;
+        for(Display.Mode m:d.getSupportedModes()){
+            if(m.getPhysicalWidth()!=current.getPhysicalWidth()||m.getPhysicalHeight()!=current.getPhysicalHeight()||!SourceProbeProfile.matchesHz(m.getRefreshRate(),requested))continue;
+            if(best==null||Math.abs(m.getRefreshRate()-requested)<Math.abs(best.getRefreshRate()-requested))best=m;
+        }
+        try{
+            WindowManager.LayoutParams attrs=getWindow().getAttributes();
+            attrs.preferredDisplayModeId=best==null?previousDisplayMode:best.getModeId();getWindow().setAttributes(attrs);
+            SourceGameClock.modeRequest=best==null?"UNSUPPORTED_SAME_RES":"REQUESTED_mode"+best.getModeId();
+        }catch(RuntimeException e){SourceGameClock.modeRequest="FAILED_"+e.getClass().getSimpleName();}
+        appliedHz=requested;
+    }
     private void updateGameHud(){
         long seconds=(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
-        String text=String.format(Locale.ROOT,"GAME30 HEAVY  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
+        String text=String.format(Locale.ROOT,"GAME30 FPS MATRIX  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
         if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
     }
     private void closeGame(){
         if(game==null)return;
         if(gameHud!=null){content.removeView(gameHud);gameHud=null;}
         content.removeView(game);game=null;menu.setVisibility(View.VISIBLE);
+        try{WindowManager.LayoutParams attrs=getWindow().getAttributes();attrs.preferredDisplayModeId=previousDisplayMode;getWindow().setAttributes(attrs);}
+        catch(RuntimeException e){android.util.Log.w("CodecProbe","Restore display preference",e);}
+        appliedHz=0;
         getWindow().getDecorView().setSystemUiVisibility(0);setRequestedOrientation(previousOrientation);
     }
     private void stopGame(){
@@ -184,7 +202,7 @@ public final class ProbeActivity extends Activity {
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
         new android.app.AlertDialog.Builder(this).setTitle("Автотест источника — 30 минут")
-            .setMessage("Остановите трансляцию UDP-RDP. После разрешения захвата автоматически запустится 3D-игровая сцена на 30 минут. Не сворачивайте приложение. Назад — остановка с сохранением отчёта.")
+            .setMessage("Остановите трансляцию UDP-RDP. После разрешения захвата запустится тяжёлая 3D-сцена: 30 этапов, запрос 60/90/120 Гц только для окна теста. Неподдерживаемые частоты отмечаются в отчёте. Не сворачивайте приложение. Назад — остановка с сохранением отчёта.")
             .setPositiveButton("Начать",(d,which)->requestSourceConsent())
             .setNegativeButton("Отмена",null).show();
     }
@@ -215,7 +233,7 @@ public final class ProbeActivity extends Activity {
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data);
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append("3D-стресс-тест запущен. Все 20 профилей проверяются автоматически.");
+                append("3D-стресс-тест запущен. Все 30 этапов проверяются автоматически.");
             }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();

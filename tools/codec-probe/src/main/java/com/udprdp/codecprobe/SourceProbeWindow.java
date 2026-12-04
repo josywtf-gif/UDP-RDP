@@ -11,18 +11,32 @@ final class SourceProbeWindow {
     private int gap33,gap50,gap100,pts33,pts50,pts100;
     private long totalGap33,totalGap50,totalGap100,totalPts33,totalPts50,totalPts100,peakSilence;
     private int emptyWindows;
+    private final int targetFps;
+    private final long[] ptsCadence=new long[4],outCadence=new long[4],totalPtsCadence=new long[4],totalOutCadence=new long[4];
+    private long ptsDeviation,outDeviation,totalPtsDeviation,totalOutDeviation;
+    private int fpsOutsideTarget,totalOutsideTarget;
+    SourceProbeWindow(){this(60);}
+    SourceProbeWindow(int targetFps){this.targetFps=targetFps;}
+    private long cadence(long interval,long[] bins){
+        if(targetFps<=0||interval<=0)return 0;
+        double ratio=interval*targetFps/1000000.0;
+        bins[ratio<0.75?0:ratio<=1.25?1:ratio<=1.5?2:3]++;
+        return Math.abs(interval-Math.round(1000000.0/targetFps));
+    }
+    private static String bins(long[] a){return a[0]+"/"+a[1]+"/"+a[2]+"/"+a[3];}
+    private static double mean(long sum,long[] a){long n=a[0]+a[1]+a[2]+a[3];return n==0?-1:sum/(double)n;}
     double lastFps,lastMbps;
     long lastP95Us=-1,lastP99Us=-1,lastGapUs;
     void partial(){partial++;}
     void observe(long now,long pts,int size,boolean key){
         frames++;bytes+=size;
         if(prevOut>0){
-            long d=now-prevOut;gap=Math.max(gap,d);
+            long d=now-prevOut;gap=Math.max(gap,d);outDeviation+=cadence(d,outCadence);
             if(d>33333)gap33++;if(d>50000)gap50++;if(d>100000)gap100++;
         }
         prevOut=now;
         if(pts>0){if(prevPts>0){if(pts<=prevPts)backwards++;else{
-            long d=pts-prevPts;ptsGap=Math.max(ptsGap,d);
+            long d=pts-prevPts;ptsGap=Math.max(ptsGap,d);ptsDeviation+=cadence(d,ptsCadence);
             if(d>33333)pts33++;if(d>50000)pts50++;if(d>100000)pts100++;
         }}prevPts=pts;}
         if(key){keys++;keyBytes=Math.max(keyBytes,size);}
@@ -38,11 +52,16 @@ final class SourceProbeWindow {
         lastFps=dt>0?1000.0*frames/dt:0;lastMbps=dt>0?bytes*0.008/dt:0;
         lastP95Us=p(95);lastP99Us=p(99);lastGapUs=gap;
         long silence=prevOut>0?Math.max(0,now-prevOut):-1;
+        fpsOutsideTarget=dt>=500&&targetFps>0&&Math.abs(lastFps-targetFps)>1.0?1:0;
         String s="dtMs="+dt+" frames="+frames+" validAge="+valid+" sampledAge="+n+" invalidAge="+invalid+
             " p50Us="+p(50)+" p95Us="+p(95)+" p99Us="+p(99)+" maxUs="+(valid>0?max:-1)+
             " old150ms="+old+" backwards="+backwards+" outputGapUs="+gap+" ptsGapUs="+ptsGap+
             " silenceUs="+silence+" bytes="+bytes+" payloadMbps="+(dt>0?bytes*0.008/dt:0)+" outputGapCounts33_50_100="+gap33+"/"+gap50+"/"+gap100+" ptsGapCounts33_50_100="+pts33+"/"+pts50+"/"+pts100+" keyFrames="+keys+
-            " maxKeyBytes="+keyBytes+" maxKeyAgeUs="+keyMax+" maxDeltaAgeUs="+deltaMax+" partialBuffers="+partial;
+            " maxKeyBytes="+keyBytes+" maxKeyAgeUs="+keyMax+" maxDeltaAgeUs="+deltaMax+" partialBuffers="+partial+
+            " cadenceTargetFps="+targetFps+" ptsCadenceBins="+bins(ptsCadence)+" outCadenceBins="+bins(outCadence)+
+            " ptsMeanAbsDeviationUs="+mean(ptsDeviation,ptsCadence)+" outMeanAbsDeviationUs="+mean(outDeviation,outCadence)+" fpsOutsideTarget1="+fpsOutsideTarget;
+        for(int i=0;i<4;i++){totalPtsCadence[i]+=ptsCadence[i];totalOutCadence[i]+=outCadence[i];ptsCadence[i]=outCadence[i]=0;}
+        totalPtsDeviation+=ptsDeviation;totalOutDeviation+=outDeviation;ptsDeviation=outDeviation=0;totalOutsideTarget+=fpsOutsideTarget;
         totalMs+=dt;totalFrames+=frames;totalBytes+=bytes;totalOld+=old;totalInvalid+=invalid;
         totalBackwards+=backwards;totalPartial+=partial;
         if(valid>0)peakAge=Math.max(peakAge,max);
@@ -60,6 +79,8 @@ final class SourceProbeWindow {
             " old150ms="+totalOld+" invalidAge="+totalInvalid+" backwards="+totalBackwards+" partialBuffers="+totalPartial+
             " windows="+windows+" gapOver33msWindows="+over33+" fpsAbove65Windows="+above65+" fpsBelow55Windows="+below55+
             " emptyWindows="+emptyWindows+" peakSilenceUs="+peakSilence+" outputGapCounts33_50_100="+totalGap33+"/"+totalGap50+"/"+totalGap100+
-            " ptsGapCounts33_50_100="+totalPts33+"/"+totalPts50+"/"+totalPts100+" payloadMbps="+(totalMs>0?totalBytes*0.008/totalMs:0);
+            " ptsGapCounts33_50_100="+totalPts33+"/"+totalPts50+"/"+totalPts100+" payloadMbps="+(totalMs>0?totalBytes*0.008/totalMs:0)+
+            " cadenceTargetFps="+targetFps+" ptsCadenceBins="+bins(totalPtsCadence)+" outCadenceBins="+bins(totalOutCadence)+
+            " ptsMeanAbsDeviationUs="+mean(totalPtsDeviation,totalPtsCadence)+" outMeanAbsDeviationUs="+mean(totalOutDeviation,totalOutCadence)+" fpsOutsideTarget1Windows="+totalOutsideTarget;
     }
 }

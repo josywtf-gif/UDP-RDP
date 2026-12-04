@@ -11,8 +11,8 @@ public final class SourceGameClockTest {
         check(SourceGameClock.remainingMs(2001000)==0);
         check(SourceGameClock.phaseMs(999)==0);
         check(SourceGameClock.phaseMs(11000)==10000);
-        check(SourceGameClock.phaseMs(101000)==10000);
-        check(SourceGameClock.phaseMs(91000)==0);
+        check(SourceGameClock.phaseMs(71000)==10000);
+        check(SourceGameClock.phaseMs(61000)==0);
         SourceGameClock.frame(1_000_000L);SourceGameClock.frame(21_000_000L);
         check(SourceGameClock.drain(1000).equals("sceneFrames=2 sceneSubmitFps=2.0 sceneMaxSubmitGapUs=20000"));
         check(SourceGameClock.lastFps==2.0&&SourceGameClock.lastGapUs==20000);
