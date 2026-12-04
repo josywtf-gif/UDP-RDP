@@ -9,6 +9,19 @@ import org.json.JSONObject
 data class VideoMode(val mime:String,val width:Int,val height:Int,val fps:Int) {
     /** Startup-only Surface encoder throttle, separate from the negotiated FPS. */
     val encoderMaxFps:Float get()=if(fps==60)70f else fps.toFloat()+1f
+    /** W05-FPS-001: measured Qualcomm Surface path only. Unknown refresh or
+     * unverified codec/configuration retains the existing startup throttle. */
+    fun encoderMaxFpsForSource(codecName:String,physicalHz:Float?,vendorLowLatency:Boolean,async:Boolean):Float {
+        if(!vendorLowLatency || !async || physicalHz==null || !physicalHz.isFinite())return encoderMaxFps
+        val hz60=kotlin.math.abs(physicalHz-60f)<=1f
+        val hz120=kotlin.math.abs(physicalHz-120f)<=1f
+        if(codecName=="c2.qti.avc.encoder" && mime=="video/avc") {
+            if(fps==30 && (hz60 || hz120))return 30f
+            if(fps==60 && hz120)return 60f
+        }
+        if(codecName=="c2.qti.hevc.encoder" && mime=="video/hevc" && fps==60 && hz120)return 60f
+        return encoderMaxFps
+    }
     fun json()=JSONArray().put(if(mime=="video/avc") 0 else 1).put(width).put(height).put(fps)
     companion object {
         fun from(a:JSONArray?):VideoMode? {
