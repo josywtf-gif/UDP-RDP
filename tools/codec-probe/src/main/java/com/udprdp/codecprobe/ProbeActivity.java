@@ -157,7 +157,7 @@ public final class ProbeActivity extends Activity {
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
         String[] choices=new String[SourceProbeService.LABELS.length+1];
-        choices[0]="Автотест — 12 минут";
+        choices[0]="Автотест — 18 минут";
         System.arraycopy(SourceProbeService.LABELS,0,choices,1,SourceProbeService.LABELS.length);
         new android.app.AlertDialog.Builder(this).setTitle("Остановите трансляцию. Подготовьте видео 60 FPS.")
             .setItems(choices,(d,index)->{
@@ -200,7 +200,7 @@ public final class ProbeActivity extends Activity {
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("profile",sourceProfile).putExtra("duration",sourceDuration);
             try{sourceStarting=true;buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append(sourceProfile==SourceProbeProfile.AUTO?"Сразу откройте видео в альбомном режиме на 12 минут. Профили меняются автоматически.":"Откройте видео или игру; остановка по кнопке 4 или уведомлению.");
+                append(sourceProfile==SourceProbeProfile.AUTO?"Сразу откройте видео в альбомном режиме на 18 минут. Профили меняются автоматически.":"Откройте видео или игру; остановка по кнопке 4 или уведомлению.");
             }catch(Exception e){sourceStarting=false;buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();
