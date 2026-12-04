@@ -218,3 +218,7 @@
 ## W05-SOURCE-RATE-001 — WAITING_FOR_TEST
 
 - User-authorized local trial on prior CI-success base; physical display-removal acceptance still pending. Keep CAP policy; use rate60 instead of rate90 for initial Qualcomm AVC 1080p60/120Hz async vendor CAP60 configuration only (explicit headroom unchanged). Restore rate90 once if configure rejected, existing recovery uses baseline. No frame queue, fake timestamps, transport or other feature changes. CI + same-game Wi-Fi/USB A/B, check PTS/output gaps and age/FPS, no regression; other modes smoke. No performance PASS claimed; do not begin further tuning. See changelog.
+
+## DISPLAY-60HZ-NOTICE-002 — WAITING_FOR_TEST
+
+- Manual 60 Hz recommendation for 60 FPS, in existing display section. No automatic refresh control; visual inspection and CI pending. No effect claimed on runtime.

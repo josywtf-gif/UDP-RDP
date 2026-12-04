@@ -823,6 +823,7 @@ class MainActivity: Activity() {
         fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
         playback.full(label("Android 15+ · Требуется Shizuku. После остановки исходное разрешение и DPI восстанавливаются.",12f,mutedColor))
+        playback.full(label("Перед трансляцией в 60 FPS установите 60 Гц в системных настройках экрана смартфона для более плавного вывода.",12f,mutedColor))
         prefs.edit().remove("fit_display_refresh_v1").remove("limit_display_60hz_v1").apply()
         Shizuku.addRequestPermissionResultListener(screenPermissionListener)
         fitDisplay.setOnCheckedChangeListener { _, checked ->
