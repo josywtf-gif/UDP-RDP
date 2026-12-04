@@ -22,6 +22,7 @@ import kotlin.concurrent.thread
 import kotlin.math.*
 
 class StreamService:Service() {
+    private enum class UsbVideoRecovery { CONNECTED, NEEDS_REQUEST, REQUESTED }
     companion object {
         const val START="com.udprdp.START"; const val STOP="com.udprdp.STOP"; const val AUDIO="com.udprdp.AUDIO"
         @Volatile var running=false; private set
@@ -801,9 +802,10 @@ class StreamService:Service() {
             sendEpoch.incrementAndGet();keyCatchUpUntilNs.set(0);clearSendQueue()
         }
         val sendFailed=AtomicBoolean(false)
-        // Only a failed native TCP connect/write invalidates the socket.
-        // Do not wait for a new ADB listener after a purely local queue drop.
-        val usbReconnectNeeded=AtomicBoolean(false)
+        // One recovery state replaces the previous reconnect boolean.
+        // Only a failed native TCP connect/write arms the one-shot IDR exception.
+        // A local queue drop alone never arms it.
+        val usbRecovery=java.util.concurrent.atomic.AtomicReference(UsbVideoRecovery.CONNECTED)
         val sending=AtomicBoolean(true)
         val localDrops=AtomicInteger()
         val sendWorker=thread(name="video-network") {
@@ -843,7 +845,7 @@ class StreamService:Service() {
                     if(unit.epoch!=workerEpoch) { workerEpoch=unit.epoch; workerNeedsKey=true }
                     val key=unit.flags and Wire.KEY!=0
                     if(workerNeedsKey && !key) { sourceDrops.incrementAndGet();waitingKeyDrops.incrementAndGet();continue }
-                    if(usbTcp && usbReconnectNeeded.get() && !UsbSenderBridge.videoAcceptReady()) {
+                    if(usbTcp && usbRecovery.get()!=UsbVideoRecovery.CONNECTED && !UsbSenderBridge.videoAcceptReady()) {
                         val discarded=1+recoverSend(unit.epoch)
                         sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                         if(reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=usb_wait; key=$key; discarded=$discarded",currentSpec.generation)
@@ -888,7 +890,7 @@ class StreamService:Service() {
                         val stats=if(reliableTcp && (usbTcp || reportEnabled) && remaining>0)native?.takeStats() else null
                         val failureCode=stats?.getOrNull(27)?.toInt()
                         // Native stages 2/3/4 leave no connected socket.
-                        if(usbTcp && failureCode!=null && failureCode in 2..4)usbReconnectNeeded.set(true)
+                        if(usbTcp && failureCode!=null && failureCode in 2..4)usbRecovery.set(UsbVideoRecovery.NEEDS_REQUEST)
                         val discarded=1+recoverSend(unit.epoch)
                         if(reliableTcp && reportEnabled) {
                             val stage=if(remaining<=0)"budget" else when(failureCode) {
@@ -902,7 +904,7 @@ class StreamService:Service() {
                         sourceDrops.addAndGet(discarded)
                         continue
                     }
-                    if(usbTcp && usbReconnectNeeded.getAndSet(false) && reportEnabled)
+                    if(usbTcp && usbRecovery.getAndSet(UsbVideoRecovery.CONNECTED)!=UsbVideoRecovery.CONNECTED && reportEnabled)
                         sessionReport?.noteEncoder("Tcp USB channel recovered; id=$id; key=$key",currentSpec.generation)
                     if(key) {
                         if(guardEnabled && unit.epoch==sendEpoch.get()) {
@@ -980,13 +982,17 @@ class StreamService:Service() {
                 val remotePending=currentSpec.isNativeUdp && remoteIdrRequests.hasPending(currentSpec.generation,revision)
                 val pendingKey=pendingKeyEpoch.get()==sendEpoch.get()
                 val localReset=needsKey && !syncOutstanding
+                val recovery=if(usbTcp)usbRecovery.get() else UsbVideoRecovery.CONNECTED
+                val usbReady=recovery==UsbVideoRecovery.CONNECTED || UsbSenderBridge.videoAcceptReady()
+                val freshUsbChannel=usbReady && recovery==UsbVideoRecovery.NEEDS_REQUEST && localReset
                 if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey || remotePending) &&
-                    (!usbTcp || !usbReconnectNeeded.get() || UsbSenderBridge.videoAcceptReady()) &&
+                    usbReady &&
                     (!guardEnabled || firstSourceOutputGeneration==currentSpec.generation ||
                         (attachedAtMs>0 && now-attachedAtMs>=350)) &&
                     (if(currentSpec.isNativeUdp)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,lastKeySentMs.get(),pendingKey,videoCongested,localReset)
                         else !guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),pendingKey,videoCongested,localReset)) &&
-                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get() || remotePending,pressure=videoCongested))) {
+                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,freshUsbChannel) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get() || remotePending,pressure=videoCongested)) &&
+                    (!freshUsbChannel || usbRecovery.compareAndSet(UsbVideoRecovery.NEEDS_REQUEST,UsbVideoRecovery.REQUESTED))) {
                     val localRequest=requestSync.getAndSet(false)
                     val legacyLoss=confirmedLossSync.getAndSet(false)
                     val remote=if(currentSpec.isNativeUdp)remoteIdrRequests.take(currentSpec.generation,revision) else null
@@ -995,7 +1001,7 @@ class StreamService:Service() {
                         val lossRequest=legacyLoss || remote==true
                         syncOutstanding=runCatching { codecCall("requestIDR") { codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME,0) }) } }.isSuccess
                         idrCodec.incrementAndGet();lastSync=now
-                        sessionReport?.noteEncoder("IDR request: local=$needsKey; networkLoss=$lossRequest; pressure=$videoCongested; accepted=$syncOutstanding",currentSpec.generation)
+                        sessionReport?.noteEncoder("IDR request: local=$needsKey; networkLoss=$lossRequest; pressure=$videoCongested; accepted=$syncOutstanding"+if(freshUsbChannel)"; usbFreshChannel=true" else "",currentSpec.generation)
                         if(!syncOutstanding){requestSync.set(true);if(legacyLoss)confirmedLossSync.set(true)}
                     }
                 }

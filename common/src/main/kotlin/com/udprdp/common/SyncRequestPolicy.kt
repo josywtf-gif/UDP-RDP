@@ -23,7 +23,11 @@ object SyncRequestPolicy {
         return lastSent<=0L || now-lastSent>=(if(pressure)450L else 250L)
     }
     /** Reliable transport has no packet-loss repair; coalesce decoder resets. */
-    fun reliableAllowed(now:Long,lastRequest:Long,lastKeyOutput:Long,needsKey:Boolean,outstanding:Boolean):Boolean {
+    fun reliableAllowed(now:Long,lastRequest:Long,lastKeyOutput:Long,needsKey:Boolean,outstanding:Boolean,freshUsbChannel:Boolean=false):Boolean {
+        // A newly opened USB video channel needs its own reference picture.
+        // Caller still applies transportReady (including the pending-key guard
+        // and minimum local-reset interval) and consumes this exception once.
+        if(freshUsbChannel && needsKey && !outstanding)return true
         if(lastRequest>0L && now-lastRequest<(if(outstanding)750L else if(needsKey)300L else 750L))return false
         return needsKey || lastKeyOutput==Long.MIN_VALUE || now-lastKeyOutput>=500L
     }
