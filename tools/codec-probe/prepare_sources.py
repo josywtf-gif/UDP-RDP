@@ -84,7 +84,7 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "        updater=Updater(this,if(packageName==\"com.udprdp.receiver.legacy\")\"UDP-RDP-receiver-legacy.apk\" else \"UDP-RDP-receiver.apk\")\n",
+    "a": "        updater=Updater(this,\"UDP-RDP-receiver.apk\")\n",
     "b": "",
     "count": 1
   },

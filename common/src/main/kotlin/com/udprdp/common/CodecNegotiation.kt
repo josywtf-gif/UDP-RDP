@@ -2,7 +2,6 @@ package com.udprdp.common
 
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
-import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -43,26 +42,10 @@ data class VideoMode(val mime:String,val width:Int,val height:Int,val fps:Int) {
 object CodecNegotiation {
     const val SCHEMA=1
     const val MAX_MODES=48
-    /** API 26–28 have no hardware/software flags or alias canonical name.
-     * Vendor OMX/C2 names are a best-effort hint; actual decoder setup still
-     * has to succeed. Never treat known software codecs as hardware. */
-    fun legacyHardwareName(name:String):Boolean {
-        val n=name.lowercase(java.util.Locale.ROOT)
-        return (n.startsWith("omx.") || n.startsWith("c2.")) &&
-            !n.startsWith("omx.google.") && !n.startsWith("omx.ffmpeg.") &&
-            !(n.startsWith("omx.sec.") && ".sw." in n) &&
-            n!="omx.qcom.video.decoder.hevcswvdec" &&
-            !n.startsWith("c2.android.") && !n.startsWith("c2.google.") &&
-            !n.startsWith("c2.ffmpeg.") && !n.startsWith("omx.pv.")
-    }
-    fun isHardware(info:MediaCodecInfo):Boolean =
-        if(Build.VERSION.SDK_INT>=29)info.isHardwareAccelerated && !info.isSoftwareOnly else legacyHardwareName(info.name)
-    fun canonicalName(info:MediaCodecInfo):String =
-        if(Build.VERSION.SDK_INT>=29)info.canonicalName else info.name
     fun hardware(encoder:Boolean):List<MediaCodecInfo> =
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter {
-            it.isEncoder==encoder && isHardware(it)
-        }.distinctBy { canonicalName(it) }
+            it.isEncoder==encoder && it.isHardwareAccelerated && !it.isSoftwareOnly
+        }.distinctBy { it.canonicalName }
     fun supports(info:MediaCodecInfo,mode:VideoMode):Boolean = runCatching {
         info.supportedTypes.any { it.equals(mode.mime,true) } &&
             info.getCapabilitiesForType(mode.mime).videoCapabilities.areSizeAndRateSupported(mode.width,mode.height,mode.fps.toDouble())
@@ -71,7 +54,6 @@ object CodecNegotiation {
      * Rank covered modes first; absent/empty points must not exclude hardware. */
     fun performanceScore(info:MediaCodecInfo,mode:VideoMode):Int = runCatching {
         if(!info.supportedTypes.any { it.equals(mode.mime,true) })return@runCatching -2
-        if(Build.VERSION.SDK_INT<29)return@runCatching 0
         val points=info.getCapabilitiesForType(mode.mime).videoCapabilities.supportedPerformancePoints
         if(points.isNullOrEmpty())0
         else if(points.any { it.covers(MediaCodecInfo.VideoCapabilities.PerformancePoint(mode.width,mode.height,mode.fps)) })1

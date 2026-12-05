@@ -7,10 +7,6 @@ import android.os.Build
 import android.provider.Settings
 import android.widget.*
 import androidx.core.content.FileProvider
-import androidx.core.content.pm.PackageInfoCompat
-import android.content.pm.PackageInfo
-import android.content.pm.PackageManager
-import android.content.pm.Signature
 import java.io.File
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
@@ -28,12 +24,6 @@ class Updater(private val activity: Activity, private val asset: String) {
         setRequestProperty("User-Agent","UDP-RDP")
         setRequestProperty("Accept","application/vnd.github+json")
     }
-    @Suppress("DEPRECATION")
-    private fun signatureFlags():Int = if(Build.VERSION.SDK_INT>=28)PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-    @Suppress("DEPRECATION")
-    private fun currentSigners(info:PackageInfo):Set<Signature> =
-        if(Build.VERSION.SDK_INT>=28)info.signingInfo?.apkContentsSigners?.toSet().orEmpty()
-        else info.signatures?.toSet().orEmpty()
     fun check() {
         Toast.makeText(activity,"Проверка обновлений…",Toast.LENGTH_SHORT).show()
         thread {
@@ -42,7 +32,7 @@ class Updater(private val activity: Activity, private val asset: String) {
                 val j=try { JSONObject(c.inputStream.bufferedReader().use { it.readText() }) } finally { c.disconnect() }
                 val tag=j.getString("tag_name")
                 val next=tag.substringAfterLast('.').toLongOrNull() ?: error("Неверная версия релиза")
-                val current=PackageInfoCompat.getLongVersionCode(activity.packageManager.getPackageInfo(activity.packageName,0))
+                val current=activity.packageManager.getPackageInfo(activity.packageName,0).longVersionCode
                 if(next<=current) { ui { Toast.makeText(activity,"Установлена последняя версия",Toast.LENGTH_LONG).show() }; return@thread }
                 val assets=j.getJSONArray("assets")
                 val a=(0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name")==asset } ?: error("APK не найден")
@@ -79,11 +69,11 @@ class Updater(private val activity: Activity, private val asset: String) {
                 } finally { c.disconnect() }
                 if(cancelled.get()) throw java.util.concurrent.CancellationException()
                 val pm=activity.packageManager
-                val info=pm.getPackageArchiveInfo(tmp.absolutePath,signatureFlags()) ?: error("Некорректный APK")
-                val installed=pm.getPackageInfo(activity.packageName,signatureFlags())
-                require(info.packageName==activity.packageName && PackageInfoCompat.getLongVersionCode(info)>PackageInfoCompat.getLongVersionCode(installed)) { "Неверный пакет или версия" }
-                val signers=currentSigners(info)
-                require(signers.isNotEmpty() && signers==currentSigners(installed)) { "Подпись APK не совпадает" }
+                val info=pm.getPackageArchiveInfo(tmp.absolutePath,android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES) ?: error("Некорректный APK")
+                val installed=pm.getPackageInfo(activity.packageName,android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
+                require(info.packageName==activity.packageName && info.longVersionCode>installed.longVersionCode) { "Неверный пакет или версия" }
+                val signers=info.signingInfo?.apkContentsSigners?.toSet().orEmpty()
+                require(signers.isNotEmpty() && signers==installed.signingInfo?.apkContentsSigners?.toSet()) { "Подпись APK не совпадает" }
                 target.delete(); check(tmp.renameTo(target))
                 ui { dialog.dismiss(); install() }
             } catch(e:Exception) { tmp.delete(); ui { dialog.dismiss() }; if(!cancelled.get()) error(e) }

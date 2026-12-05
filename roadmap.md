@@ -293,10 +293,14 @@
 
 - Isolated v1.0.230 CI passed, user reports successful upgrade and explicitly authorizes production signing migration even if reinstall required. Main removes old private key, stores verified public lineage, builds unsigned and signs sender/receiver/diagnostics through one secret-backed script with pinned new certificate and verification on API29–35. New CI and hardware smoke pending; do not revert to obsolete signing identity. No performance gate changes. See changelog.
 
-## Local compatibility: RECEIVER-API26-001 — WAITING_FOR_TEST
+## Local compatibility: RECEIVER-API26-001 — ROLLED_BACK by RECEIVER-API26-REMOVE-001
 
 - User requests Android 8–9 compatibility without destabilizing the current apps. Keep normal sender/receiver and diagnostic builds at API 29 with existing signing lineage. Build a second receiver APK from the same sources with conditional API 26 for receiver/common, same permanent key with v2/v3 and no historical lineage; do not restore the retired key. Old API codec discovery, Wi-Fi lock and update APIs are guarded. No stream policy changes. CI requires API lint, both standard builds, native/Kotlin tests and signature verification for API 26–35 on the legacy APK. Physical installation, playback Wi-Fi/USB, audio and update on Mi Box plus standard regression remain pending; no optimization gate changes.
 
 - RECEIVER-API26-002 supersedes the signing/package decision in RECEIVER-API26-001 by explicit user request: legacy uses isolated public debug key and package ID com.udprdp.receiver.legacy, same release version and its own update asset. Standard signatures and package IDs unchanged. Fix diagnostic adapter anchor found failing in run 47556092263. Bilingual README permanent latest links; CI and physical acceptance remain WAITING_FOR_TEST.
 
 - RECEIVER-API26-003: production run 47556514462 passed standard APK builds/signatures and native/Kotlin tests but failed Legacy NewApi lint on windowLightNavigationBar (API27). Diagnostic run 47556514361 PASS. Move only this theme attribute into values-v27, inherit shared theme for both variants. Keep lint and signing gates enabled; CI and Mi Box verification pending.
+
+## RECEIVER-API26-REMOVE-001 — WAITING_FOR_TEST
+
+- User explicitly cancels Android 8/9 variant after reported Mi Box connection timeout. RECEIVER-API26-001/002/003 rolled back; restore Android 10+ (API29), two standard release APKs, permanent private signing and standard update assets. Keep existing nonempty signer guard and historical journal. New CI, update and Android 10+ Wi-Fi/USB smoke pending. No change to optimization gates.

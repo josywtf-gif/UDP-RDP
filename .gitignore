@@ -4,11 +4,8 @@ local.properties
 .idea/
 *.iml
 
-# Private production signing material must never be committed.
+# Private signing material must never be committed.
 *.jks
 *.keystore
 *.p12
 *.pfx
-
-# Intentionally public, isolated legacy receiver debug key only.
-!/signing/legacy-debug.jks

@@ -144,7 +144,7 @@ class MainActivity:Activity() {
         return extra
     }
     private var wifiLock:android.net.wifi.WifiManager.WifiLock?=null
-    @Suppress("DEPRECATION") private fun wifiLockMode():Int = if(Build.VERSION.SDK_INT<29 || (Build.VERSION.SDK_INT<34 && receiverOptions.wifiHigh)) android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF else android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+    @Suppress("DEPRECATION") private fun wifiLockMode():Int = if(Build.VERSION.SDK_INT<34 && receiverOptions.wifiHigh) android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF else android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
     private var output:Surface?=null
     private var ownsOutput=false
     private val recovery=RecoveryWatch()
@@ -247,7 +247,7 @@ class MainActivity:Activity() {
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        updater=Updater(this,if(packageName=="com.udprdp.receiver.legacy")"UDP-RDP-receiver-legacy.apk" else "UDP-RDP-receiver.apk")
+        updater=Updater(this,"UDP-RDP-receiver.apk")
         showHome()
     }
     override fun onStart() {

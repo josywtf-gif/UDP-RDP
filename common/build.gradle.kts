@@ -7,7 +7,7 @@ android {
     compileSdk = 35
     ndkVersion = "27.2.12479018"
     defaultConfig {
-        minSdk = if (providers.gradleProperty("legacyReceiver").orNull == "true") 26 else 29
+        minSdk = 29
         externalNativeBuild { cmake { arguments += if(project.providers.gradleProperty("codecProbe").orNull=="true") "-DUDPRDP_DIAGNOSTIC=ON" else "-DUDPRDP_DIAGNOSTIC=OFF" } }
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86") }
     }
@@ -16,9 +16,6 @@ android {
             path = file("src/main/cpp/CMakeLists.txt")
             version = "3.22.1"
         }
-    }
-    if (providers.gradleProperty("legacyReceiver").orNull == "true") {
-        lint { checkOnly += "NewApi" }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

@@ -75,10 +75,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private data class DecoderHints(val name:String,val priority:Boolean,val rate:Boolean,val lowLatency:Boolean,val inputSize:Boolean,val largeInput:Boolean=false)
     private fun openDecoder():MediaCodec {
         val supported=MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { info ->
-            !info.isEncoder && CodecNegotiation.isHardware(info) &&
+            !info.isEncoder && info.isHardwareAccelerated && !info.isSoftwareOnly &&
                 info.supportedTypes.any { it.equals(spec.codec,true) } &&
                 runCatching { info.getCapabilitiesForType(spec.codec).videoCapabilities.isSizeSupported(spec.width,spec.height) }.getOrDefault(false)
-        }.distinctBy { CodecNegotiation.canonicalName(it) }
+        }.distinctBy { it.canonicalName }
         val mode=VideoMode(spec.codec,spec.width,spec.height,spec.fps)
         val ordered=supported.sortedByDescending { info ->
             (if(CodecNegotiation.supports(info,mode))10 else 0)+CodecNegotiation.performanceScore(info,mode)
