@@ -787,8 +787,7 @@ class MainActivity: Activity() {
         }
         customBody=addPreset("Свои параметры","Настройте качество, кодер и воспроизведение вручную.","custom",StreamQualityPreset.entries.size)
         customSummary=label("",13f,brightAccent,true)
-        customBody.full(customSummary);customBody.space(5)
-        customBody.full(label("Тонкие настройки действуют со следующего подключения.",12f,mutedColor));customBody.space(8)
+        customBody.full(customSummary);customBody.space(8)
         val options=customBody
         settingsNotice = label("", 12f, mutedColor)
         options.full(settingsNotice)

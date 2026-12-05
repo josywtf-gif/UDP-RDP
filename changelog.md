@@ -437,3 +437,7 @@
 ## 2026-12-05 — CUSTOM-TUNING-UI-003 — compact tuning cards
 
 - Base f4a473452c2bc441b80f709bb1e9dddf8b650823; v1.0.217 production CI 47410756756 and diagnostic CI 47410756896 success. User screenshot shows excessive vertical height and narrow text column in new tuning cards. Shorten descriptions of five tuning sliders and two manual switches, retain benefit/risk and key applicability constraints. Move repeated next-connection notice to one shared line in Custom; manual switch description below header at full card width; shorten automatic value labels and use existing 14sp accent text. All other switch cards, colors, styles, preferences, selection, ranges, listeners, START extras, core, protocol, dependencies and diagnostic adapter unchanged. Static diff review; new CI and smartphone visual test WAITING_FOR_TEST, no performance claim or separate hardware acceptance. Revert this specific commit if needed after agreement.
+
+## 2026-12-05 — CUSTOM-TUNING-UI-004 — remove redundant connection notice
+
+- Base 5c8a2544520a3db6488f43d0d96109e3238ae055; v1.0.218 CI still in progress at review. User requests removing the remaining shared next-connection notice. Remove only that label and restore original summary spacing; compact descriptions and all tuning behavior remain unchanged. Static diff review; new CI and smartphone visual check WAITING_FOR_TEST. No new behavioral test needed for text-only removal. Revert this specific commit if needed after agreement.
