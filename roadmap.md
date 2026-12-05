@@ -282,3 +282,8 @@
 ## RTP-DELTA-PACING-001 — WAITING_FOR_TEST
 
 - User-authorized Wi-Fi P-frame pacing trial on v1.0.227 baseline: existing native fast path, separate normal/large (128 KiB) custom targets, integer 12–120 Mbps or AUTO. Ordinary AUTO unchanged, typical large AUTO 5x selected bitrate up to 60 Mbps, pressure/slow cadence and deadlines retain priority. No new queue, protocol, encoder, FEC, IDR or TCP change. New CI, settings reset/persistence and same-scene hardware A/B required. Compare AUTO and one-factor manual settings against 1.0.227; monitor losses, queue ages, IDR/recovery, FPS, latency and audio; 30 FPS/USB regression smoke. No performance PASS until verified. See changelog.
+
+
+## UI-ABOUT-DEVICES-001 — WAITING_FOR_TEST
+
+- User-authorized sender-only settings presentation: Telegram link in About, separate POCO F8 Pro / TCL 65P6K test-device card under recommendations. Existing UI helpers and link handler reused. CI and visual/link smoke-test pending; existing optimization gates unchanged. See changelog.

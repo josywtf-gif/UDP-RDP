@@ -784,6 +784,8 @@ class MainActivity: Activity() {
                 addView(button("GitHub") { openLink("https://github.com/josywtf-gif/UDP-RTP") },
                     LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(4) })
             })
+            space(8)
+            full(button("Telegram") { openLink("http://t.me/josywtf") })
             space(12)
             full(button("Закрыть",true) { dialog.dismiss() })
         }
@@ -1006,6 +1008,9 @@ class MainActivity: Activity() {
         advice.space(5)
         advice.full(label("• Отключите Miracast / Беспроводной дисплей на ТВ (Настройки → Приложения → Принудительно остановить, если доступно).\n\n• Перед трансляцией в 60 FPS установите 60 Гц в настройках экрана смартфона.\n\n• Добавьте UDP-RDP в исключения энергосбережения на смартфоне и ТВ, если доступно.",12f,mutedColor))
         appOptions.full(advice);appOptions.space(12)
+        val testedDevices=settingCard()
+        testedDevices.full(label("Тесты проводились на смартфоне POCO F8 Pro и телевизоре TCL 65P6K.",14f))
+        appOptions.full(testedDevices);appOptions.space(12)
         fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
         playback.full(label("Android 15+ · Требуется Shizuku. После остановки исходное разрешение и DPI восстанавливаются.",12f,mutedColor))
