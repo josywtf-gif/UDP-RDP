@@ -26,6 +26,23 @@ class ManualTuningTest {
         assertEquals(-1,ManualTuning.qp(-1))
         assertEquals(24,ManualTuning.qp(24))
     }
+    @Test fun autoDisplayUsesNumericDefaultWithoutConvertingRequestToManual() {
+        for(fps in listOf(30,60))for(gaming in listOf(false,true)) {
+            val auto=ManualTuning.AUTO
+            val nominal=FramePacer.resolveWaitMs(auto,fps,gaming)
+            val scale=(1..FramePacer.MAX_WAIT_MS).toList()
+            val shown=ManualTuning.displayedValue(auto,nominal)
+            assertEquals(nominal-1,scale.indexOf(shown))
+            assertEquals(0,ManualTuning.forPreset(true,auto))
+            assertEquals(0,ManualTuning.forPreset(false,shown))
+        }
+        assertEquals(24,ManualTuning.displayedValue(0,24))
+        assertEquals(25,ManualTuning.displayedValue(0,25))
+        assertEquals(70,ManualTuning.displayedValue(0,70))
+        assertEquals(45,ManualTuning.displayedValue(90,45,false))
+        assertEquals(90,ManualTuning.displayedValue(90,45,true))
+        assertEquals(-1,ManualTuning.displayedValue(-1,24))
+    }
     @Test fun numericArrowsAdvanceExactlyOneAndClamp() {
         for(values in listOf((2..50).toList(),listOf(0)+ManualTuning.rates,listOf(0,-1)+ManualTuning.qpValues,listOf(0)+ManualTuning.audioTargets,(0..30).toList())) {
             val positive=values.filter{it>0}
