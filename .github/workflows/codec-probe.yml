@@ -12,6 +12,7 @@ on:
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
       - '.github/workflows/codec-probe.yml'
+      - 'signing/**'
 permissions:
   contents: read
 jobs:
@@ -64,9 +65,16 @@ jobs:
             sleep 10
           done
           gradle -PcodecProbe=true :common:testDebugUnitTest :tools:codec-probe:assembleDebug --no-daemon
+      - name: Sign and verify diagnostic APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
           mkdir -p dist
-          cp tools/codec-probe/build/outputs/apk/debug/codec-probe-debug.apk dist/UDP-RDP-Diagnostics.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify dist/UDP-RDP-Diagnostics.apk
+          bash signing/sign-apks.sh \
+            tools/codec-probe/build/outputs/apk/debug/codec-probe-debug-unsigned.apk dist/UDP-RDP-Diagnostics.apk
       - uses: actions/upload-artifact@v4
         with:
           name: UDP-RDP-Diagnostics

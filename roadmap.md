@@ -287,3 +287,8 @@
 ## UI-ABOUT-DEVICES-001 — WAITING_FOR_TEST
 
 - User-authorized sender-only settings presentation: Telegram link in About, separate POCO F8 Pro / TCL 65P6K test-device card under recommendations. Existing UI helpers and link handler reused. CI and visual/link smoke-test pending; existing optimization gates unchanged. See changelog.
+
+
+## SIGNING-ROTATION-PROD-001 — WAITING_FOR_TEST
+
+- Isolated v1.0.230 CI passed, user reports successful upgrade and explicitly authorizes production signing migration even if reinstall required. Main removes old private key, stores verified public lineage, builds unsigned and signs sender/receiver/diagnostics through one secret-backed script with pinned new certificate and verification on API29–35. New CI and hardware smoke pending; do not revert to obsolete signing identity. No performance gate changes. See changelog.

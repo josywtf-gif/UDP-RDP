@@ -15,15 +15,8 @@ android {
         versionCode = 16
         versionName = "Diagnostics-16"
     }
-    signingConfigs {
-        create("permanent") {
-            storeFile = rootProject.file("signing/release-debug.jks")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
-    buildTypes { debug { signingConfig = signingConfigs.getByName("permanent") } }
+    // CI signs the unsigned APK with the permanent release certificate and lineage.
+    buildTypes { debug { signingConfig = null } }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }

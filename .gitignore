@@ -3,3 +3,9 @@
 local.properties
 .idea/
 *.iml
+
+# Private signing material must never be committed.
+*.jks
+*.keystore
+*.p12
+*.pfx

@@ -13,17 +13,10 @@ android {
         versionCode = providers.gradleProperty("versionCode").orElse("1").get().toInt()
         versionName = providers.gradleProperty("versionName").orElse("1.0.1").get()
     }
-    signingConfigs {
-        create("permanent") {
-            storeFile = rootProject.file("signing/release-debug.jks")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
+    // CI signs the unsigned APK with the permanent release certificate and lineage.
     buildTypes {
-        debug { signingConfig = signingConfigs.getByName("permanent") }
-        release { signingConfig = signingConfigs.getByName("permanent"); isMinifyEnabled = false }
+        debug { signingConfig = null }
+        release { signingConfig = null; isMinifyEnabled = false }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

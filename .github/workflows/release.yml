@@ -50,17 +50,19 @@ jobs:
           cmake -S common/src/main/cpp -B /tmp/udprdp-opus-test -DUDPRDP_HOST_OPUS_TEST=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build /tmp/udprdp-opus-test --parallel 2
           ctest --test-dir /tmp/udprdp-opus-test --output-on-failure
-      - name: Verify permanent signing key
-        run: keytool -list -keystore signing/release-debug.jks -storepass android -alias androiddebugkey
       - name: Test protocol and build both APKs
         run: gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRelease --no-daemon -PversionCode="$GITHUB_RUN_NUMBER" -PversionName="1.0.$GITHUB_RUN_NUMBER"
-      - name: Prepare and verify APKs
+      - name: Sign and verify both release APKs
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           mkdir -p dist
-          cp sender/build/outputs/apk/release/sender-release.apk dist/UDP-RDP-sender.apk
-          cp receiver/build/outputs/apk/release/receiver-release.apk dist/UDP-RDP-receiver.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/UDP-RDP-sender.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/UDP-RDP-receiver.apk
+          bash signing/sign-apks.sh \
+            sender/build/outputs/apk/release/sender-release-unsigned.apk dist/UDP-RDP-sender.apk \
+            receiver/build/outputs/apk/release/receiver-release-unsigned.apk dist/UDP-RDP-receiver.apk
       - uses: actions/upload-artifact@v4
         with:
           name: UDP-RDP-APKs

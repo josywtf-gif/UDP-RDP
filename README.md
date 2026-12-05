@@ -136,6 +136,10 @@ gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRel
 - `receiver` — Android/TV playback / приёмник.
 - `common` — native transport, FEC and shared logic / транспорт и общая логика.
 
-Публичный отладочный ключ подписи используется для совместимости обновлений, а не для подтверждения подлинности. Устанавливайте APK только из доверенных источников. / The public debug signing key preserves upgrade compatibility, not authenticity. Install APKs only from trusted sources.
+Начиная с перехода после v1.0.229 официальные APK подписываются постоянным закрытым Release-ключом из GitHub Actions Secrets. Локальная Gradle-сборка создаёт неподписанные APK; CI подписывает их через `signing/sign-apks.sh` и проверяет отпечаток сертификата. Публичная цепочка сертификатов сохраняет совместимость обновления со старыми версиями, где это поддерживается Android; при отказе установки потребуется переустановка с потерей локальных настроек. Старые APK подписаны опубликованным ключом и не подтверждают подлинность. Устанавливайте APK только из официальных релизов.
+
+After v1.0.229, official APKs use a permanent private release key stored in GitHub Actions Secrets. Local Gradle builds produce unsigned APKs; CI signs them using `signing/sign-apks.sh` and verifies the certificate fingerprint. A public certificate lineage supports upgrades from older versions where Android permits; if an upgrade fails, reinstalling will reset local settings. Older APKs were signed with a public key and do not establish authenticity. Install only from official releases.
+
+Release certificate SHA-256: `40c7e484d880478940eb5e47c75ba4e022b43a7a1d444172d0c6423f5d4d27f1`.
 
 [Changelog](changelog.md) · [Roadmap](roadmap.md) · [Development rules](rule.md)

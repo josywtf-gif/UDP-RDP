@@ -4,11 +4,11 @@ This optional APK is not a new receiver, not part of the production apps, and ha
 
 ## Build and run
 
-- GitHub Actions → **W01.1 isolated codec probe** → successful run → Artifacts → UDP-RDP-CodecProbe (unzip the APK).
+- GitHub Actions → **W01.1 isolated codec probe** → successful run → Artifacts → UDP-RDP-Diagnostics (unzip the APK).
 - Install the same diagnostic APK on smartphone and TV. Open it separately from UDP-RDP.
 - On smartphone, press 1; after completion press 3 and save the ZIP. Transfer the ZIP to the TV using your existing file transfer method.
 - On TV, press 1 to test local encoder availability and decode local samples; then press 2 and select the smartphone ZIP; press 3 to export the TV report. Send both ZIPs to the chat. A system document picker is required for archive exchange; on TVs lacking it, the screen/logcat report is a partial fallback, not proof of cross-device decode.
-- Manual build: `gradle -PcodecProbe=true :tools:codec-probe:assembleDebug`.
+- Manual build: `gradle -PcodecProbe=true :tools:codec-probe:assembleDebug` (unsigned APK; CI signs with the permanent release key and public certificate lineage).
 
 ## Method and limitations
 
