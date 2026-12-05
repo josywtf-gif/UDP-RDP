@@ -223,6 +223,10 @@
 
 - Superseded by DISPLAY-60HZ-NOTICE-003: v1.0.213 CI success; relocate manual 60 Hz recommendation for 60 FPS to existing stability advice card alongside Miracast and energy-saving exceptions, no duplicate label or automatic refresh control. New CI and visual check pending. No runtime changes; W06 acceptance unchanged.
 
+## CUSTOM-TUNING-UI-003 — WAITING_FOR_TEST
+
+- v1.0.217 production/diagnostic CI success. Compact new tuning cards, full-width switch descriptions, shared next-connection notice; no behavior changes. New CI and visual check pending, prior hardware acceptance unchanged. See changelog.
+
 ## CUSTOM-TUNING-UI-002 — WAITING_FOR_TEST
 
 - v1.0.216 production/diagnostic CI success. Convert two binary tuning sliders to existing styled switches without changing integer preference values or preset policy. New CI and visual/persistence check pending; physical CUSTOM-TUNING-001 acceptance unchanged. See changelog.
