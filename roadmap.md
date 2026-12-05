@@ -223,6 +223,10 @@
 
 - Superseded by DISPLAY-60HZ-NOTICE-003: v1.0.213 CI success; relocate manual 60 Hz recommendation for 60 FPS to existing stability advice card alongside Miracast and energy-saving exceptions, no duplicate label or automatic refresh control. New CI and visual check pending. No runtime changes; W06 acceptance unchanged.
 
+## CUSTOM-TUNING-UI-008 — WAITING_FOR_TEST
+
+- v1.0.222 production/diagnostic CI success. Restore shared framed settingCard appearance for all six numeric sliders, matching switches; inner design and logic unchanged. CI and visual check pending. See changelog.
+
 ## CUSTOM-TUNING-UI-007 — WAITING_FOR_TEST
 
 - v1.0.221 production/diagnostic CI success. Numeric AUTO marker and separate Experimental accordion after Network, with saved automatic policy intact; bitrate stays in image quality. Check reset/drag/arrows, mode/toggle changes, 30/60, preset restoration and saved preferences. CI/device visual check pending, no performance claim. See changelog.

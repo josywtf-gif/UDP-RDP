@@ -454,11 +454,8 @@ class MainActivity: Activity() {
         format:(Int)->String,description:String,resetValue:()->Int={ManualTuning.AUTO},
         stepReference:()->Int={values.first { it>0 }},changed:()->Unit={},
         manualEnabled:()->Boolean={true},estimatedDefault:Boolean=false):SeekBar {
-        // All six numerical settings share the same reference-card layout.
-        val card=settingCard().apply {
-            background=shape(panelColor,20)
-            setPadding(dp(12),dp(10),dp(12),dp(12))
-        }
+        // All six numerical settings use the same framed card as other settings.
+        val card=settingCard()
         val heading=line()
         val symbol=when(kind) {
             "speed" -> R.drawable.tuning_gauge
@@ -579,7 +576,7 @@ class MainActivity: Activity() {
         adjustments.addView(plus,LinearLayout.LayoutParams(dp(44),dp(44)))
         card.full(adjustments)
         card.space(8);card.full(label(description,12f,mutedColor))
-        card.foreground=pressOverlay(20);mirrorControlPress(card,control)
+        card.foreground=pressOverlay(16);mirrorControlPress(card,control)
         root.full(card);root.space(8)
         val refresh:()->Unit={
             refreshValue()
