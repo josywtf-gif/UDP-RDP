@@ -313,7 +313,7 @@ class MainActivity: Activity() {
         if(index in StreamQualityPreset.entries.indices)applyPreset(StreamQualityPreset.entries[index])
         else {
             resolution.setSelection(prefs.getInt("custom_resolution",resolution.selectedItemPosition).coerceIn(0,StreamResolution.entries.lastIndex))
-            fps.setSelection(prefs.getInt("custom_fps",fps.selectedItemPosition).coerceIn(0,3))
+            fps.setSelection(StreamQualityPreset.normalizeFpsIndex(prefs.getInt("custom_fps",fps.selectedItemPosition)))
             bitrate.progress=prefs.getInt("custom_mbps",bitrate.progress+2).coerceIn(2,50)-2
         }
         refreshSummary()
@@ -443,30 +443,64 @@ class MainActivity: Activity() {
         sectionMotions[parent]?.finish()
         group.forEach { it.body.visibility=View.GONE }
     }
+    private fun selectedFps():Int=StreamQualityPreset.streamFps.getOrElse(fps.selectedItemPosition){60}
+    private fun defaultBitrate():Int=StreamQualityPreset.forResolution(
+        StreamResolution.entries.getOrElse(resolution.selectedItemPosition){StreamResolution.FULL_HD}).mbps
     private fun tuningSlider(root:LinearLayout,title:String,kind:String,id:String,values:List<Int>,initial:Int=0,
-        format:(Int)->String,description:String):SeekBar {
-        val card=option(root,title,"",kind)
-        val value=label("",14f,brightAccent,true)
-        card.full(value)
+        format:(Int)->String,description:String,resetValue:()->Int={ManualTuning.AUTO},
+        stepReference:()->Int={values.first { it>0 }},changed:()->Unit={}):SeekBar {
+        val card=settingCard()
+        val heading=settingHeading(title,"",kind)
+        val value=label("",14f,brightAccent,true).apply { gravity=Gravity.CENTER }
         val control=SeekBar(this).apply {
             max=values.lastIndex
-            progress=values.indexOf(prefs.getInt(id,initial)).coerceAtLeast(0)
+            keyProgressIncrement=1
+            progress=values.indexOf(prefs.getInt(id,initial)).takeIf { it>=0 }
+                ?: values.indexOf(initial).coerceAtLeast(0)
             value.text=format(values[progress])
             contentDescription=title
             setOnSeekBarChangeListener(object:SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(s:SeekBar,p:Int,fromUser:Boolean) {
                     value.text=format(values[p])
                     if(fromUser)prefs.edit().putInt(id,values[p]).apply()
+                    changed()
                 }
                 override fun onStartTrackingTouch(s:SeekBar) {}
                 override fun onStopTrackingTouch(s:SeekBar) {}
             })
         }
+        fun setValue(next:Int) {
+            val position=values.indexOf(next)
+            if(position>=0) {
+                control.progress=position
+                prefs.edit().putInt(id,next).apply()
+            }
+        }
+        fun icon(icon:Int,description:String,action:()->Unit)=Ui.iconButton(this,icon,description,action).apply {
+            setPadding(dp(9),dp(9),dp(9),dp(9))
+            setColorFilter(brightAccent)
+            background=shape(fieldColor,20,borderColor)
+        }
+        val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title) { setValue(resetValue()) }
+        heading.addView(reset,LinearLayout.LayoutParams(dp(40),dp(40)).apply { leftMargin=dp(6) })
+        card.full(heading)
+        val adjustments=line()
+        val minus=icon(com.udprdp.common.R.drawable.ui_chevron,"Уменьшить: "+title) {
+            setValue(ManualTuning.stepValue(values,values[control.progress],stepReference(),-1))
+        }.apply { rotation=90f }
+        val plus=icon(com.udprdp.common.R.drawable.ui_chevron,"Увеличить: "+title) {
+            setValue(ManualTuning.stepValue(values,values[control.progress],stepReference(),1))
+        }.apply { rotation=-90f }
+        adjustments.addView(minus,LinearLayout.LayoutParams(dp(40),dp(40)))
+        val center=stack().apply { full(value);full(control) }
+        adjustments.addView(center,LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(4);rightMargin=dp(4) })
+        adjustments.addView(plus,LinearLayout.LayoutParams(dp(40),dp(40)))
         control.progressTintList=ColorStateList.valueOf(accentColor)
         control.thumbTintList=ColorStateList.valueOf(brightAccent)
-        card.full(control)
+        card.full(adjustments)
         card.full(label(description,12f,mutedColor))
         card.foreground=pressOverlay(16);mirrorControlPress(card,control)
+        root.full(card);root.space(8)
         return control
     }
     private fun customTuning(control:SeekBar,values:List<Int>):Int =
@@ -694,6 +728,9 @@ class MainActivity: Activity() {
         super.onCreate(savedInstanceState)
         updater = Updater(this, "UDP-RDP-sender.apk")
         migrateQualitySettings()
+        // Old 90/120 FPS selection indices map to 60 FPS, including saved Custom.
+        prefs.edit().putInt("fps",StreamQualityPreset.normalizeFpsIndex(prefs.getInt("fps",1)))
+            .apply { if(prefs.contains("custom_fps"))putInt("custom_fps",StreamQualityPreset.normalizeFpsIndex(prefs.getInt("custom_fps",1))) }.apply()
         if(prefs.contains("console_mode_v1")) {
             prefs.edit().apply {
                 if(!prefs.contains("fit_display_resolution_v1"))
@@ -795,28 +832,10 @@ class MainActivity: Activity() {
         val video = section(options, "Качество изображения", "Кодек, разрешение, FPS и битрейт")
         codec = spinner(video, "Аппаратный кодек", supported.map { if (it == "video/avc") "H.264 / AVC" else "H.265 / HEVC" }, "codec")
         resolution = spinner(video, "Разрешение", StreamResolution.entries.map{it.label}, "resolution", 1)
-        fps = spinner(video, "Частота кадров", listOf("30", "60", "90", "120"), "fps", 1)
-        val rateCard=option(video,"Целевой битрейт",settingInfo("bitrate").first,"network")
-        val rate = label("", 16f, brightAccent, true)
-        rateCard.full(rate)
-        bitrate = SeekBar(this).apply {
-            max = 48
-            progress = prefs.getInt("bitrate_v3", 12).coerceIn(2, 50) - 2
-            rate.text = "До " + (progress + 2) + " Мбит/с"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {
-                    rate.text = "До " + (p + 2) + " Мбит/с"
-                    refreshSummary()
-                }
-                override fun onStartTrackingTouch(s: SeekBar) {}
-                override fun onStopTrackingTouch(s: SeekBar) {}
-            })
-        }
-        bitrate.progressTintList=ColorStateList.valueOf(accentColor)
-        bitrate.thumbTintList=ColorStateList.valueOf(brightAccent)
-        rateCard.full(bitrate)
-        rateCard.foreground=pressOverlay(16)
-        mirrorControlPress(rateCard,bitrate)
+        fps = spinner(video, "Частота кадров", StreamQualityPreset.streamFps.map{it.toString()}, "fps", 1)
+        bitrate=tuningSlider(video,"Целевой битрейт","network","bitrate_v3",(2..50).toList(),initial=12,
+            format={ "$it Мбит/с" },description=settingInfo("bitrate").first,
+            resetValue=::defaultBitrate,stepReference=::defaultBitrate,changed=::refreshSummary)
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
 
         val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
@@ -828,9 +847,11 @@ class MainActivity: Activity() {
         fun rateLabel(value:Int)=if(value==0)"Авто" else "$value FPS"
         val previousRate=if(prefs.getBoolean("encoder_headroom_v71",false))120 else 0
         encoderCap=tuningSlider(latency,"Encoder FPS CAP","speed","custom_encoder_cap",rateValues,format=::rateLabel,
-            description="Лимит FPS на входе кодера. Выше — запас для плавности, но больше нагрузка; ниже — риск пропусков. Для 60–120 FPS, не ниже FPS потока.")
+            description="Лимит FPS на входе кодера. Выше — запас для плавности, но больше нагрузка; ниже — риск пропусков. Ручная настройка для потока 60 FPS.",
+            stepReference={ VideoMode("",0,0,selectedFps()).encoderMaxFps.toInt() })
         encoderRate=tuningSlider(latency,"Operating Rate","chip","custom_encoder_rate",rateValues,initial=previousRate,format=::rateLabel,
-            description="Резерв скорости кодера, не FPS потока. Выше — возможна меньшая задержка, но больше нагрев. Для 60–120 FPS при поддержке кодером.")
+            description="Резерв скорости кодера, не FPS потока. Выше — возможна меньшая задержка, но больше нагрев. Ручная настройка для потока 60 FPS при поддержке кодером.",
+            stepReference={ ManualTuning.preferredOperatingRate(selectedFps(),false,low.isChecked && (isUsb || (realtime.isChecked && transport.selectedItemPosition==0))) })
         if(!prefs.contains("custom_encoder_rate") && previousRate!=0)prefs.edit().putInt("custom_encoder_rate",previousRate).apply()
         prefs.edit().remove("encoder_headroom_v71").apply()
         asyncEncoder = toggle(latency, "Асинхронный кодер (с автоматическим откатом)", "async_encoder_v70", true)
@@ -838,7 +859,7 @@ class MainActivity: Activity() {
         val previousQp=if(prefs.getBoolean("qp_guard_v3",true))0 else ManualTuning.OFF
         encoderQp=tuningSlider(latency,"Минимальный QP I-кадров","frames","custom_encoder_qp",listOf(0,-1)+ManualTuning.qpValues,initial=previousQp,
             format={ if(it==0)"Авто · 24" else if(it==-1)"Выключено" else it.toString() },
-            description="Сжатие I-кадров в RTP/UDP при поддержке. Выше — меньше пики, но ниже качество; ниже — больше деталей, возможны фризы.")
+            description="Сжатие I-кадров в RTP/UDP при поддержке. Выше — меньше пики, но ниже качество; ниже — больше деталей, возможны фризы.",stepReference={24})
         if(!prefs.contains("custom_encoder_qp") && previousQp!=0)prefs.edit().putInt("custom_encoder_qp",previousQp).apply()
         prefs.edit().remove("qp_guard_v3").apply()
 
@@ -848,11 +869,12 @@ class MainActivity: Activity() {
         tvBalanced = toggle(receiver, "Адаптивная плавность кадров", "tv_balanced", true)
         tvPacerWait=tuningSlider(receiver,"Ожидание Frame Pacer","speed","custom_tv_pacer_wait_ms",(0..FramePacer.MAX_WAIT_MS).toList(),
             format={ if(it==0)"Авто · 14/17 мс" else "$it мс" },
-            description="Лимит ожидания активного Pacer. Меньше — возможна меньшая задержка, но риск рывков; больше — запас для плавности.")
+            description="Лимит ожидания Pacer. Меньше — ниже задержка, риск рывков; больше — запас плавности. Предел зависит от FPS и возраста кадра.",
+            stepReference={ FramePacer.resolveWaitMs(0,selectedFps(),tvLow.isChecked && !tvBalanced.isChecked) })
         tvPhase=toggle(receiver,"Frame Pacer · VSync","custom_tv_phase",true,manualMode=true)
         audioTarget=tuningSlider(receiver,"Цель аудиобуфера","audio","custom_audio_target",listOf(0)+ManualTuning.audioTargets,
             format={ if(it==0)"Авто · 25–40 мс" else "$it мс" },
-            description="Минимальная цель аудиобуфера. Меньше — ниже задержка, риск треска; больше — устойчивее звук. Адаптация до 40 мс с учётом AudioTrack.")
+            description="Минимальная цель аудиобуфера. Меньше — ниже задержка, риск треска; больше — устойчивее звук. Адаптация до 40 мс с учётом AudioTrack.",stepReference={AudioPlayoutBudget.MIN_TARGET/48})
         tvWifi = toggle(receiver, "Wi-Fi High Performance (ТВ с Android до 14)", "tv_wifi_high", false)
         // Preserve the effective old preference: either old switch could disable audio.
         if(!prefs.contains("transmit_audio")) {
@@ -1234,7 +1256,7 @@ class MainActivity: Activity() {
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
             .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
-            .putExtra("fps",listOf(30,60,90,120)[fps.selectedItemPosition]).putExtra("bitrate",(bitrate.progress+2)*1000000)
+            .putExtra("fps",selectedFps()).putExtra("bitrate",(bitrate.progress+2)*1000000)
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",asyncEncoder.isChecked)
             .putExtra("encoderCap",customTuning(encoderCap,listOf(0)+ManualTuning.rates))
             .putExtra("encoderRate",customTuning(encoderRate,listOf(0)+ManualTuning.rates))

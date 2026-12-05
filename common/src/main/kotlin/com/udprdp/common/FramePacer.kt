@@ -5,14 +5,24 @@ package com.udprdp.common
 class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
     companion object {
         const val AUTO_WAIT_MS=0
-        const val MAX_WAIT_MS=17
+        const val DEFAULT_WAIT_MS=17
+        const val MAX_WAIT_MS=30
 
         // Zero or invalid values select the historical session-specific policy.
         fun normalizeWaitMs(value:Int):Int = if(value in 1..MAX_WAIT_MS)value else AUTO_WAIT_MS
         fun resolveWaitMs(requested:Int,fps:Int,gamingPace:Boolean):Int =
-            normalizeWaitMs(requested).takeIf { it!=AUTO_WAIT_MS } ?: if(gamingPace && fps==60)14 else MAX_WAIT_MS
+            normalizeWaitMs(requested).takeIf { it!=AUTO_WAIT_MS } ?: if(gamingPace && fps==60)14 else DEFAULT_WAIT_MS
+        // Existing presets and caps <=17 ms retain their one-period limit.
+        // Explicit larger settings can use up to two source periods, still age-bounded.
+        fun waitLimitNs(fps:Int,requestedNs:Long):Long {
+            val period=1_000_000_000L/fps.coerceAtLeast(1)
+            val requested=requestedNs.coerceIn(1L,MAX_WAIT_MS*1_000_000L)
+            val periodLimit=if(requested>DEFAULT_WAIT_MS*1_000_000L)period*2+333_334L else
+                (period+333_334L).coerceIn(5_000_000L,DEFAULT_WAIT_MS*1_000_000L)
+            return minOf(requested,periodLimit)
+        }
     }
-    private val maxWaitNs=minOf((1_000_000_000L/fps.coerceAtLeast(1)+333_334L).coerceIn(5_000_000L,17_000_000L),maxPacingNs.coerceIn(1L,17_000_000L))
+    private val maxWaitNs=waitLimitNs(fps,maxPacingNs)
     private val minBudgetNs=minOf(8_000_000L,maxWaitNs)
     private var displayPeriodNs=0L
     private var lastAlignedTarget=0L
@@ -35,7 +45,7 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
 
     /** Quantize against a recent display-phase timestamp. Keep the same
      * display phase for integer refresh/source ratios, never extend the wait
-     * beyond one source-frame budget. Unavailable/stale phase uses PTS only. */
+     * beyond the selected source-frame budget. Unavailable/stale phase uses PTS only. */
     private fun align(now:Long,due:Long,vsync:Long,stepUs:Long,waitNs:Long):Long? {
         val p=displayPeriodNs
         if(p<=0 || vsync<=0 || now-vsync !in -1_000_000L..(p*3))return null

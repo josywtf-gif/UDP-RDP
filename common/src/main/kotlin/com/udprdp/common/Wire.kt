@@ -255,7 +255,7 @@ data class StreamSpec(val codec: String, val width: Int, val height: Int, val fp
         fun from(j: JSONObject): StreamSpec? = runCatching {
             require(j.getInt("wire")==Wire.VERSION)
             StreamSpec(j.getString("codec"),j.getInt("width"),j.getInt("height"),j.getInt("fps"),j.getBoolean("audio"),j.getInt("generation"),j.getString("transport"),j.getInt("streamToken")).also { require(it.transport in listOf("native","tcp","legacy","native_smooth")) }
-        }.getOrNull()?.takeIf { it.codec in listOf("video/avc","video/hevc") && it.width in 16..4096 && it.height in 16..4096 && it.fps in listOf(30,60,90,120) }
+        }.getOrNull()?.takeIf { it.codec in listOf("video/avc","video/hevc") && it.width in 16..4096 && it.height in 16..4096 && it.fps in StreamQualityPreset.streamFps }
     }
 }
 

@@ -35,7 +35,7 @@ data class VideoMode(val mime:String,val width:Int,val height:Int,val fps:Int) {
             if(a==null || a.length()!=4)return null
             val mime=when(a.optInt(0,-1)){0->"video/avc";1->"video/hevc";else->return null}
             val w=a.optInt(1);val h=a.optInt(2);val fps=a.optInt(3)
-            return VideoMode(mime,w,h,fps).takeIf { w in 16..4096 && h in 16..4096 && fps in listOf(30,60,90,120) }
+            return VideoMode(mime,w,h,fps).takeIf { w in 16..4096 && h in 16..4096 && fps in StreamQualityPreset.streamFps }
         }
     }
 }

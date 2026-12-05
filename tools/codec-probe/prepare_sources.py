@@ -432,8 +432,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "val preferredRate=if(wantsHeadroom)fps*2 else if(nativeLow || (usbSession && i.getBooleanExtra(\"low\",true)))fps*3/2 else fps",
-    "b": "val preferredRate=i.getIntExtra(\"diagRate\",0).takeIf{it>0} ?: (if(wantsHeadroom)fps*2 else if(nativeLow || (usbSession && i.getBooleanExtra(\"low\",true)))fps*3/2 else fps)",
+    "a": "val preferredRate=ManualTuning.preferredOperatingRate(fps,wantsHeadroom,nativeLow || (usbSession && i.getBooleanExtra(\"low\",true)))",
+    "b": "val preferredRate=i.getIntExtra(\"diagRate\",0).takeIf{it>0} ?: ManualTuning.preferredOperatingRate(fps,wantsHeadroom,nativeLow || (usbSession && i.getBooleanExtra(\"low\",true)))",
     "count": 1
   },
   {

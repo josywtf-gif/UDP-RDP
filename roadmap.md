@@ -223,6 +223,14 @@
 
 - Superseded by DISPLAY-60HZ-NOTICE-003: v1.0.213 CI success; relocate manual 60 Hz recommendation for 60 FPS to existing stability advice card alongside Miracast and energy-saving exceptions, no duplicate label or automatic refresh control. New CI and visual check pending. No runtime changes; W06 acceptance unchanged.
 
+## STREAM-FPS-30-60-001 — WAITING_FOR_TEST
+
+- User requests only 30/60 FPS streaming; central supported-rate policy, legacy selection migration, negotiation/StreamSpec validation. Keep high physical-refresh handling and independent encoder hints. CI and both transports' 30/60 smoke pending, mixed versions require 30/60. See changelog.
+
+## CUSTOM-TUNING-UI-005 — WAITING_FOR_TEST
+
+- User-authorized one-unit tuning controls and contextual reset. Bitrate uses selected-resolution preset, other reset restores actual negotiated AUTO policy; manual Pacer 1–30 ms, existing age guards and automatic caps retained, audio adaptive bounds unchanged. CI/device A/B and UI check pending; previous diagnostic CI upstream Opus fetch failure. No performance PASS. See changelog.
+
 ## CUSTOM-TUNING-UI-004 — WAITING_FOR_TEST
 
 - Remove redundant shared next-connection notice at user request; retain compact cards, original settings behavior. CI and visual check pending. See changelog.

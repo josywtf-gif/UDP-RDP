@@ -243,7 +243,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val removed=ArrayList<DecodeUnit>(6);queue.drainTo(removed);removed.forEach{it.close()}
         }
         val period=1_000_000_000L/spec.fps
-        val budget=PipelineBudget(spec.fps)
+        val budget=PipelineBudget(spec.fps,pacerWaitMs*1_000_000L)
         val maxQueueAgeNs=if(legacy)period*3 else budget.decodeQueueNs
         val catchUpAgeNs=budget.catchUpNs
         val losses=AtomicInteger()
@@ -356,8 +356,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     val late=captureAge in 75_000L..2_000_000L || now-m.firstPacketNs>=budget.decodeQueueNs
                                     renderTiming.ready(now)
                                     pacer.updateRefreshRate(currentRefreshRate)
-                                    // One adaptive PTS/phase pacer, with up to one source frame
-                                    // of headroom inside the shared age budget. No extra queue.
+                                    // Existing PTS/phase pacer inside shared age budget.
+                                    // Explicit >17 ms permits up to two source periods.
                                     val paced=(balanced || gamingPace) && !compatibility && !runtimeFallback
                                     val available=budget.pacingBudget(captureAge,now-m.firstPacketNs)
                                     val gamePhase=(spec.isNativeUdp || spec.transport=="tcp") && spec.fps>=50 &&

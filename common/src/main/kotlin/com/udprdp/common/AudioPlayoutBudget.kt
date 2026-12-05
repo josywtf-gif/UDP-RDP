@@ -28,11 +28,11 @@ class AudioPlayoutBudget(requestedTargetMs:Int=ManualTuning.AUTO) {
         if(starved) {
             lastStarved=nowMs
             if(lastChange?.let{nowMs-it>=1000}!=false && targetFrames<MAX_TARGET) {
-                targetFrames+=240;lastChange=nowMs
+                targetFrames=minOf(MAX_TARGET,targetFrames+240);lastChange=nowMs
             }
         } else if(targetFrames>minimumTargetFrames && lastStarved?.let{nowMs-it>=15000}==true &&
             lastChange?.let{nowMs-it>=5000}!=false) {
-            targetFrames-=240;lastChange=nowMs
+            targetFrames=maxOf(minimumTargetFrames,targetFrames-240);lastChange=nowMs
         }
         return targetFrames
     }

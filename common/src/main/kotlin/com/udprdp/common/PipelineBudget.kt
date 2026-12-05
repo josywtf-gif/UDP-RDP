@@ -2,7 +2,7 @@ package com.udprdp.common
 
 /** Shared queue and playout limits. Unknown cross-device timestamps never
  * force a drop. The target excludes physical panel processing. */
-class PipelineBudget(fps:Int) {
+class PipelineBudget(fps:Int,maxPacingNs:Long=17_000_000L) {
     private val period=1_000_000_000L/fps.coerceIn(1,240)
     val sendQueueNs=(period*2).coerceIn(20_000_000L,45_000_000L)
     val keyQueueNs=(period*4).coerceIn(40_000_000L,120_000_000L)
@@ -42,9 +42,11 @@ class PipelineBudget(fps:Int) {
     fun decodeDeadline(assembledNs:Long,firstPacketNs:Long):Long =
         minOf(assembledNs+decodeQueueNs,firstPacketNs+deltaAgeNs)
     private val totalNs=(period*4).coerceIn(55_000_000L,100_000_000L)
+    private val pacingLimitNs=minOf(FramePacer.waitLimitNs(fps.coerceIn(1,240),maxPacingNs),
+        (if(maxPacingNs>FramePacer.DEFAULT_WAIT_MS*1_000_000L)period*2 else period)+333_334L)
     fun pacingBudget(captureAgeUs:Long,localAgeNs:Long):Long {
         val remainingLocal=(decodeQueueNs-localAgeNs).coerceAtLeast(0)
         val remainingTotal=if(captureAgeUs in 0..2_000_000L)(totalNs-captureAgeUs*1000).coerceAtLeast(0) else Long.MAX_VALUE
-        return minOf(period+333_334L,remainingLocal,remainingTotal,17_000_000L)
+        return minOf(pacingLimitNs,remainingLocal,remainingTotal)
     }
 }

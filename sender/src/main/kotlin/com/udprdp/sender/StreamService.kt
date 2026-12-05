@@ -184,7 +184,7 @@ class StreamService:Service() {
         val locked=lockedProfile
         val requested=i.getStringExtra("codec") ?: "video/avc"
         val resolution=StreamResolution.fromShortEdge(i.getIntExtra("shortEdge",1080))
-        val fps=locked?.mode?.fps ?: i.getIntExtra("fps",60)
+        val fps=StreamQualityPreset.normalizeFps(locked?.mode?.fps ?: i.getIntExtra("fps",60))
         val bitrate=locked?.bitrate ?: i.getIntExtra("bitrate",12_000_000).coerceIn(2_000_000,50_000_000)
         val ideal=resolution.dimensions(w,h)
         // Rotation already creates a new generation. Recheck the requested
@@ -578,7 +578,7 @@ class StreamService:Service() {
         val wantsHeadroom=i.getBooleanExtra("encoder_headroom",false)
         val nativeLow=i.getStringExtra("transport") in listOf("native","native_smooth") &&
             i.getBooleanExtra("low",true) && i.getBooleanExtra("realtime",true)
-        val preferredRate=if(wantsHeadroom)fps*2 else if(nativeLow || (usbSession && i.getBooleanExtra("low",true)))fps*3/2 else fps
+        val preferredRate=ManualTuning.preferredOperatingRate(fps,wantsHeadroom,nativeLow || (usbSession && i.getBooleanExtra("low",true)))
         val manualCap=ManualTuning.rate(i.getIntExtra("encoderCap",0),fps)
         val manualRate=ManualTuning.rate(i.getIntExtra("encoderRate",0),fps).takeIf { it==fps || (it>fps &&
             runCatching { vc.areSizeAndRateSupported(width,height,it.toDouble()) }.getOrDefault(false)) } ?: 0

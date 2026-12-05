@@ -12,17 +12,32 @@ class ManualTuningTest {
     }
     @Test fun ratesRespectRequestedFpsAndStep() {
         for(fps in listOf(30,60,90,120))for(value in -1..130) {
-            val expected=if(fps>=60 && value>=fps && value in 60..120 && value%5==0)value else 0
+            val expected=if(fps==60 && value in 60..120)value else 0
             assertEquals(expected,ManualTuning.rate(value,fps))
         }
     }
     @Test fun malformedOptionsKeepDefaults() {
-        assertEquals(0,ManualTuning.qp(23))
-        assertEquals(0,ManualTuning.audioTarget(17))
+        assertEquals(23,ManualTuning.qp(23))
+        assertEquals(0,ManualTuning.qp(33))
+        assertEquals(17,ManualTuning.audioTarget(17))
+        assertEquals(0,ManualTuning.audioTarget(41))
         assertEquals(0,ManualTuning.switchMode(1))
         assertEquals(-1,ManualTuning.switchMode(-1))
         assertEquals(-1,ManualTuning.qp(-1))
         assertEquals(24,ManualTuning.qp(24))
+    }
+    @Test fun numericArrowsAdvanceExactlyOneAndClamp() {
+        for(values in listOf((2..50).toList(),listOf(0)+ManualTuning.rates,listOf(0,-1)+ManualTuning.qpValues,listOf(0)+ManualTuning.audioTargets,(0..30).toList())) {
+            val positive=values.filter{it>0}
+            for(value in positive) {
+                assertEquals((value+1).coerceAtMost(positive.last()),ManualTuning.stepValue(values,value,positive.first(),1))
+                assertEquals((value-1).coerceAtLeast(positive.first()),ManualTuning.stepValue(values,value,positive.first(),-1))
+            }
+        }
+        assertEquals(71,ManualTuning.stepValue(listOf(0)+ManualTuning.rates,0,70,1))
+        assertEquals(69,ManualTuning.stepValue(listOf(0)+ManualTuning.rates,0,70,-1))
+        assertEquals(90,ManualTuning.preferredOperatingRate(60,false,true))
+        assertEquals(60,ManualTuning.preferredOperatingRate(60,false,false))
     }
     @Test fun audioFloorRespectsOriginalMaximumAndAdaptsBack() {
         assertEquals(1200,AudioPlayoutBudget().targetFrames)

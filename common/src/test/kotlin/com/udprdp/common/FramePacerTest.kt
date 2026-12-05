@@ -5,13 +5,13 @@ class FramePacerTest {
     @Test fun sessionCapDefaultsPreserveOldPolicyAndCustomIsBounded() {
         for(fps in listOf(30,60,90,120))for(gaming in listOf(false,true)) {
             val original=if(gaming && fps==60)14 else 17
-            for(value in listOf(Int.MIN_VALUE,-1,0,18,Int.MAX_VALUE))
+            for(value in listOf(Int.MIN_VALUE,-1,0,31,Int.MAX_VALUE))
                 assertEquals(original,FramePacer.resolveWaitMs(value,fps,gaming))
-            for(value in 1..17)assertEquals(value,FramePacer.resolveWaitMs(value,fps,gaming))
+            for(value in 1..30)assertEquals(value,FramePacer.resolveWaitMs(value,fps,gaming))
         }
     }
     @Test fun selectedCapsRespectAgeBudgetAndBypassWithoutChangingCadence() {
-        for(fps in listOf(30,60,90,120))for(ms in 1..17) {
+        for(fps in listOf(30,60,90,120))for(ms in 1..30) {
             val p=FramePacer(fps,60f,FramePacer.resolveWaitMs(ms,fps,true)*1_000_000L)
             repeat(80) { i ->
                 val pts=1_000_000L+i*(1_000_000L/fps)
@@ -25,6 +25,27 @@ class FramePacerTest {
             assertEquals(now,p.target(now,9_900_000L,0,true,late=true))
             assertEquals(now,p.target(now,9_900_001L,0,false))
         }
+    }
+    @Test fun extendedManualCapUsesExistingAgeBudgetAndAtMostTwoPeriods() {
+        for(fps in listOf(30,60,90,120)) {
+            val period=1_000_000_000L/fps
+            val limit=minOf(30_000_000L,2*period+333_334L)
+            val budget=PipelineBudget(fps,30_000_000L)
+            assertEquals(limit,budget.pacingBudget(-1,0))
+            assertEquals(1_000_000L,budget.pacingBudget(-1,budget.decodeQueueNs-1_000_000L))
+            assertEquals(0L,budget.pacingBudget(150_000,0))
+            assertEquals(minOf(17_000_000L,period+333_334L),PipelineBudget(fps).pacingBudget(-1,0))
+        }
+        val pacer=FramePacer(30,60f,30_000_000L)
+        var maximum=0L
+        repeat(160) { i ->
+            val pts=1_000_000L+i*33_333L
+            val now=pts*1000+12_000_000L+if(i%2==0)0L else 24_000_000L
+            val due=pacer.target(now,pts,0,true,remainingNs=30_000_000L)
+            assertTrue(due in now..now+30_000_000L)
+            maximum=maxOf(maximum,due-now)
+        }
+        assertTrue(maximum>17_000_000L)
     }
     @Test fun fourteenMillisecondGameCapDoesNotWaitForOutOfBudgetVsync() {
         val baseline=FramePacer(60,60f)
