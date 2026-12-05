@@ -287,3 +287,8 @@
 ## UI-ABOUT-DEVICES-001 — WAITING_FOR_TEST
 
 - User-authorized sender-only settings presentation: Telegram link in About, separate POCO F8 Pro / TCL 65P6K test-device card under recommendations. Existing UI helpers and link handler reused. CI and visual/link smoke-test pending; existing optimization gates unchanged. See changelog.
+
+
+## SIGNING-ROTATION-TEST-001 — WAITING_FOR_TEST
+
+- Isolated branch only: test secret-backed release signing and API 28+ proof-of-rotation, verify both APKs on API 29–35 and install over existing versions on actual phone/TV without uninstall. No production release or main changes until compatibility acceptance; see changelog. Do not merge test workflow as-is.

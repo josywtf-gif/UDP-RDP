@@ -1,18 +1,20 @@
 name: Build and release
 on:
   push:
-    branches: [main]
+    branches: [signing-rotation-test]
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 concurrency:
-  group: udprdp-release-main
+  group: udprdp-signing-rotation-test
   cancel-in-progress: false
 jobs:
   release:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -54,24 +56,58 @@ jobs:
         run: keytool -list -keystore signing/release-debug.jks -storepass android -alias androiddebugkey
       - name: Test protocol and build both APKs
         run: gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRelease --no-daemon -PversionCode="$GITHUB_RUN_NUMBER" -PversionName="1.0.$GITHUB_RUN_NUMBER"
-      - name: Prepare and verify APKs
+      - name: Rotate signing certificate and verify both APKs
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          umask 077
+          : "${KEYSTORE_BASE64:?Missing KEYSTORE_BASE64}"
+          : "${KEYSTORE_PASSWORD:?Missing KEYSTORE_PASSWORD}"
+          : "${KEY_ALIAS:?Missing KEY_ALIAS}"
+          : "${KEY_PASSWORD:?Missing KEY_PASSWORD}"
+          temp="$(mktemp -d "$RUNNER_TEMP/udprdp-signing.XXXXXX")"
+          trap 'rm -rf "$temp"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$temp/release.jks"
+          unset KEYSTORE_BASE64
+          signer="$ANDROID_HOME/build-tools/35.0.0/apksigner"
+          old="signing/release-debug.jks"
+          keytool -exportcert -keystore "$old" -storepass android -alias androiddebugkey -file "$temp/old.der"
+          keytool -exportcert -keystore "$temp/release.jks" -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" -file "$temp/new.der"
+          old_digest="$(sha256sum "$temp/old.der" | cut -d' ' -f1)"
+          new_digest="$(sha256sum "$temp/new.der" | cut -d' ' -f1)"
+          test "$old_digest" != "$new_digest"
           mkdir -p dist
-          cp sender/build/outputs/apk/release/sender-release.apk dist/UDP-RDP-sender.apk
-          cp receiver/build/outputs/apk/release/receiver-release.apk dist/UDP-RDP-receiver.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/UDP-RDP-sender.apk
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs dist/UDP-RDP-receiver.apk
+          "$signer" rotate --out "$temp/signing-lineage.bin" \
+            --old-signer --ks "$old" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --set-rollback false \
+            --new-signer --ks "$temp/release.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD
+          for module in sender receiver; do
+            input="$module/build/outputs/apk/release/$module-release.apk"
+            output="dist/UDP-RDP-$module.apk"
+            "$signer" verify --print-certs "$input" > "$temp/old-verify.txt"
+            grep -Fx "Signer #1 certificate SHA-256 digest: $old_digest" "$temp/old-verify.txt"
+            "$signer" sign --rotation-min-sdk-version 28 --lineage "$temp/signing-lineage.bin" \
+              --ks "$old" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android \
+              --next-signer --ks "$temp/release.jks" --ks-key-alias "$KEY_ALIAS" --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD \
+              --out "$output" "$input"
+            "$signer" verify --verbose --print-certs "$output"
+            for api in 29 30 31 32 33 34 35; do
+              "$signer" verify --min-sdk-version "$api" --max-sdk-version "$api" --print-certs "$output" > "$temp/verify.txt"
+              grep -Fx "Signer #1 certificate SHA-256 digest: $new_digest" "$temp/verify.txt"
+              echo "$module API $api: new certificate verified"
+            done
+          done
+          cp "$temp/signing-lineage.bin" dist/signing-lineage.bin
+          chmod 644 dist/*
       - uses: actions/upload-artifact@v4
         with:
-          name: UDP-RDP-APKs
-          path: dist/*.apk
-      - name: Publish GitHub release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="v1.0.$GITHUB_RUN_NUMBER"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.apk --clobber
-          else
-            gh release create "$tag" dist/*.apk --target "$GITHUB_SHA" --title "UDP-RDP 1.0.$GITHUB_RUN_NUMBER" --generate-notes
-          fi
+          name: UDP-RDP-signing-test
+          path: |
+            dist/*.apk
+            dist/signing-lineage.bin
+          if-no-files-found: error
+          retention-days: 7
