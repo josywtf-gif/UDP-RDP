@@ -223,6 +223,10 @@
 
 - Superseded by DISPLAY-60HZ-NOTICE-003: v1.0.213 CI success; relocate manual 60 Hz recommendation for 60 FPS to existing stability advice card alongside Miracast and energy-saving exceptions, no duplicate label or automatic refresh control. New CI and visual check pending. No runtime changes; W06 acceptance unchanged.
 
+## PRESET-BITRATE-001 — WAITING_FOR_TEST
+
+- v1.0.223 production/diagnostic CI success. User-authorized standard presets 6/10/14 Mbps, shared reset defaults, exact legacy standard tuple migration without custom preference changes. CI and device validation of displayed/applied bitrate pending; no performance PASS. See changelog.
+
 ## CUSTOM-TUNING-UI-008 — WAITING_FOR_TEST
 
 - v1.0.222 production/diagnostic CI success. Restore shared framed settingCard appearance for all six numeric sliders, matching switches; inner design and logic unchanged. CI and visual check pending. See changelog.

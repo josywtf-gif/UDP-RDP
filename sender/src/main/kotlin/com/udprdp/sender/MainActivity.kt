@@ -919,7 +919,7 @@ class MainActivity: Activity() {
         codec = spinner(video, "Аппаратный кодек", supported.map { if (it == "video/avc") "H.264 / AVC" else "H.265 / HEVC" }, "codec")
         resolution = spinner(video, "Разрешение", StreamResolution.entries.map{it.label}, "resolution", 1)
         fps = spinner(video, "Частота кадров", StreamQualityPreset.streamFps.map{it.toString()}, "fps", 1)
-        bitrate=tuningSlider(video,"Целевой битрейт","network","bitrate_v3",(2..50).toList(),initial=12,
+        bitrate=tuningSlider(video,"Целевой битрейт","network","bitrate_v3",(2..50).toList(),initial=defaultBitrate(),
             format={ "$it Мбит/с" },description=settingInfo("bitrate").first,
             resetValue=::defaultBitrate,stepReference=::defaultBitrate,changed=::refreshSummary)
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
@@ -1267,20 +1267,29 @@ class MainActivity: Activity() {
         save()
     }
     private fun migrateQualitySettings() {
-        if(prefs.getBoolean("fixed_presets_v1",false))return
-        val res=prefs.getInt("resolution",0)
-        val rate=prefs.getInt("fps",1)
-        val mbps=prefs.getInt("bitrate_v3",14)
-        val oldDefault=res==0 && rate==1 && mbps==14
-        val oldQuality=res==0 && rate==0 && mbps==18
-        val edit=prefs.edit().remove("preflight_auto_v1").remove("adaptive_native_v3")
-        val next=when {
-            !prefs.contains("resolution") || oldDefault -> StreamQualityPreset.BALANCE
-            oldQuality -> StreamQualityPreset.QUALITY
-            else -> null
+        if(!prefs.getBoolean("fixed_presets_v1",false)) {
+            val res=prefs.getInt("resolution",0)
+            val rate=prefs.getInt("fps",1)
+            val mbps=prefs.getInt("bitrate_v3",14)
+            val oldDefault=res==0 && rate==1 && mbps==14
+            val oldQuality=res==0 && rate==0 && mbps==18
+            val edit=prefs.edit().remove("preflight_auto_v1").remove("adaptive_native_v3")
+            val next=when {
+                !prefs.contains("resolution") || oldDefault -> StreamQualityPreset.BALANCE
+                oldQuality -> StreamQualityPreset.QUALITY
+                else -> null
+            }
+            if(next!=null)edit.putInt("resolution",next.resolutionIndex).putInt("fps",next.fpsIndex).putInt("bitrate_v3",next.mbps)
+            edit.putBoolean("fixed_presets_v1",true).apply()
         }
-        if(next!=null)edit.putInt("resolution",next.resolutionIndex).putInt("fps",next.fpsIndex).putInt("bitrate_v3",next.mbps)
-        edit.putBoolean("fixed_presets_v1",true).apply()
+        if(!prefs.getBoolean("preset_bitrates_v2",false)) {
+            val current=prefs.getInt("bitrate_v3",StreamQualityPreset.BALANCE.mbps)
+            val migrated=StreamQualityPreset.migrateBitrate(
+                prefs.getInt("resolution",StreamQualityPreset.BALANCE.resolutionIndex),
+                prefs.getInt("fps",StreamQualityPreset.BALANCE.fpsIndex),current,
+                prefs.getBoolean("custom_preset_selected",false))
+            prefs.edit().putInt("bitrate_v3",migrated).putBoolean("preset_bitrates_v2",true).apply()
+        }
     }
     private fun captureIntent():Intent =
         if(Build.VERSION.SDK_INT>=34) projection.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
