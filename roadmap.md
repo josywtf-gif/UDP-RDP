@@ -292,3 +292,7 @@
 ## SIGNING-ROTATION-PROD-001 — WAITING_FOR_TEST
 
 - Isolated v1.0.230 CI passed, user reports successful upgrade and explicitly authorizes production signing migration even if reinstall required. Main removes old private key, stores verified public lineage, builds unsigned and signs sender/receiver/diagnostics through one secret-backed script with pinned new certificate and verification on API29–35. New CI and hardware smoke pending; do not revert to obsolete signing identity. No performance gate changes. See changelog.
+
+## Local compatibility: RECEIVER-API26-001 — WAITING_FOR_TEST
+
+- User requests Android 8–9 compatibility without destabilizing the current apps. Keep normal sender/receiver and diagnostic builds at API 29 with existing signing lineage. Build a second receiver APK from the same sources with conditional API 26 for receiver/common, same permanent key with v2/v3 and no historical lineage; do not restore the retired key. Old API codec discovery, Wi-Fi lock and update APIs are guarded. No stream policy changes. CI requires API lint, both standard builds, native/Kotlin tests and signature verification for API 26–35 on the legacy APK. Physical installation, playback Wi-Fi/USB, audio and update on Mi Box plus standard regression remain pending; no optimization gate changes.

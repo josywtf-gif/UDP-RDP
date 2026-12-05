@@ -55,7 +55,7 @@
 
 ### Требования и рекомендации
 
-- Android 10+ на обоих устройствах; аппаратные кодеки, поддерживающие выбранный режим. Shizuku не требуется для обычной трансляции без подгонки разрешения.
+- Sender: Android 10+. Receiver: Android 10+ (обычный APK), Android 8–9 (отдельный `UDP-RDP-receiver-legacy.apk` из тех же исходников). Требуются аппаратные кодеки, поддерживающие выбранный режим. Совместимость старых прошивок зависит от устройства и требует практической проверки. Shizuku не требуется для обычной трансляции без подгонки разрешения.
 - Для USB необходим доступный USB Host на приёмнике и доверенная ADB-авторизация. После использования отладку можно отключить.
 - Для 60 FPS рекомендуется заранее установить 60 Гц на смартфоне. На ТВ при необходимости отключите Miracast / беспроводной дисплей, а на обоих устройствах — ограничения энергосбережения для приложения.
 - Используйте доверенную локальную сеть без изоляции клиентов: протокол не шифруется и не аутентифицируется. Защищённое видео и аудио могут быть недоступны для захвата.
@@ -116,7 +116,7 @@ Experimental settings depend on hardware support. Standard presets use automatic
 
 ### Requirements and recommendations
 
-- Android 10+ on both devices; hardware codecs supporting the selected mode. Shizuku is not required for ordinary streaming without display fitting.
+- Sender: Android 10+. Receiver: Android 10+ (standard APK), Android 8–9 (separate `UDP-RDP-receiver-legacy.apk` built from the same sources). Hardware codecs must support the selected mode. Older firmware compatibility requires device testing. Shizuku is not required for ordinary streaming without display fitting.
 - USB requires accessible USB Host support on the receiver and trusted ADB authorization. USB debugging can be disabled afterwards.
 - For 60 FPS, set the phone display to 60 Hz before streaming. If necessary, disable Miracast / wireless display on the TV and exempt the app from battery restrictions on both devices.
 - Use a trusted local network without client isolation: the protocol is unencrypted and unauthenticated. Protected video and audio may not be capturable.
@@ -139,6 +139,8 @@ gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRel
 Начиная с перехода после v1.0.229 официальные APK подписываются постоянным закрытым Release-ключом из GitHub Actions Secrets. Локальная Gradle-сборка создаёт неподписанные APK; CI подписывает их через `signing/sign-apks.sh` и проверяет отпечаток сертификата. Публичная цепочка сертификатов сохраняет совместимость обновления со старыми версиями, где это поддерживается Android; при отказе установки потребуется переустановка с потерей локальных настроек. Старые APK подписаны опубликованным ключом и не подтверждают подлинность. Устанавливайте APK только из официальных релизов.
 
 After v1.0.229, official APKs use a permanent private release key stored in GitHub Actions Secrets. Local Gradle builds produce unsigned APKs; CI signs them using `signing/sign-apks.sh` and verifies the certificate fingerprint. A public certificate lineage supports upgrades from older versions where Android permits; if an upgrade fails, reinstalling will reset local settings. Older APKs were signed with a public key and do not establish authenticity. Install only from official releases.
+
+The Android 8–9 receiver uses the same permanent certificate with v2/v3 signatures, without the old signing lineage. Use the standard receiver on Android 10+ to retain the existing upgrade path. / Ресивер Android 8–9 подписан тем же постоянным ключом по v2/v3 без старой цепочки; для Android 10+ используйте обычный APK.
 
 Release certificate SHA-256: `40c7e484d880478940eb5e47c75ba4e022b43a7a1d444172d0c6423f5d4d27f1`.
 
