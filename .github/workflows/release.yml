@@ -68,14 +68,9 @@ jobs:
           gradle -PlegacyReceiver=true :common:testReleaseUnitTest :common:lintRelease :receiver:lintRelease :receiver:assembleRelease --no-daemon -PversionCode="$GITHUB_RUN_NUMBER" -PversionName="1.0.$GITHUB_RUN_NUMBER"
           aapt="$ANDROID_HOME/build-tools/35.0.0/aapt"
           "$aapt" dump badging receiver/build/outputs/apk/release/receiver-release-unsigned.apk > /tmp/legacy-receiver-badging.txt
-          grep -F "package: name='com.udprdp.receiver'" /tmp/legacy-receiver-badging.txt
+          grep -F "package: name='com.udprdp.receiver.legacy'" /tmp/legacy-receiver-badging.txt
           grep -Fx "sdkVersion:'26'" /tmp/legacy-receiver-badging.txt
-      - name: Sign and verify Android 8–9 receiver
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+      - name: Sign and verify Android 8–9 receiver (public legacy debug key)
         run: |
           bash signing/sign-apks.sh --legacy-receiver \
             receiver/build/outputs/apk/release/receiver-release-unsigned.apk dist/UDP-RDP-receiver-legacy.apk

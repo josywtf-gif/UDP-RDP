@@ -2,6 +2,8 @@
 
 [Русский](#русский) · [English](#english) · [Скачать / Download APK](https://github.com/josywtf-gif/UDP-RTP/releases/latest)
 
+**Android 8–9 (ниже Android 10 / below Android 10): [Receiver Legacy — последняя версия / latest APK](https://github.com/josywtf-gif/UDP-RTP/releases/latest/download/UDP-RDP-receiver-legacy.apk).** Android 7 и ниже / Android 7 and earlier: not supported.
+
 ## Русский
 
 **UDP-RDP** — локальная трансляция экрана и игрового звука с Android-смартфона на Android TV, ТВ-приставку или другое Android-устройство. Основной сценарий — игры на большом экране с минимальной задержкой. Интернет для самой трансляции не требуется.
@@ -45,9 +47,9 @@
 
 ### Установка и подключение
 
-1. Скачайте оба APK из [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
-2. Установите **UDP-RDP** на смартфон, **UDP-RDP Receiver** — на принимающее устройство. Используйте одинаковые версии.
-3. Откройте приёмник и отправитель.
+1. На смартфон (Android 10+) установите [UDP-RDP Sender](https://github.com/josywtf-gif/UDP-RTP/releases/latest/download/UDP-RDP-sender.apk).
+2. На ТВ или приставку установите подходящий ресивер: [Receiver для Android 10+](https://github.com/josywtf-gif/UDP-RTP/releases/latest/download/UDP-RDP-receiver.apk) или [Receiver Legacy для Android 8–9 (ниже Android 10)](https://github.com/josywtf-gif/UDP-RTP/releases/latest/download/UDP-RDP-receiver-legacy.apk). Android 7 и ниже не поддерживается.
+3. Откройте приёмник и отправитель. Все ссылки ведут на APK последнего релиза; Legacy выпускается и обновляется одновременно с обычными APK.
 
 **Wi-Fi:** подключите устройства к одной сети или подключите ТВ к точке доступа смартфона. Выберите Wi-Fi в настройках отправителя, дождитесь обнаружения приёмника, нажмите «Старт» и разрешите захват экрана.
 
@@ -106,9 +108,9 @@ Experimental settings depend on hardware support. Standard presets use automatic
 
 ### Installation and connection
 
-1. Download both APKs from [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
-2. Install **UDP-RDP** on the phone and **UDP-RDP Receiver** on the receiving device. Use matching versions.
-3. Open both applications.
+1. On the phone (Android 10+), install [UDP-RDP Sender](https://github.com/josywtf-gif/UDP-RTP/releases/latest/download/UDP-RDP-sender.apk).
+2. On the TV or TV box, install [Receiver for Android 10+](https://github.com/josywtf-gif/UDP-RTP/releases/latest/download/UDP-RDP-receiver.apk) or [Receiver Legacy for Android 8–9 (below Android 10)](https://github.com/josywtf-gif/UDP-RTP/releases/latest/download/UDP-RDP-receiver-legacy.apk). Android 7 and earlier are not supported.
+3. Open both applications. These permanent links point to the latest release; Legacy is released and updated alongside both standard APKs.
 
 **Wi-Fi:** connect both devices to the same network or connect the TV to the phone's hotspot. Select Wi-Fi in the sender settings, wait for the receiver to appear, start streaming and grant screen capture permission.
 
@@ -136,11 +138,11 @@ gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRel
 - `receiver` — Android/TV playback / приёмник.
 - `common` — native transport, FEC and shared logic / транспорт и общая логика.
 
-Начиная с перехода после v1.0.229 официальные APK подписываются постоянным закрытым Release-ключом из GitHub Actions Secrets. Локальная Gradle-сборка создаёт неподписанные APK; CI подписывает их через `signing/sign-apks.sh` и проверяет отпечаток сертификата. Публичная цепочка сертификатов сохраняет совместимость обновления со старыми версиями, где это поддерживается Android; при отказе установки потребуется переустановка с потерей локальных настроек. Старые APK подписаны опубликованным ключом и не подтверждают подлинность. Устанавливайте APK только из официальных релизов.
+Начиная с перехода после v1.0.229 обычные APK (Sender и Receiver) подписываются постоянным закрытым Release-ключом из GitHub Actions Secrets. Локальная Gradle-сборка создаёт неподписанные APK; CI подписывает их через `signing/sign-apks.sh` и проверяет отпечаток сертификата. Публичная цепочка сертификатов сохраняет совместимость обновления со старыми версиями, где это поддерживается Android; при отказе установки потребуется переустановка с потерей локальных настроек. Старые APK подписаны опубликованным ключом и не подтверждают подлинность. Устанавливайте APK только из официальных релизов.
 
-After v1.0.229, official APKs use a permanent private release key stored in GitHub Actions Secrets. Local Gradle builds produce unsigned APKs; CI signs them using `signing/sign-apks.sh` and verifies the certificate fingerprint. A public certificate lineage supports upgrades from older versions where Android permits; if an upgrade fails, reinstalling will reset local settings. Older APKs were signed with a public key and do not establish authenticity. Install only from official releases.
+After v1.0.229, standard Sender and Receiver APKs use a permanent private release key stored in GitHub Actions Secrets. Local Gradle builds produce unsigned APKs; CI signs them using `signing/sign-apks.sh` and verifies the certificate fingerprint. A public certificate lineage supports upgrades from older versions where Android permits; if an upgrade fails, reinstalling will reset local settings. Older APKs were signed with a public key and do not establish authenticity. Install only from official releases.
 
-The Android 8–9 receiver uses the same permanent certificate with v2/v3 signatures, without the old signing lineage. Use the standard receiver on Android 10+ to retain the existing upgrade path. / Ресивер Android 8–9 подписан тем же постоянным ключом по v2/v3 без старой цепочки; для Android 10+ используйте обычный APK.
+The Android 8–9 receiver has a separate package ID (`com.udprdp.receiver.legacy`) and a permanent **public debug key** in `signing/legacy-debug.jks` (v2/v3). It is released with the same version as both regular APKs and checks for its own legacy asset. The public key allows third parties to sign updates: install only official GitHub assets. Use the standard receiver on Android 10+; do not run both receivers at once. / Ресивер Android 8–9 имеет отдельный пакет `com.udprdp.receiver.legacy`, постоянный открытый debug-ключ v2/v3, общую версию релиза и обновление своего APK. Открытая подпись не подтверждает подлинность: скачивайте только официальные релизы. На Android 10+ используйте обычный ресивер; не запускайте два ресивера одновременно.
 
 Release certificate SHA-256: `40c7e484d880478940eb5e47c75ba4e022b43a7a1d444172d0c6423f5d4d27f1`.
 

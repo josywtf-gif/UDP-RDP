@@ -55,11 +55,14 @@ object CodecNegotiation {
             !n.startsWith("c2.android.") && !n.startsWith("c2.google.") &&
             !n.startsWith("c2.ffmpeg.") && !n.startsWith("omx.pv.")
     }
+    fun isHardware(info:MediaCodecInfo):Boolean =
+        if(Build.VERSION.SDK_INT>=29)info.isHardwareAccelerated && !info.isSoftwareOnly else legacyHardwareName(info.name)
+    fun canonicalName(info:MediaCodecInfo):String =
+        if(Build.VERSION.SDK_INT>=29)info.canonicalName else info.name
     fun hardware(encoder:Boolean):List<MediaCodecInfo> =
         MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter {
-            it.isEncoder==encoder && if(Build.VERSION.SDK_INT>=29)
-                it.isHardwareAccelerated && !it.isSoftwareOnly else legacyHardwareName(it.name)
-        }.distinctBy { if(Build.VERSION.SDK_INT>=29)it.canonicalName else it.name }
+            it.isEncoder==encoder && isHardware(it)
+        }.distinctBy { canonicalName(it) }
     fun supports(info:MediaCodecInfo,mode:VideoMode):Boolean = runCatching {
         info.supportedTypes.any { it.equals(mode.mime,true) } &&
             info.getCapabilitiesForType(mode.mime).videoCapabilities.areSizeAndRateSupported(mode.width,mode.height,mode.fps.toDouble())

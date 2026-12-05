@@ -6,7 +6,8 @@ android {
     namespace = "com.udprdp.receiver"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.udprdp.receiver"
+        applicationId = if (providers.gradleProperty("legacyReceiver").orNull == "true") "com.udprdp.receiver.legacy" else "com.udprdp.receiver"
+        manifestPlaceholders["receiverLabel"] = if (providers.gradleProperty("legacyReceiver").orNull == "true") "UDP-RDP Receiver Legacy" else "UDP-RDP Receiver"
         minSdk = if (providers.gradleProperty("legacyReceiver").orNull == "true") 26 else 29
         targetSdk = 35
         versionCode = providers.gradleProperty("versionCode").orElse("1").get().toInt()

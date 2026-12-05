@@ -247,7 +247,7 @@ class MainActivity:Activity() {
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        updater=Updater(this,if(Build.VERSION.SDK_INT<29)"UDP-RDP-receiver-legacy.apk" else "UDP-RDP-receiver.apk")
+        updater=Updater(this,if(packageName=="com.udprdp.receiver.legacy")"UDP-RDP-receiver-legacy.apk" else "UDP-RDP-receiver.apk")
         showHome()
     }
     override fun onStart() {
