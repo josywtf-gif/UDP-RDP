@@ -26,6 +26,11 @@ class ManualTuningTest {
         assertEquals(-1,ManualTuning.qp(-1))
         assertEquals(24,ManualTuning.qp(24))
     }
+    @Test fun vendorQpRequiresExplicitValidRequestAndAdvertisedSupport() {
+        for(value in -2..34)for(standard in listOf(false,true))for(vendor in listOf(false,true)) {
+            assertEquals(value in 18..32 && !standard && vendor,ManualTuning.useVendorQp(value,standard,vendor))
+        }
+    }
     @Test fun autoDisplayUsesNumericDefaultWithoutConvertingRequestToManual() {
         for(fps in listOf(30,60))for(gaming in listOf(false,true)) {
             val auto=ManualTuning.AUTO
