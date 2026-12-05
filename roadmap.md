@@ -223,6 +223,10 @@
 
 - Superseded by DISPLAY-60HZ-NOTICE-003: v1.0.213 CI success; relocate manual 60 Hz recommendation for 60 FPS to existing stability advice card alongside Miracast and energy-saving exceptions, no duplicate label or automatic refresh control. New CI and visual check pending. No runtime changes; W06 acceptance unchanged.
 
+## CUSTOM-TUNING-UI-006 — WAITING_FOR_TEST
+
+- v1.0.220 production/diagnostic CI success. Apply user-approved reference design to existing shared six-slider component only. Native SeekBar, reset/arrows and all tuning logic retained. CI and visual/touch check pending; no new performance trial. See changelog.
+
 ## STREAM-FPS-30-60-001 — WAITING_FOR_TEST
 
 - User requests only 30/60 FPS streaming; central supported-rate policy, legacy selection migration, negotiation/StreamSpec validation. Keep high physical-refresh handling and independent encoder hints. CI and both transports' 30/60 smoke pending, mixed versions require 30/60. See changelog.

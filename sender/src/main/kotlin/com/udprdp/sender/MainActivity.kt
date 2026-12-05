@@ -19,7 +19,9 @@ import android.animation.ValueAnimator
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.Gravity
 import android.view.MotionEvent
+import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.StateListDrawable
 import android.view.View
@@ -449,9 +451,26 @@ class MainActivity: Activity() {
     private fun tuningSlider(root:LinearLayout,title:String,kind:String,id:String,values:List<Int>,initial:Int=0,
         format:(Int)->String,description:String,resetValue:()->Int={ManualTuning.AUTO},
         stepReference:()->Int={values.first { it>0 }},changed:()->Unit={}):SeekBar {
-        val card=settingCard()
-        val heading=settingHeading(title,"",kind)
-        val value=label("",14f,brightAccent,true).apply { gravity=Gravity.CENTER }
+        // All six numerical settings share the same reference-card layout.
+        val card=settingCard().apply {
+            background=shape(panelColor,20)
+            setPadding(dp(12),dp(10),dp(12),dp(12))
+        }
+        val heading=line()
+        val symbol=when(kind) {
+            "speed" -> R.drawable.tuning_gauge
+            "network" -> R.drawable.tuning_network
+            "frames" -> R.drawable.tuning_frames
+            "audio" -> R.drawable.tuning_audio
+            else -> R.drawable.tuning_chip
+        }
+        heading.addView(ImageView(this).apply {
+            setImageResource(symbol);setColorFilter(brightAccent)
+            scaleType=ImageView.ScaleType.CENTER_INSIDE
+            importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        },LinearLayout.LayoutParams(dp(24),dp(24)).apply { rightMargin=dp(8) })
+        heading.addView(label(title,15f,Color.WHITE,true),LinearLayout.LayoutParams(0,-2,1f))
+        val value=label("",20f,brightAccent,true).apply { gravity=Gravity.CENTER }
         val control=SeekBar(this).apply {
             max=values.lastIndex
             keyProgressIncrement=1
@@ -476,14 +495,17 @@ class MainActivity: Activity() {
                 prefs.edit().putInt(id,next).apply()
             }
         }
-        fun icon(icon:Int,description:String,action:()->Unit)=Ui.iconButton(this,icon,description,action).apply {
-            setPadding(dp(9),dp(9),dp(9),dp(9))
-            setColorFilter(brightAccent)
-            background=shape(fieldColor,20,borderColor)
+        val controlOutline=Color.rgb(80,89,84)
+        fun icon(icon:Int,description:String,reset:Boolean=false,action:()->Unit)=Ui.iconButton(this,icon,description,action).apply {
+            setPadding(dp(10),dp(10),dp(10),dp(10))
+            setColorFilter(if(reset)brightAccent else mutedColor)
+            background=if(reset)shape(Color.rgb(42,56,48),24) else shape(Color.TRANSPARENT,24,controlOutline)
+            foreground=pressOverlay(24)
         }
-        val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title) { setValue(resetValue()) }
-        heading.addView(reset,LinearLayout.LayoutParams(dp(40),dp(40)).apply { leftMargin=dp(6) })
+        val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title,reset=true) { setValue(resetValue()) }
+        heading.addView(reset,LinearLayout.LayoutParams(dp(38),dp(38)).apply { leftMargin=dp(6) })
         card.full(heading)
+        card.space(6);card.full(value);card.space(6)
         val adjustments=line()
         val minus=icon(com.udprdp.common.R.drawable.ui_chevron,"Уменьшить: "+title) {
             setValue(ManualTuning.stepValue(values,values[control.progress],stepReference(),-1))
@@ -491,15 +513,43 @@ class MainActivity: Activity() {
         val plus=icon(com.udprdp.common.R.drawable.ui_chevron,"Увеличить: "+title) {
             setValue(ManualTuning.stepValue(values,values[control.progress],stepReference(),1))
         }.apply { rotation=-90f }
-        adjustments.addView(minus,LinearLayout.LayoutParams(dp(40),dp(40)))
-        val center=stack().apply { full(value);full(control) }
-        adjustments.addView(center,LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(4);rightMargin=dp(4) })
-        adjustments.addView(plus,LinearLayout.LayoutParams(dp(40),dp(40)))
-        control.progressTintList=ColorStateList.valueOf(accentColor)
-        control.thumbTintList=ColorStateList.valueOf(brightAccent)
+
+        // Keep the native SeekBar (touch, keyboard, accessibility and existing
+        // progress listener), replacing only its track and thumb drawables.
+        val track=LayerDrawable(arrayOf(
+            shape(Color.rgb(52,63,57),2),
+            ClipDrawable(shape(Color.rgb(239,243,240),2),Gravity.START,ClipDrawable.HORIZONTAL)
+        )).apply {
+            setId(0,android.R.id.background)
+            setId(1,android.R.id.progress)
+            for(index in 0..1) {
+                setLayerHeight(index,dp(4))
+                setLayerGravity(index,Gravity.FILL_HORIZONTAL or Gravity.CENTER_VERTICAL)
+            }
+        }
+        fun knob(outline:Int)=GradientDrawable().apply {
+            shape=GradientDrawable.OVAL
+            setColor(Color.BLACK);setSize(dp(22),dp(22));setStroke(dp(1),outline)
+        }
+        control.apply {
+            background=null
+            progressTintList=null;progressBackgroundTintList=null
+            secondaryProgressTintList=null;thumbTintList=null
+            progressDrawable=track
+            thumb=StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed),knob(brightAccent))
+                addState(intArrayOf(android.R.attr.state_focused),knob(brightAccent))
+                addState(intArrayOf(),knob(controlOutline))
+            }
+            thumbOffset=dp(11);splitTrack=false
+            setPadding(dp(12),0,dp(12),0)
+        }
+        adjustments.addView(minus,LinearLayout.LayoutParams(dp(44),dp(44)))
+        adjustments.addView(control,LinearLayout.LayoutParams(0,dp(44),1f).apply { leftMargin=dp(3);rightMargin=dp(3) })
+        adjustments.addView(plus,LinearLayout.LayoutParams(dp(44),dp(44)))
         card.full(adjustments)
-        card.full(label(description,12f,mutedColor))
-        card.foreground=pressOverlay(16);mirrorControlPress(card,control)
+        card.space(8);card.full(label(description,12f,mutedColor))
+        card.foreground=pressOverlay(20);mirrorControlPress(card,control)
         root.full(card);root.space(8)
         return control
     }
