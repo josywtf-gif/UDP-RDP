@@ -1,5 +1,5 @@
 <resources>
-    <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
+    <style name="AppThemeBase" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowBackground">#080B0A</item>
         <item name="android:colorBackground">#080B0A</item>
@@ -11,9 +11,9 @@
         <item name="android:navigationBarColor">#080B0A</item>
         <item name="android:statusBarColor">#080B0A</item>
         <item name="android:windowLightStatusBar">false</item>
-        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:alertDialogTheme">@style/UdpDialogTheme</item>
     </style>
+    <style name="AppTheme" parent="@style/AppThemeBase"/>
     <style name="UdpDialogTheme" parent="android:style/Theme.Material.Dialog.Alert">
         <item name="android:fontFamily">sans</item>
         <item name="android:colorBackground">#1B201E</item>
