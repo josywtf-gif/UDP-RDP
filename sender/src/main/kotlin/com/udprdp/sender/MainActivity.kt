@@ -57,6 +57,8 @@ class MainActivity: Activity() {
     private lateinit var realtime: Switch
     private lateinit var encoderCap: SeekBar
     private lateinit var encoderRate: SeekBar
+    private lateinit var normalDeltaPacing: SeekBar
+    private lateinit var largeDeltaPacing: SeekBar
     private lateinit var vendorLatency: Switch
     private lateinit var tvPhase: Switch
     private lateinit var audioTarget: SeekBar
@@ -958,7 +960,7 @@ class MainActivity: Activity() {
         // Do not carry an old XOR or forced Smooth preference into the new engine.
         transport = spinner(network, "Транспорт для диагностики", listOf("Адаптивный RTP / UDP (обычный режим)", "TCP (тест)"), "transport_v4")
         videoQos = toggle(network, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
-        val experimental=section(options,"Экспериментально","Тонкая настройка кодера, кадров и звука")
+        val experimental=section(options,"Экспериментально","Тонкая настройка кодера, кадров, сети и звука")
         val rateValues=listOf(ManualTuning.AUTO)+ManualTuning.rates
         fun rateLabel(value:Int)="$value FPS"
         val previousRate=if(prefs.getBoolean("encoder_headroom_v71",false))120 else 0
@@ -975,6 +977,15 @@ class MainActivity: Activity() {
         vendorLatency=toggle(experimental,"Vendor Low Latency","custom_vendor_latency",true,manualMode=true)
         // Removed manual QP: discard obsolete overrides, retain the original automatic codec policy.
         prefs.edit().remove("custom_encoder_qp").remove("qp_guard_v3").apply()
+
+        val deltaRates=listOf(ManualTuning.AUTO)+ManualTuning.deltaPacingRates
+        val deltaEnabled={ !isUsb && transport.selectedItemPosition==0 }
+        normalDeltaPacing=tuningSlider(experimental,"Отправка обычных P-кадров","network","custom_normal_delta_mbps",deltaRates,
+            format={ "$it Мбит/с" },description="Целевая скорость RTP для кадров меньше 128 КиБ. Выше — быстрее отправка, но возможны сетевые потери. При перегрузке действует авто.",
+            stepReference={ ManualTuning.deltaPacingReference(bitrate.progress+2,false) },manualEnabled=deltaEnabled,estimatedDefault=true)
+        largeDeltaPacing=tuningSlider(experimental,"Отправка крупных P-кадров","network","custom_large_delta_mbps",deltaRates,
+            format={ "$it Мбит/с" },description="Целевая скорость RTP для кадров от 128 КиБ. Выше — меньше очередь, но возможны потери. Сеть и дедлайн ограничивают скорость.",
+            stepReference={ ManualTuning.deltaPacingReference(bitrate.progress+2,true) },manualEnabled=deltaEnabled,estimatedDefault=true)
 
         tvPacerWait=tuningSlider(experimental,"Ожидание Frame Pacer","speed","custom_tv_pacer_wait_ms",(0..FramePacer.MAX_WAIT_MS).toList(),
             format={ "$it мс" },
@@ -1358,6 +1369,8 @@ class MainActivity: Activity() {
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",asyncEncoder.isChecked)
             .putExtra("encoderCap",customTuning(encoderCap))
             .putExtra("encoderRate",customTuning(encoderRate))
+            .putExtra("normalDeltaMbps",customTuning(normalDeltaPacing))
+            .putExtra("largeDeltaMbps",customTuning(largeDeltaPacing))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
             .putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)

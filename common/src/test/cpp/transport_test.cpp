@@ -588,6 +588,21 @@ int main(){
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
     partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
+    // Independent fast-path normal/large delta targets.
+    assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES-1,10000000,0,0)==0);
+    assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES,10000000,0,0)==50);
+    assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES,14000000,0,0)==60);
+    assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES,25000000,0,0)==0);
+    assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES-1,10000000,35,55)==35);
+    assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES,10000000,35,55)==55);
+    assert(deltaPacingTargetMbps(true,false,LARGE_DELTA_BYTES,10000000,35,55)==0);
+    assert(deltaPacingTargetMbps(false,true,LARGE_DELTA_BYTES,10000000,35,55)==0);
+    assert(boundedPacingRate(40000000,200000,10000000,false,false,35)==35000000);
+    assert(boundedPacingRate(120000000,1500000,10000000,false,false,50)==50000000);
+    assert(boundedPacingRate(120000000,1500000,10000000,false,false,12)==46875000);
+    assert(boundedPacingRate(120000000,1500000,10000000,false,false,120)==80000000);
+    assert(boundedPacingRate(40000000,200000,10000000,false,true,55)==boundedPacingRate(40000000,200000,10000000,false,true));
+    assert(boundedPacingRate(40000000,200000,10000000,true,false,55)==boundedPacingRate(40000000,200000,10000000,true,false));
     assert(boundedPacingRate(40000000,200000,4000000,false,true)==12000000);
     assert(boundedPacingRate(160000000,3200000,4000000,true,true)<=36000000);
     // Preserve ordinary preset behavior, but a 50 Mbps source plus parity

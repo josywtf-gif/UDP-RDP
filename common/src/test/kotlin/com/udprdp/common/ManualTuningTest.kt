@@ -16,6 +16,17 @@ class ManualTuningTest {
             assertEquals(expected,ManualTuning.rate(value,fps))
         }
     }
+    @Test fun deltaPacingTargetsRespectBoundsAndAutoReferences() {
+        for(value in -1..130)assertEquals(if(value in 12..120)value else 0,ManualTuning.deltaPacing(value))
+        assertEquals(30,ManualTuning.deltaPacingReference(10,false))
+        assertEquals(50,ManualTuning.deltaPacingReference(10,true))
+        assertEquals(18,ManualTuning.deltaPacingReference(6,false))
+        assertEquals(30,ManualTuning.deltaPacingReference(6,true))
+        assertEquals(60,ManualTuning.deltaPacingReference(14,true))
+        assertEquals(100,ManualTuning.deltaPacingReference(50,true))
+        assertEquals(51,ManualTuning.stepValue(listOf(0)+ManualTuning.deltaPacingRates,0,50,1))
+        assertEquals(0,ManualTuning.forPreset(false,55))
+    }
     @Test fun malformedOptionsKeepDefaults() {
         assertEquals(17,ManualTuning.audioTarget(17))
         assertEquals(0,ManualTuning.audioTarget(41))

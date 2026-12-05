@@ -278,3 +278,7 @@
 ## QP-MANUAL-REMOVE-001 — WAITING_FOR_TEST
 
 - User explicitly authorizes rollback of 5a8a198dc82c3cc652aa1778ad8f947b8f274102 and removal of manual QP slider. Restore v1.0.224 automatic standard capability-gated policy (24 only if advertised, unchanged fallback); remove manual overrides, vendor path, associated tests and RU/EN README entries. Keep diagnostic effective QP flags and legacy internal qpGuard compatibility. No other tuning, transport, queues, audio, receiver or presets changes. CI and same-game Wi-Fi/USB smoke pending. v1.0.225 QP was AUTO/not configured, regression causality not established; large IDR recovery remains a separate unresolved issue. See changelog.
+
+## RTP-DELTA-PACING-001 — WAITING_FOR_TEST
+
+- User-authorized Wi-Fi P-frame pacing trial on v1.0.227 baseline: existing native fast path, separate normal/large (128 KiB) custom targets, integer 12–120 Mbps or AUTO. Ordinary AUTO unchanged, typical large AUTO 5x selected bitrate up to 60 Mbps, pressure/slow cadence and deadlines retain priority. No new queue, protocol, encoder, FEC, IDR or TCP change. New CI, settings reset/persistence and same-scene hardware A/B required. Compare AUTO and one-factor manual settings against 1.0.227; monitor losses, queue ages, IDR/recovery, FPS, latency and audio; 30 FPS/USB regression smoke. No performance PASS until verified. See changelog.

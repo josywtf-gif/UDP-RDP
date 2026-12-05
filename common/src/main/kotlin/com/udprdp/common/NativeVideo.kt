@@ -8,10 +8,10 @@ import java.nio.ByteBuffer
 /** Each handle belongs exclusively to its network worker. No JNI call can race close(). */
 class NativeVideo private constructor(private var handle: Long) : AutoCloseable {
     private val metadata=LongArray(5)
-    private val stats=LongArray(40)
+    private val stats=LongArray(44)
     companion object {
         init { System.loadLibrary("udprdp_native") }
-        @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?): Long
+        @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?, normalDeltaMbps:Int, largeDeltaMbps:Int): Long
         @JvmStatic private external fun pinNative(fd: Int, iface: String): Boolean
         fun pinInterface(socket: DatagramSocket, iface: String): Boolean = runCatching {
             ParcelFileDescriptor.fromDatagramSocket(socket).use { pinNative(it.fd,iface) }
@@ -25,9 +25,9 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun feedbackNative(handle:Long):Long
         @JvmStatic private external fun cancelNative(handle: Long)
         @JvmStatic private external fun closeNative(handle: Long)
-        fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false, route:LocalRoute?=null): NativeVideo {
+        fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false, route:LocalRoute?=null, normalDeltaMbps:Int=0, largeDeltaMbps:Int=0): NativeVideo {
             check(route==null || route.valid(host)) { "Сетевой интерфейс недоступен или конфликт маршрутов" }
-            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",route?.local?.address,route?.takeIf { it.pinned }?.interfaceName)
+            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",route?.local?.address,route?.takeIf { it.pinned }?.interfaceName,ManualTuning.deltaPacing(normalDeltaMbps),ManualTuning.deltaPacing(largeDeltaMbps))
             check(h != 0L) { "Не удалось открыть видеотранспорт " + spec.transport }
             return NativeVideo(h)
         }

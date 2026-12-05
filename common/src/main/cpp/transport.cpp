@@ -60,7 +60,7 @@ size_t parityBytes(size_t total,int groupStart){
     return std::min(rs::SHARD,total-size_t(groupStart)*rs::SHARD);
 }
 // Bound bursts by actual codec rate, with explicit room for a large recovery AU.
-int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle){
+int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle,int deltaTargetMbps=0){
     const int64_t base=std::max<int64_t>(1,bitrate);
     // The encoder target excludes RTP/FEC overhead. A fixed 60 Mbps delta
     // cap cannot carry a 50 Mbps stream with 30% parity even before headers.
@@ -71,11 +71,24 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
     const int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
                                 std::clamp<int64_t>(base*12/5,80000000,120000000);
     const int64_t burstRate=base<=16000000 && !(key&&!gentle) ? base*(gentle?5:6)/2 : base*(gentle?3:4);
-    const int64_t cap=std::clamp<int64_t>(burstRate,12000000,std::min(softLimit,hardLimit));
+    int64_t cap=std::clamp<int64_t>(burstRate,12000000,std::min(softLimit,hardLimit));
+    // Delta targets apply only to the fast path; keep all existing safety bounds.
+    if(!key&&!gentle&&deltaTargetMbps>=12&&deltaTargetMbps<=120){
+        cap=std::min<int64_t>(hardLimit,int64_t(deltaTargetMbps)*1000000);
+        desired=cap;
+    }
     // Keep margin for FEC computation and system calls before the hard deadline.
     const int64_t deadlineFloor=wireBits*1000/(key?90:32);
     return std::max<int64_t>(1,std::min(hardLimit,
         std::max(deadlineFloor,std::min(desired,cap))));
+}
+// Same threshold as the existing large-delta recovery budget.
+int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps){
+    if(key||gentle)return 0;
+    const bool large=bytes>=LARGE_DELTA_BYTES;
+    const int requested=large?largeMbps:normalMbps;
+    if(requested>=12&&requested<=120)return requested;
+    return large&&bitrate>0&&bitrate<=16000000?std::clamp(bitrate/1000000*5,12,60):0;
 }
 int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
     const int64_t budgetUs=key?std::clamp<int64_t>(cadenceUs*3/4,12000,30000):std::clamp<int64_t>(cadenceUs*3/5,7000,24000);
@@ -201,6 +214,7 @@ struct Engine {
         return bind(socket,reinterpret_cast<sockaddr*>(&source),sizeof(sockaddr_in))==0;
     }
     uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
+    int normalDeltaMbps=0,largeDeltaMbps=0;
     uint64_t previousTxPts=0;int64_t cadenceUs=16667;bool slowCadence=false;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
@@ -320,6 +334,7 @@ struct Engine {
     int64_t txDatagrams=0,txCalls=0,txPartial=0,txBlocked=0,txMaxGapUs=-1,txMaxPaceUs=0;
     int64_t txTrafficClass=-1;
     int64_t txSmoothFrames=0,txFastFrames=0,txPacingRateMbps=0,txBatchSize=0;
+    int64_t txNormalDeltaFrames=0,txLargeDeltaFrames=0,txNormalDeltaMaxMbps=0,txLargeDeltaMaxMbps=0;
     Clock::time_point lastTx{},socketPressureUntil{};
     void finishBurst(){
         if(!burstPackets)return;
@@ -493,7 +508,12 @@ struct Engine {
         const int64_t pressureCap=key?140000000:100000000;
         const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         const bool capped=gentle && !(largeKey && !smooth && !adaptiveSmooth && !pressure && !slowCadence);
-        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped);
+        const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
+        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget);
+        if(!key){
+            if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
+            else {txNormalDeltaFrames++;txNormalDeltaMaxMbps=std::max(txNormalDeltaMaxMbps,rate/1000000);}
+        }
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing rate/deadline/FEC, but interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
@@ -871,9 +891,10 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImp
     env->SetLongArrayRegion(result,0,3,values);return result;
 }
 #endif
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps){
     try{
         auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
+        if(!tcp&&!receiver&&!smooth){e->normalDeltaMbps=normalDeltaMbps;e->largeDeltaMbps=largeDeltaMbps;}
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}
         else if(size==16){auto* a=reinterpret_cast<sockaddr_in6*>(&e->peer);a->sin6_family=AF_INET6;a->sin6_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,16,reinterpret_cast<jbyte*>(&a->sin6_addr));e->peerLen=sizeof(*a);}
@@ -956,7 +977,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_feedbackNa
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle,jlongArray out){
     if(!out||env->GetArrayLength(out)<40)return;
-    auto* e=engine(handle);jlong s[40]{};
+    auto* e=engine(handle);jlong s[44]{};
     if(e){
         s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;
         s[4]=e->partialExpired;s[5]=e->missingSkipped;s[6]=e->windowSkipped;s[7]=e->crcFailed;
@@ -988,8 +1009,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative
         e->txDatagrams=e->txCalls=e->txPartial=e->txBlocked=e->txMaxPaceUs=0;e->txMaxGapUs=-1;
         s[38]=e->fastRecovery;s[39]=e->dependencyDiscard;
         e->fastRecovery=e->dependencyDiscard=0;
+        s[40]=e->txNormalDeltaFrames;s[41]=e->txLargeDeltaFrames;
+        s[42]=e->txNormalDeltaMaxMbps;s[43]=e->txLargeDeltaMaxMbps;
+        e->txNormalDeltaFrames=e->txLargeDeltaFrames=e->txNormalDeltaMaxMbps=e->txLargeDeltaMaxMbps=0;
     }
-    env->SetLongArrayRegion(out,0,40,s);
+    env->SetLongArrayRegion(out,0,std::min<jsize>(44,env->GetArrayLength(out)),s);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_cancelNative(JNIEnv*,jclass,jlong handle){if(auto* e=engine(handle))e->cancelled.store(true,std::memory_order_relaxed);}
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}

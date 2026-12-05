@@ -4,6 +4,12 @@ package com.udprdp.common
 object ManualTuning {
     val rates=(60..120).toList()
     val audioTargets=(15..40).toList()
+    val deltaPacingRates=(12..120).toList()
+    fun deltaPacing(value:Int):Int = value.takeIf { it in deltaPacingRates } ?: AUTO
+    // Nominal fast-path rates, excluding deadline floors and congestion reductions.
+    fun deltaPacingReference(mbps:Int,large:Boolean):Int =
+        (if(large && mbps<=16) (mbps*5).coerceAtMost(60)
+         else if(mbps<=16) mbps*3 else minOf(mbps*4,maxOf(60,mbps*2))).coerceIn(12,120)
     const val AUTO=0
     const val OFF=-1
     fun rate(value:Int,fps:Int):Int = value.takeIf { fps==60 && it in rates } ?: AUTO

@@ -862,14 +862,16 @@ class StreamService:Service() {
             }
             var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
-                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,mediaRoute())
+                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,mediaRoute(),
+                    if(currentSpec.transport=="native") ManualTuning.deltaPacing(options?.getIntExtra("normalDeltaMbps",0) ?: 0) else 0,
+                    if(currentSpec.transport=="native") ManualTuning.deltaPacing(options?.getIntExtra("largeDeltaMbps",0) ?: 0) else 0)
                 activeNativeTx=native
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
                     if(currentSpec.isNativeUdp && at-nativeStatsAt>=1000){
                         native?.takeStats()?.let { s ->
                             if(token==encoderToken && s.size>=34 && (s[30]>=4L || s[29]>=2L))localVideoPressure.incrementAndGet()
-                            if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]},smoothFrames=${s.getOrElse(34){0L}},fastFrames=${s.getOrElse(35){0L}},pacingRateMbps=${s.getOrElse(36){0L}},batch=${s.getOrElse(37){0L}}"
+                            if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]},smoothFrames=${s.getOrElse(34){0L}},fastFrames=${s.getOrElse(35){0L}},pacingRateMbps=${s.getOrElse(36){0L}},batch=${s.getOrElse(37){0L}},normalDeltaFrames=${s.getOrElse(40){0L}},largeDeltaFrames=${s.getOrElse(41){0L}},normalDeltaMaxMbps=${s.getOrElse(42){0L}},largeDeltaMaxMbps=${s.getOrElse(43){0L}}"
                         }
                         nativeStatsAt=at
                     }

@@ -37,6 +37,7 @@
 
 - Encoder FPS CAP и Operating Rate (ручная настройка для 60 FPS).
 - Vendor Low Latency.
+- Скорость отправки обычных и крупных P-кадров по RTP (12–120 Мбит/с или авто; только Wi-Fi, с защитой при перегрузке сети).
 - Лимит ожидания Frame Pacer и синхронизация VSync.
 - Минимальная цель адаптивного аудиобуфера.
 
@@ -97,6 +98,7 @@ Experimental settings:
 
 - Encoder FPS CAP and Operating Rate (manual tuning for 60 FPS).
 - Vendor Low Latency.
+- Normal and large P-frame RTP pacing targets (12–120 Mbps or Auto; Wi-Fi only, with congestion safeguards).
 - Frame Pacer wait limit and VSync alignment.
 - Minimum adaptive audio buffer target.
 
