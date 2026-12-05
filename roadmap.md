@@ -271,6 +271,10 @@
 
 - User-authorized local 60 FPS low-latency game pacing trial, control v1.0.212; evidence: interval Pacer wait P95 exceeds 14 ms in 185/234 Wi-Fi and 299/405 USB windows. Pass existing 14ms cap only in native RTP/RS/TCP 60 FPS game mode; other modes unchanged. Existing algorithm and age budget unchanged. CI and matched game A/B required, compare latency and cadence/VSync/drop/audio, no regression. Physical latency NOT_MEASURED. No 12ms/decoder tuning before acceptance; W01/W05/W06 not PASS. See changelog.
 
-## QP-MANUAL-001 — WAITING_FOR_TEST
+## QP-MANUAL-001 — ROLLED_BACK by QP-MANUAL-REMOVE-001
 
 - User-authorized correction of explicit manual I-frame QP not reaching encoder in v1.0.224. Preserve standard advertised path; optional exact Qualcomm integer vendor key only when standard unavailable and explicit valid value selected. Reject QP alone on failed startup, retain previous fallback; AUTO/OFF and standard presets unchanged. CI/device validation pending, compare same-scene QP OFF/AUTO/26, reported key, IDR sizes, quality, latency, FPS, Wi-Fi/USB smoke. No performance PASS. See changelog.
+
+## QP-MANUAL-REMOVE-001 — WAITING_FOR_TEST
+
+- User explicitly authorizes rollback of 5a8a198dc82c3cc652aa1778ad8f947b8f274102 and removal of manual QP slider. Restore v1.0.224 automatic standard capability-gated policy (24 only if advertised, unchanged fallback); remove manual overrides, vendor path, associated tests and RU/EN README entries. Keep diagnostic effective QP flags and legacy internal qpGuard compatibility. No other tuning, transport, queues, audio, receiver or presets changes. CI and same-game Wi-Fi/USB smoke pending. v1.0.225 QP was AUTO/not configured, regression causality not established; large IDR recovery remains a separate unresolved issue. See changelog.

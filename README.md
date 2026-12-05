@@ -37,7 +37,6 @@
 
 - Encoder FPS CAP и Operating Rate (ручная настройка для 60 FPS).
 - Vendor Low Latency.
-- Минимальный QP I-кадров (RTP/UDP, при поддержке кодером).
 - Лимит ожидания Frame Pacer и синхронизация VSync.
 - Минимальная цель адаптивного аудиобуфера.
 
@@ -98,7 +97,6 @@ Experimental settings:
 
 - Encoder FPS CAP and Operating Rate (manual tuning for 60 FPS).
 - Vendor Low Latency.
-- Minimum I-frame QP (RTP/UDP, when supported by the encoder).
 - Frame Pacer wait limit and VSync alignment.
 - Minimum adaptive audio buffer target.
 

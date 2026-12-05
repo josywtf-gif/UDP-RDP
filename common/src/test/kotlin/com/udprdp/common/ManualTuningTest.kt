@@ -17,19 +17,10 @@ class ManualTuningTest {
         }
     }
     @Test fun malformedOptionsKeepDefaults() {
-        assertEquals(23,ManualTuning.qp(23))
-        assertEquals(0,ManualTuning.qp(33))
         assertEquals(17,ManualTuning.audioTarget(17))
         assertEquals(0,ManualTuning.audioTarget(41))
         assertEquals(0,ManualTuning.switchMode(1))
         assertEquals(-1,ManualTuning.switchMode(-1))
-        assertEquals(-1,ManualTuning.qp(-1))
-        assertEquals(24,ManualTuning.qp(24))
-    }
-    @Test fun vendorQpRequiresExplicitValidRequestAndAdvertisedSupport() {
-        for(value in -2..34)for(standard in listOf(false,true))for(vendor in listOf(false,true)) {
-            assertEquals(value in 18..32 && !standard && vendor,ManualTuning.useVendorQp(value,standard,vendor))
-        }
     }
     @Test fun autoDisplayUsesNumericDefaultWithoutConvertingRequestToManual() {
         for(fps in listOf(30,60))for(gaming in listOf(false,true)) {
@@ -41,15 +32,13 @@ class ManualTuningTest {
             assertEquals(0,ManualTuning.forPreset(true,auto))
             assertEquals(0,ManualTuning.forPreset(false,shown))
         }
-        assertEquals(24,ManualTuning.displayedValue(0,24))
         assertEquals(25,ManualTuning.displayedValue(0,25))
         assertEquals(70,ManualTuning.displayedValue(0,70))
         assertEquals(45,ManualTuning.displayedValue(90,45,false))
         assertEquals(90,ManualTuning.displayedValue(90,45,true))
-        assertEquals(-1,ManualTuning.displayedValue(-1,24))
     }
     @Test fun numericArrowsAdvanceExactlyOneAndClamp() {
-        for(values in listOf((2..50).toList(),listOf(0)+ManualTuning.rates,listOf(0,-1)+ManualTuning.qpValues,listOf(0)+ManualTuning.audioTargets,(0..30).toList())) {
+        for(values in listOf((2..50).toList(),listOf(0)+ManualTuning.rates,listOf(0)+ManualTuning.audioTargets,(0..30).toList())) {
             val positive=values.filter{it>0}
             for(value in positive) {
                 assertEquals((value+1).coerceAtMost(positive.last()),ManualTuning.stepValue(values,value,positive.first(),1))

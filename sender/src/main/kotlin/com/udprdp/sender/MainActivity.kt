@@ -58,7 +58,6 @@ class MainActivity: Activity() {
     private lateinit var encoderCap: SeekBar
     private lateinit var encoderRate: SeekBar
     private lateinit var vendorLatency: Switch
-    private lateinit var encoderQp: SeekBar
     private lateinit var tvPhase: Switch
     private lateinit var audioTarget: SeekBar
     private lateinit var asyncEncoder: Switch
@@ -686,7 +685,6 @@ class MainActivity: Activity() {
         "realtime" -> "Запрашивает высокий приоритет кодирования." to "chip"
         "encoder_headroom_v71" -> "Запрашивает резерв производительности кодера при поддержке. Может увеличить нагрев." to "chip"
         "async_encoder_v70" -> "Получает готовые кадры через callback; при ошибке доступен обычный режим." to "chip"
-        "qp_guard_v2" -> "Экспериментальный контроль размера тяжёлых ключевых кадров." to "frames"
         "tv_low" -> "Запрашивает минимальную задержку аппаратного декодера." to "speed"
         "tv_surface" -> "Прямой вывод на SurfaceView; выключение выбирает TextureView." to "quality"
         "tv_balanced" -> "Адаптивно выравнивает отображение кадров на ТВ." to "frames"
@@ -975,12 +973,8 @@ class MainActivity: Activity() {
         if(!prefs.contains("custom_encoder_rate") && previousRate!=0)prefs.edit().putInt("custom_encoder_rate",previousRate).apply()
         prefs.edit().remove("encoder_headroom_v71").apply()
         vendorLatency=toggle(experimental,"Vendor Low Latency","custom_vendor_latency",true,manualMode=true)
-        val previousQp=if(prefs.getBoolean("qp_guard_v3",true))0 else ManualTuning.OFF
-        encoderQp=tuningSlider(experimental,"Минимальный QP I-кадров","frames","custom_encoder_qp",listOf(0,-1)+ManualTuning.qpValues,initial=previousQp,
-            format={ if(it==ManualTuning.OFF)"Выключено" else it.toString() },
-            description="Сжатие I-кадров в RTP/UDP при поддержке. Выше — меньше пики, но ниже качество; ниже — больше деталей, возможны фризы.",stepReference={24})
-        if(!prefs.contains("custom_encoder_qp") && previousQp!=0)prefs.edit().putInt("custom_encoder_qp",previousQp).apply()
-        prefs.edit().remove("qp_guard_v3").apply()
+        // Removed manual QP: discard obsolete overrides, retain the original automatic codec policy.
+        prefs.edit().remove("custom_encoder_qp").remove("qp_guard_v3").apply()
 
         tvPacerWait=tuningSlider(experimental,"Ожидание Frame Pacer","speed","custom_tv_pacer_wait_ms",(0..FramePacer.MAX_WAIT_MS).toList(),
             format={ "$it мс" },
@@ -1365,8 +1359,7 @@ class MainActivity: Activity() {
             .putExtra("encoderCap",customTuning(encoderCap))
             .putExtra("encoderRate",customTuning(encoderRate))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
-            .putExtra("encoderQp",customTuning(encoderQp))
-            .putExtra("qpGuard",customTuning(encoderQp)!=ManualTuning.OFF).putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
+            .putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
             .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
             .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
