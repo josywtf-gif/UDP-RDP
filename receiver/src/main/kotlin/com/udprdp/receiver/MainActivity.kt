@@ -221,7 +221,7 @@ class MainActivity:Activity() {
         }
         if(current!=null && player!=null && now-diagnosticAt>=2000L) {
             diagnosticAt=now
-            val detail="audioFecRecovered=${sessionAudio?.fecRecovered?.get() ?: 0}; rxAge=${if(player.lastRxMs>0)now-player.lastRxMs else -1}; inAge=${if(player.lastInputMs>0)now-player.lastInputMs else -1}; decodedAge=${if(player.lastDecodedMs>0)now-player.lastDecodedMs else -1}; releaseAge=${if(rendered>0)now-rendered else -1}; callbackAge=${if(player.lastCallbackMs>0)now-player.lastCallbackMs else -1}; flush=${player.flushCount}; surface=${output?.isValid}; format=${player.outputFormatInfo.take(120)}"
+            val detail=(if(sessionUsb) "" else "stallMs=$stallAge; recovering=${state.recovering}; videoStalled=${state.videoStalled}; awaitingKey=${player.awaitingKey}; inputFailures=${player.inputRecoveryStreak}; sourceBlocked=$sourceBlocked; attempts=$runtimeAttempts; ")+"audioFecRecovered=${sessionAudio?.fecRecovered?.get() ?: 0}; rxAge=${if(player.lastRxMs>0)now-player.lastRxMs else -1}; inAge=${if(player.lastInputMs>0)now-player.lastInputMs else -1}; decodedAge=${if(player.lastDecodedMs>0)now-player.lastDecodedMs else -1}; releaseAge=${if(rendered>0)now-rendered else -1}; callbackAge=${if(player.lastCallbackMs>0)now-player.lastCallbackMs else -1}; flush=${player.flushCount}; surface=${output?.isValid}; format=${player.outputFormatInfo.take(120)}"
             val diag=org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("detail",detail)
             if(sessionUsb)usb.videoTiming()?.let { diag.put("usbTiming",it) }
             reply("videoDiag",diag)

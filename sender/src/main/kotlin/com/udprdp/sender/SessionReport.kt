@@ -190,9 +190,12 @@ internal class SessionReport private constructor(
         resourceAt=now
     }
 
-    fun noteEncoder(name: String, generation: Int)=enqueue {
-        if(failed)return@enqueue
-        writeSafely { writer.appendLine("# Encoder $generation: $name") }
+    fun noteEncoder(name: String, generation: Int) {
+        val at=SystemClock.elapsedRealtime()-start
+        enqueue {
+            if(failed)return@enqueue
+            writeSafely { writer.appendLine("# Encoder $generation: $name; reportTms=$at") }
+        }
     }
 
     fun noteSender(generation: Int, age: SourceAgeWindow.Snapshot, rttUs: Long?, thermal: Int?) {
