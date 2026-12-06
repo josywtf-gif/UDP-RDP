@@ -514,3 +514,9 @@
 - Base: 2f6b731b0a04390f5c7a4e1d91494f645f5c78fe; release and diagnostic CI baseline success (47560293132, 47560293101).
 - Single signed UDP-RDP.apk, package com.udprdp.sender, minSdk 29. Receiver becomes a library, existing Kotlin/native playback and transport remain in place. First-run role selection uses shared Ui and AmbientBackground; role persisted separately, switch allowed only when idle, existing discovery and USB teardown used before navigation. Both roles use same updater asset. Diagnostic adapter anchors checked against modified production sources.
 - Candidate branch unified-app, no publication on branch. CI and on-device Wi-Fi/USB, remote focus, switching, upgrade, audio, fit restoration and comparison logs pending. Old receiver requires separate installation due to distinct package ID. No automatic uninstall or protocol change.
+
+
+## UNIFIED-APP-001-DOC — 2026-12-06 — documentation
+
+- Base and implementation: a0732059feb88b2d5d40c123a5288c32332ce5d7. Candidate CI release run 47680655956 and diagnostic run 47680655941 both success; release signing and native/Kotlin tests passed. Fast-forwarded to main at the same SHA; main publication run 47681195533 and diagnostic run 47681195621 pending at the time of this entry.
+- README RU/EN: unified product description, first-launch roles and switching, single asset/package, platform requirements, upgrade instructions and existing feature details. Device acceptance remains WAITING_FOR_TEST; no changes to application code, manifests, build, signing or protocol. Documentation diff/links checked; no redundant build requested for this docs-only commit (skip ci), prior main publication run remains independent.

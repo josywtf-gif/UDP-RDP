@@ -4,7 +4,18 @@
 
 ## Русский
 
-**UDP-RDP** — локальная трансляция экрана и игрового звука с Android-смартфона на Android TV, ТВ-приставку или другое Android-устройство. Основной сценарий — игры на большом экране с минимальной задержкой. Интернет для самой трансляции не требуется.
+**UDP-RDP** — единое приложение для локальной трансляции экрана и игрового звука между Android-устройствами по Wi-Fi или ADB USB. Подходит для смартфонов, планшетов, Android TV и ТВ-приставок. Основной сценарий — игры на большом экране с минимальной задержкой. Интернет для самой трансляции не требуется.
+
+### Два режима в одном приложении
+
+- **Отправка** — захват экрана и звука, поиск принимающего устройства, выбор качества и запуск трансляции.
+- **Приём** — ожидание подключения, воспроизведение видео и звука, управление с пульта или сенсорного экрана.
+
+При первом запуске выберите режим. Приложение запомнит его и откроет соответствующий интерфейс при следующем запуске. Для смены роли откройте «Настройки» → «Сменить режим» после завершения трансляции. Настройки сохраняются отдельно от выбранной роли. Устанавливать отдельные Sender и Receiver больше не нужно.
+
+| Приложение | APK | Имя пакета | Система |
+| --- | --- | --- | --- |
+| UDP-RDP | `UDP-RDP.apk` | `com.udprdp.sender` | Android 10+ (API 29) |
 
 ### Возможности
 
@@ -16,7 +27,7 @@
 - **Звук:** захват внутреннего аудио, стерео Opus 48 кГц / 160 кбит/с с пакетами 5 мс, резервный PCM16, адаптивное воспроизведение. Передачу звука можно включать и выключать во время трансляции.
 - **Подгонка разрешения:** изменение разрешения и DPI смартфона под экран ТВ с восстановлением исходных параметров после штатной остановки. Требуются Android 15+ и Shizuku.
 - **Диагностика:** оверлей с разрешением, битрейтом, FPS и оценкой задержки; подробный TXT-отчёт в папке Download смартфона после завершения сеанса.
-- **Обновления:** встроенная проверка новых версий в GitHub Releases.
+- **Обновления:** встроенная проверка единого APK в обоих режимах через GitHub Releases.
 
 ### Пресеты качества
 
@@ -47,7 +58,7 @@
 
 1. Скачайте единый **UDP-RDP.apk** из [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
 2. Установите один и тот же APK на оба устройства. На источнике выберите «Отправка», на принимающем устройстве — «Приём».
-3. Режим запоминается и меняется в настройках после завершения трансляции.
+3. Откройте приложение в выбранных режимах и используйте один из способов подключения ниже.
 
 Переход со старых версий: скачайте новый APK вручную один раз. Он обновляет прежний пакет отправителя при совместимой подписи. Старый UDP-RDP Receiver имеет другой идентификатор пакета: установите новый APK на ТВ отдельно и не запускайте старый приёмник одновременно. После проверки его можно удалить вручную.
 
@@ -57,6 +68,7 @@
 
 ### Требования и рекомендации
 
+- Проверки предыдущих версий проводились на POCO F8 Pro и TCL 65P6K. Аппаратная проверка объединённого приложения ещё не завершена.
 - Android 10+ на обоих устройствах; аппаратные кодеки, поддерживающие выбранный режим. Shizuku не требуется для обычной трансляции без подгонки разрешения.
 - Для USB необходим доступный USB Host на приёмнике и доверенная ADB-авторизация. После использования отладку можно отключить.
 - Для 60 FPS рекомендуется заранее установить 60 Гц на смартфоне. На ТВ при необходимости отключите Miracast / беспроводной дисплей, а на обоих устройствах — ограничения энергосбережения для приложения.
@@ -67,7 +79,18 @@
 
 ## English
 
-**UDP-RDP** streams an Android phone's screen and internal game audio locally to an Android TV, TV box or another Android device. It is designed primarily for low-latency gaming on a larger screen. Internet access is not required for streaming itself.
+**UDP-RDP** is a single application for local screen and game audio streaming between Android devices over Wi-Fi or ADB USB. It supports phones, tablets, Android TV and TV boxes, and is designed primarily for low-latency gaming on a larger screen. Internet access is not required for streaming itself.
+
+### Two roles in one application
+
+- **Send** — capture the screen and audio, discover a receiving device, select quality and start streaming.
+- **Receive** — wait for a connection, play video and audio, and navigate using a remote or touchscreen.
+
+Choose a role on first launch. The app remembers your choice and opens the corresponding interface on subsequent launches. To change roles, open Settings and select the role-switch option after ending the stream. Settings are retained independently of the selected role. Separate Sender and Receiver installations are no longer required.
+
+| Application | APK | Package ID | System |
+| --- | --- | --- | --- |
+| UDP-RDP | `UDP-RDP.apk` | `com.udprdp.sender` | Android 10+ (API 29) |
 
 ### Features
 
@@ -79,7 +102,7 @@
 - **Audio:** internal audio capture, stereo Opus at 48 kHz / 160 kbps with 5 ms packets, PCM16 fallback and adaptive playback. Audio streaming can be toggled during a session.
 - **Display fitting:** adjusts phone resolution and DPI to fit the TV, restoring the original settings after a normal stop. Requires Android 15+ and Shizuku.
 - **Diagnostics:** overlay with resolution, bitrate, FPS and estimated latency; detailed TXT session reports saved to the phone's Download folder when streaming ends.
-- **Updates:** built-in update checks through GitHub Releases.
+- **Updates:** built-in checks for the same unified APK from either role through GitHub Releases.
 
 ### Quality presets
 
@@ -110,7 +133,7 @@ Experimental settings depend on hardware support. Standard presets use automatic
 
 1. Download the single **UDP-RDP.apk** from [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
 2. Install the same APK on both devices. Choose Send on the source and Receive on the destination.
-3. The selected role is remembered and can be changed in settings after the stream ends.
+3. Open the app in the selected roles and use one of the connection methods below.
 
 Migration: download the new APK manually once. It upgrades the old sender package if the signing certificate is compatible. The old receiver has a different package ID; install the unified APK separately on the TV and do not run the old receiver simultaneously. You can uninstall it manually after testing.
 
@@ -120,6 +143,7 @@ Migration: download the new APK manually once. It upgrades the old sender packag
 
 ### Requirements and recommendations
 
+- Earlier versions were tested on the POCO F8 Pro and TCL 65P6K. On-device validation of the unified application is still pending.
 - Android 10+ on both devices; hardware codecs supporting the selected mode. Shizuku is not required for ordinary streaming without display fitting.
 - USB requires accessible USB Host support on the receiver and trusted ADB authorization. USB debugging can be disabled afterwards.
 - For 60 FPS, set the phone display to 60 Hz before streaming. If necessary, disable Miracast / wireless display on the TV and exempt the app from battery restrictions on both devices.
