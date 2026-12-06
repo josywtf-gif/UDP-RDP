@@ -23,6 +23,7 @@ android {
 }
 dependencies {
     implementation(project(":common"))
+    implementation(project(":receiver"))
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 }

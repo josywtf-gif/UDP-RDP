@@ -247,7 +247,7 @@ class MainActivity:Activity() {
     override fun onCreate(state:Bundle?) {
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        updater=Updater(this,"UDP-RDP-receiver.apk")
+        updater=Updater(this,AppModeNavigation.APK_ASSET)
         showHome()
     }
     override fun onStart() {
@@ -270,12 +270,15 @@ class MainActivity:Activity() {
         }
         else if(!lanIdle){discovery?.stop();discovery=null}
     }
-    override fun onStop() {
+    private fun stopReceiving() {
         active.set(false);stopSession(true)
         handler.removeCallbacks(watchdog);syncControl(lanControl,false);syncControl(usbControl,false)
         discovery?.stop();discovery=null
         if(!closingSession){usb.stop()}
         replyWorker.queue.clear();telemetryWorker.queue.clear()
+    }
+    override fun onStop() {
+        stopReceiving()
         super.onStop()
     }
     override fun onResume() {
@@ -336,6 +339,10 @@ class MainActivity:Activity() {
         header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
         val update=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_refresh,"Проверить обновления") { updater.check() }
         header.addView(update,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))
+        if(AppModeNavigation.isUnified(this)) {
+            val settings=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки") { showRoleSettings() }
+            header.addView(settings,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)).apply { leftMargin=Ui.dp(this@MainActivity,8) })
+        }
         page.addView(header,LinearLayout.LayoutParams(-1,-2))
         val center=FrameLayout(this)
         val card=LinearLayout(this).apply {
@@ -374,6 +381,17 @@ class MainActivity:Activity() {
         homeAmbient.setAnimating(homeResumed && session==null && ValueAnimator.areAnimatorsEnabled())
         updateBeaconPulse()
         update.requestFocus()
+    }
+    private fun showRoleSettings() {
+        val settings=AlertDialog.Builder(this).setTitle("Настройки")
+            .setMessage("Режим работы: Приём")
+            .setNegativeButton("Закрыть",null)
+            .setPositiveButton("Сменить режим") { _,_->
+                AppModeNavigation.confirmSwitch(this,AppMode.SEND,
+                    canSwitch={session==null && !closingSession && drainingSessions.get()==0},
+                    beforeSwitch={stopReceiving()})
+            }.create()
+        Ui.showDialog(this,settings)
     }
     private fun syncControl(slot:ControlSlot,enabled:Boolean,route:LocalRoute?=null) {
         if(enabled==slot.requested && route===slot.route)return

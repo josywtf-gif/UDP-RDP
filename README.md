@@ -45,9 +45,11 @@
 
 ### Установка и подключение
 
-1. Скачайте оба APK из [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
-2. Установите **UDP-RDP** на смартфон, **UDP-RDP Receiver** — на принимающее устройство. Используйте одинаковые версии.
-3. Откройте приёмник и отправитель.
+1. Скачайте единый **UDP-RDP.apk** из [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
+2. Установите один и тот же APK на оба устройства. На источнике выберите «Отправка», на принимающем устройстве — «Приём».
+3. Режим запоминается и меняется в настройках после завершения трансляции.
+
+Переход со старых версий: скачайте новый APK вручную один раз. Он обновляет прежний пакет отправителя при совместимой подписи. Старый UDP-RDP Receiver имеет другой идентификатор пакета: установите новый APK на ТВ отдельно и не запускайте старый приёмник одновременно. После проверки его можно удалить вручную.
 
 **Wi-Fi:** подключите устройства к одной сети или подключите ТВ к точке доступа смартфона. Выберите Wi-Fi в настройках отправителя, дождитесь обнаружения приёмника, нажмите «Старт» и разрешите захват экрана.
 
@@ -106,9 +108,11 @@ Experimental settings depend on hardware support. Standard presets use automatic
 
 ### Installation and connection
 
-1. Download both APKs from [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
-2. Install **UDP-RDP** on the phone and **UDP-RDP Receiver** on the receiving device. Use matching versions.
-3. Open both applications.
+1. Download the single **UDP-RDP.apk** from [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
+2. Install the same APK on both devices. Choose Send on the source and Receive on the destination.
+3. The selected role is remembered and can be changed in settings after the stream ends.
+
+Migration: download the new APK manually once. It upgrades the old sender package if the signing certificate is compatible. The old receiver has a different package ID; install the unified APK separately on the TV and do not run the old receiver simultaneously. You can uninstall it manually after testing.
 
 **Wi-Fi:** connect both devices to the same network or connect the TV to the phone's hotspot. Select Wi-Fi in the sender settings, wait for the receiver to appear, start streaming and grant screen capture permission.
 
@@ -129,11 +133,11 @@ Experimental settings depend on hardware support. Standard presets use automatic
 JDK 17 · Android SDK 35 · Gradle 8.11.1 · NDK 27.2.12479018 · CMake 3.22.1
 
 ```sh
-gradle :common:testReleaseUnitTest :sender:assembleRelease :receiver:assembleRelease
+gradle :common:testReleaseUnitTest :sender:assembleRelease
 ```
 
-- `sender` — Android screen and audio capture / отправитель.
-- `receiver` — Android/TV playback / приёмник.
+- `sender` — единое приложение, выбор режима, захват экрана и звука / unified application and capture.
+- `receiver` — библиотека воспроизведения Android/TV внутри единого APK / playback library in the unified APK.
 - `common` — native transport, FEC and shared logic / транспорт и общая логика.
 
 Начиная с перехода после v1.0.229 официальные APK подписываются постоянным закрытым Release-ключом из GitHub Actions Secrets. Локальная Gradle-сборка создаёт неподписанные APK; CI подписывает их через `signing/sign-apks.sh` и проверяет отпечаток сертификата. Публичная цепочка сертификатов сохраняет совместимость обновления со старыми версиями, где это поддерживается Android; при отказе установки потребуется переустановка с потерей локальных настроек. Старые APK подписаны опубликованным ключом и не подтверждают подлинность. Устанавливайте APK только из официальных релизов.

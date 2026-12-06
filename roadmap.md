@@ -304,3 +304,9 @@
 ## RECEIVER-API26-REMOVE-001 — WAITING_FOR_TEST
 
 - User explicitly cancels Android 8/9 variant after reported Mi Box connection timeout. RECEIVER-API26-001/002/003 rolled back; restore Android 10+ (API29), two standard release APKs, permanent private signing and standard update assets. Keep existing nonempty signer guard and historical journal. New CI, update and Android 10+ Wi-Fi/USB smoke pending. No change to optimization gates.
+
+
+## UNIFIED-APP-001 — WAITING_FOR_TEST
+
+- Согласованная локальная задача: один APK с выбором роли, сменой в настройках, сохранением прежних экранов и общего ядра. Базовый SHA 2f6b731b0a04390f5c7a4e1d91494f645f5c78fe.
+- Приёмка: CI единого APK и изолированной диагностики, проверка установки/обновления и подписи, выбор/запоминание роли на телефоне/TV, DPAD, переключение в обе стороны только после завершения сеанса, Wi-Fi и ADB USB, видео/звук/отчёты и восстановление разрешения/DPI, сопоставимые логи. Не менять сетевые и кодековые политики. В main только после проверки CI; аппаратная приёмка отдельно.

@@ -814,7 +814,7 @@ class MainActivity: Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        updater = Updater(this, "UDP-RDP-sender.apk")
+        updater = Updater(this, AppModeNavigation.APK_ASSET)
         migrateQualitySettings()
         // Old 90/120 FPS selection indices map to 60 FPS, including saved Custom.
         prefs.edit().putInt("fps",StreamQualityPreset.normalizeFpsIndex(prefs.getInt("fps",1)))
@@ -945,6 +945,16 @@ class MainActivity: Activity() {
         }
         appOptions = scrolling(appSettings)
         header(appSettings,appOptions,"Настройки","","Назад") { showPage(0) }
+        val roleCard=settingCard()
+        roleCard.full(label("Режим работы",15f,Color.WHITE,true))
+        roleCard.full(label("Отправка",13f,mutedColor))
+        roleCard.space(8)
+        roleCard.full(button("Сменить режим") {
+            AppModeNavigation.confirmSwitch(this,AppMode.RECEIVE,
+                canSwitch={canChangeConnection() && fitPermissionStage==0},
+                beforeSwitch={discoveryStarted=false;syncDiscovery();save()})
+        })
+        appOptions.full(roleCard);appOptions.space(12)
         setupConnectionMethods(section(appOptions,"Способ подключения","Локальная сеть, прямое соединение или USB"))
         val playback=section(appOptions,"Трансляция","Звук и дисплей смартфона")
         transmitAudio=toggle(playback,"Передача звука","transmit_audio",true)

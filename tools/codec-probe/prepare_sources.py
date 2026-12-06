@@ -84,7 +84,7 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "        updater=Updater(this,\"UDP-RDP-receiver.apk\")\n",
+    "a": "        updater=Updater(this,AppModeNavigation.APK_ASSET)\n",
     "b": "",
     "count": 1
   },
@@ -264,8 +264,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "    override fun onStop() {\n        active.set(false);",
-    "b": "    override fun onStop() {\n        if(embeddedReceiver){stopEmbeddedReceiver();super.onStop();return}\n        active.set(false);",
+    "a": "    override fun onStop() {\n        stopReceiving()\n",
+    "b": "    override fun onStop() {\n        if(embeddedReceiver){stopEmbeddedReceiver();super.onStop();return}\n        stopReceiving()\n",
     "count": 1
   },
   {
@@ -515,7 +515,7 @@ def main():
         src = root / module / "src/main/kotlin"
         for path in sorted(src.rglob("*.kt")):
             relative = path.relative_to(src)
-            if module == "sender" and path.name in ("MainActivity.kt", "AccordionMotion.kt", "SettingArt.kt"):
+            if module == "sender" and path.name in ("MainActivity.kt", "AccordionMotion.kt", "SettingArt.kt", "ModeLauncherActivity.kt"):
                 continue
             files[str(path.relative_to(root))] = (relative, path.read_text(encoding="utf-8"))
     for p in PATCHES:
