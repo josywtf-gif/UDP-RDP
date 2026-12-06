@@ -152,7 +152,7 @@
 
 | ID | Статус | Шаг | Что подтвердить перед переходом |
 | --- | --- | --- | --- |
-| U01 | TODO | Диагностика USB Bulk и ADB WRTE/OKAY | Время операций, ожидание подтверждений и реальные узкие места определены по измерениям |
+| U01 | WAITING_FOR_TEST (baseline only) | Диагностика USB Bulk и ADB WRTE/OKAY | Время операций, ожидание подтверждений и реальные узкие места определены по измерениям |
 | U02 | TODO | Оптимизация существующего ADB-моста | Уменьшение измеренных накладных расходов без ухудшения авторизации, подключения и совместимости |
 | U03 | TODO | Лишние копирования и выделения памяти | Меньше копирований/аллокаций, без ошибок владения буферами или роста очередей |
 | U04 | TODO | Взаимные блокировки каналов видео, звука и управления | Нет необоснованных задержек, голодания каналов, deadlock при нагрузке и остановке |
@@ -317,3 +317,9 @@
 ## UNIFIED-UI-002 / RELEASE-RETENTION-001 — WAITING_FOR_TEST
 
 - v1.0.237 main release/diagnostic CI success. User requests compact role UI, transparent in-app symbols and proper scrolling, plus a ten-published-release retention policy. No changes to streaming core. Verify UI on phone/TV and successful build, signature, publication and retention count; draft releases and Git tags are preserved. Hardware streaming acceptance stays open.
+
+## U01-BASELINE-UNIFIED-001 — WAITING_FOR_TEST
+
+- Пользователь согласовал начало работы над ADB USB без роста рабочего кода и без регрессий. База: v1.0.238, SHA 68988885264d9870604cc746caf2bc4924e4886b. Production CI 47682291725 и diagnostic CI 47682291734 success; единый UDP-RDP.apk опубликован. Аппаратная приёмка объединённого приложения и прежние шлюзы не закрыты.
+- Использовать существующие USB sender/receiver bridge, TcpSendFailure/TcpQueueDrop и статистику Capture→Surface/Surface FPS. videoOkayPeakUs измеряет отправку OKAY, а не полный RTT подтверждения; не делать вывод о причине только из этого счётчика. Не добавлять диагностический код и не менять размер пакетов, очереди, потоки, TCP, кодеки или Wi-Fi до контрольных логов.
+- Приёмка базы: v1.0.238 на смартфоне и ТВ; 1080p60 AVC CBR10 (Баланс), одинаковый FIT и остальные настройки, звук ON, 5–7 минут одной динамичной игры по ADB USB, остановка/повторный старт, затем контроль Wi-Fi при тех же настройках; сохранить полные TXT. Сравнить FPS, оценку задержки p50/p95, ошибки и возраст очередей, IDR/recovery, bridge timings и звук; при возможности физический замер отдельно. Следующая локальная правка только по выявленной причине и после согласования необходимых шлюзов. U02–U08 остаются TODO.
