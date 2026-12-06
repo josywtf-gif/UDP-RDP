@@ -520,3 +520,11 @@
 
 - Base and implementation: a0732059feb88b2d5d40c123a5288c32332ce5d7. Candidate CI release run 47680655956 and diagnostic run 47680655941 both success; release signing and native/Kotlin tests passed. Fast-forwarded to main at the same SHA; main publication run 47681195533 and diagnostic run 47681195621 pending at the time of this entry.
 - README RU/EN: unified product description, first-launch roles and switching, single asset/package, platform requirements, upgrade instructions and existing feature details. Device acceptance remains WAITING_FOR_TEST; no changes to application code, manifests, build, signing or protocol. Documentation diff/links checked; no redundant build requested for this docs-only commit (skip ci), prior main publication run remains independent.
+
+
+## UNIFIED-UI-002 / RELEASE-RETENTION-001 — 2026-12-06 — WAITING_FOR_TEST
+
+- Base 4da3e0aaf8193eb4943103bab36361f26ac25735; v1.0.237 published, main production CI 47681195533 and diagnostic CI 47681195621 success. User reports role chooser icons and settings scroll need refinement.
+- Replace old launcher art in the role chooser with two transparent mint vector symbols; use directional chevrons. Compact single sender settings row reuses existing card focus and confirmation; fixed footer becomes a measured sibling of the scroll viewport, not an overlapping view. No streaming, transport, codec or preference migration changes.
+- User explicitly requests keeping the newest ten published GitHub releases. Retention runs only after successful main publication, verifies current latest and uploaded unified APK, uses all paginated release records ordered by publication date, preserves draft releases and Git tags/commit history, and checks remaining count. Old workflow reruns cannot prune. Five policy regression tests added before release build. Initial cleanup removes historical release assets permanently by request; no removal before next successful publication.
+- CI and physical UI scroll, focus and role switching checks pending; no claim of device acceptance. Rollback UI/workflow by reverting this commit; removed release assets cannot be restored by reverting.

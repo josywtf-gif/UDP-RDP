@@ -50,6 +50,8 @@ jobs:
           cmake -S common/src/main/cpp -B /tmp/udprdp-opus-test -DUDPRDP_HOST_OPUS_TEST=ON -DCMAKE_BUILD_TYPE=Release
           cmake --build /tmp/udprdp-opus-test --parallel 2
           ctest --test-dir /tmp/udprdp-opus-test --output-on-failure
+      - name: Test release retention policy
+        run: python3 -m unittest discover -s tools -p 'test_prune_releases.py'
       - name: Test protocol and build unified APK
         run: gradle :common:testReleaseUnitTest :sender:assembleRelease --no-daemon -PversionCode="$GITHUB_RUN_NUMBER" -PversionName="1.0.$GITHUB_RUN_NUMBER"
       - name: Sign and verify unified release APK
@@ -83,3 +85,8 @@ jobs:
           else
             gh release create "$tag" dist/*.apk --target "$GITHUB_SHA" --title "UDP-RDP 1.0.$GITHUB_RUN_NUMBER" --generate-notes
           fi
+      - name: Keep the latest 10 published releases
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/prune_releases.py "$GITHUB_REPOSITORY" "v1.0.$GITHUB_RUN_NUMBER"

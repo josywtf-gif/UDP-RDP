@@ -312,3 +312,8 @@
 - Приёмка: CI единого APK и изолированной диагностики, проверка установки/обновления и подписи, выбор/запоминание роли на телефоне/TV, DPAD, переключение в обе стороны только после завершения сеанса, Wi-Fi и ADB USB, видео/звук/отчёты и восстановление разрешения/DPI, сопоставимые логи. Не менять сетевые и кодековые политики. В main только после проверки CI; аппаратная приёмка отдельно.
 
 - UNIFIED-APP-001 CI: candidate production 47680655956 and diagnostics 47680655941 success; integrated into main at a0732059feb88b2d5d40c123a5288c32332ce5d7. Main release/diagnostics runs 47681195533 / 47681195621 pending when recorded. Physical acceptance remains WAITING_FOR_TEST.
+
+
+## UNIFIED-UI-002 / RELEASE-RETENTION-001 — WAITING_FOR_TEST
+
+- v1.0.237 main release/diagnostic CI success. User requests compact role UI, transparent in-app symbols and proper scrolling, plus a ten-published-release retention policy. No changes to streaming core. Verify UI on phone/TV and successful build, signature, publication and retention count; draft releases and Git tags are preserved. Hardware streaming acceptance stays open.

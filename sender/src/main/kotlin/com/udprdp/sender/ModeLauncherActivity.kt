@@ -45,12 +45,12 @@ class ModeLauncherActivity:Activity() {
         page.addView(heading("UDP-RDP",28f,Color.WHITE,true))
         page.addView(heading("Выберите режим работы",20f,Ui.mint,true))
         page.addView(heading("Как вы хотите использовать это устройство?",13f,Ui.muted))
-        val send=modeCard(AppMode.SEND,R.drawable.sender_icon,
+        val send=modeCard(AppMode.SEND,R.drawable.mode_send,
             "Транслировать экран и звук на другое устройство")
-        val receive=modeCard(AppMode.RECEIVE,com.udprdp.receiver.R.drawable.receiver_icon,
+        val receive=modeCard(AppMode.RECEIVE,R.drawable.mode_receive,
             "Смотреть трансляцию с другого устройства")
         for(card in listOf(send,receive))page.addView(card,LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(10) })
-        page.addView(heading("Режим можно изменить в настройках в любое время.",12f,Ui.muted),
+        page.addView(heading("Режим можно изменить в настройках после завершения трансляции.",12f,Ui.muted),
             LinearLayout.LayoutParams(-1,-2).apply { topMargin=dp(10) })
         scroll.addView(center,FrameLayout.LayoutParams(-1,-2))
         root.addView(scroll,FrameLayout.LayoutParams(-1,-1))
@@ -65,10 +65,10 @@ class ModeLauncherActivity:Activity() {
         isFocusable=true;isClickable=true
         contentDescription=mode.label+". "+description
         val image=ImageView(this@ModeLauncherActivity).apply {
-            setImageResource(icon);scaleType=ImageView.ScaleType.FIT_CENTER
+            setImageResource(icon);setColorFilter(Ui.mint);scaleType=ImageView.ScaleType.FIT_CENTER
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        addView(image,LinearLayout.LayoutParams(dp(54),dp(54)))
+        addView(image,LinearLayout.LayoutParams(dp(48),dp(48)))
         val labels=LinearLayout(this@ModeLauncherActivity).apply {
             orientation=LinearLayout.VERTICAL
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -81,7 +81,7 @@ class ModeLauncherActivity:Activity() {
         }
         addView(labels,LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(14) })
         val arrow=ImageView(this@ModeLauncherActivity).apply {
-            setImageResource(com.udprdp.common.R.drawable.ui_chevron);setColorFilter(Ui.mint)
+            setImageResource(com.udprdp.common.R.drawable.ui_chevron);setColorFilter(Ui.mint);rotation=-90f
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
         addView(arrow,LinearLayout.LayoutParams(dp(24),dp(24)))

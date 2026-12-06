@@ -945,15 +945,27 @@ class MainActivity: Activity() {
         }
         appOptions = scrolling(appSettings)
         header(appSettings,appOptions,"Настройки","","Назад") { showPage(0) }
-        val roleCard=settingCard()
-        roleCard.full(label("Режим работы",15f,Color.WHITE,true))
-        roleCard.full(label("Отправка",13f,mutedColor))
-        roleCard.space(8)
-        roleCard.full(button("Сменить режим") {
+        // A single compact, focusable settings row; no nested button or extra scroll target.
+        val roleCard=line().apply {
+            background=shape(panelColor,20,borderColor)
+            setPadding(dp(16),dp(8),dp(16),dp(10))
+            addView(stack().apply {
+                full(label("Режим работы",17f,Color.WHITE,true))
+                space(3);full(label("Отправка · Сменить режим",12f,mutedColor))
+            },LinearLayout.LayoutParams(0,-2,1f))
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(com.udprdp.common.R.drawable.ui_chevron)
+                setColorFilter(Color.WHITE);rotation=-90f
+                scaleType=ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(12),dp(12),dp(12),dp(12))
+                importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },LinearLayout.LayoutParams(dp(48),dp(48)))
+        }
+        clickableCard(roleCard,20) {
             AppModeNavigation.confirmSwitch(this,AppMode.RECEIVE,
                 canSwitch={canChangeConnection() && fitPermissionStage==0},
                 beforeSwitch={discoveryStarted=false;syncDiscovery();save()})
-        })
+        }
         appOptions.full(roleCard);appOptions.space(12)
         setupConnectionMethods(section(appOptions,"Способ подключения","Локальная сеть, прямое соединение или USB"))
         val playback=section(appOptions,"Трансляция","Звук и дисплей смартфона")
@@ -1036,20 +1048,15 @@ class MainActivity: Activity() {
             setFitPreference(false)
         val footer=stack().apply {
             background=panelScrim(bottom=true)
-            setPadding(dp(18),dp(32),dp(18),dp(16))
+            setPadding(dp(18),dp(8),dp(18),dp(16))
         }
         footer.full(button("О программе") { showAboutDialog() })
         footer.space(8)
         footer.full(button("Проверить обновления",true) { updater.check() })
-        // Mirror the header: content can scroll beneath the translucent footer,
-        // but the last card can still be scrolled completely above the button.
+        // Keep the footer in the same measured column, outside the scroll viewport.
+        // No overlay can cover the last setting or consume swipes over it.
         val settingsScroll=appOptions.parent as ElasticScrollView
-        appSettings.addView(footer,FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM))
-        footer.addOnLayoutChangeListener { _,_,top,_,bottom,_,_,_,_ ->
-            val inset=bottom-top
-            if(settingsScroll.paddingBottom!=inset)
-                settingsScroll.setPadding(0,settingsScroll.paddingTop,0,inset)
-        }
+        (settingsScroll.parent as LinearLayout).addView(footer,LinearLayout.LayoutParams(-1,-2))
 
         val matching=selectedProfile()
         selectedPreset=if(prefs.getBoolean("custom_preset_selected",false) || matching<0)StreamQualityPreset.entries.size else matching
