@@ -10,6 +10,16 @@ class ManualTuningTest {
             assertEquals(value,ManualTuning.forPreset(true,value))
         }
     }
+    @Test fun everyStandardPresetIgnoresManualControlValues() {
+        for(preset in StreamQualityPreset.entries) {
+            // Spinner indices (codec, transport, CBR, IDR), switches (0/1)
+            // and automatic numeric settings all share the same selection rule.
+            for(default in listOf(0,1,4)) for(manual in listOf(0,1,4,7,90,-1)) {
+                assertEquals(preset.label,default,ManualTuning.forPreset(false,manual,default))
+                assertEquals(preset.label,manual,ManualTuning.forPreset(true,manual,default))
+            }
+        }
+    }
     @Test fun ratesRespectRequestedFpsAndStep() {
         for(fps in listOf(30,60,90,120))for(value in -1..130) {
             val expected=if(fps==60 && value in 60..120)value else 0

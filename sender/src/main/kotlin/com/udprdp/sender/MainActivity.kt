@@ -114,7 +114,10 @@ class MainActivity: Activity() {
     private lateinit var tvPacerWait: SeekBar
     private data class TuningBinding(val requested:()->Int,val refresh:()->Unit)
     private val tuningBindings=mutableMapOf<SeekBar,TuningBinding>()
-    private val customResets=mutableListOf<()->Unit>()
+    private data class CustomSetting(val defaultValue:()->Int,val applyValue:(Int)->Unit) {
+        fun reset()=applyValue(defaultValue())
+    }
+    private val customSettings=linkedMapOf<View,CustomSetting>()
     private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
@@ -449,10 +452,14 @@ class MainActivity: Activity() {
         sectionMotions[parent]?.finish()
         group.forEach { it.body.visibility=View.GONE }
     }
-    private fun registerCustomReset(root:LinearLayout,reset:()->Unit) {
+    private fun registerCustomSetting(root:LinearLayout,control:View,setting:CustomSetting) {
         if(::customBody.isInitialized && sections[customBody]?.any { it.body===root }==true)
-            customResets.add(reset)
+            customSettings[control]=setting
     }
+    private fun effective(control:View,value:Int):Int =
+        ManualTuning.forPreset(selectedPreset==StreamQualityPreset.entries.size,value,customSettings.getValue(control).defaultValue())
+    private fun effective(control:Spinner):Int=effective(control,control.selectedItemPosition)
+    private fun effective(control:Switch):Boolean=effective(control,if(control.isChecked)1 else 0)!=0
     private fun selectedFps():Int=StreamQualityPreset.streamFps.getOrElse(fps.selectedItemPosition){60}
     private fun defaultBitrate():Int=StreamQualityPreset.forResolution(
         StreamResolution.entries.getOrElse(resolution.selectedItemPosition){StreamResolution.FULL_HD}).mbps
@@ -535,9 +542,9 @@ class MainActivity: Activity() {
             background=if(reset)shape(Color.rgb(42,56,48),24) else shape(Color.TRANSPARENT,24,controlOutline)
             foreground=pressOverlay(24)
         }
-        val resetAction:()->Unit={ setValue(resetValue()) }
-        registerCustomReset(root,resetAction)
-        val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title,reset=true,action=resetAction)
+        val setting=CustomSetting(resetValue,::setValue)
+        registerCustomSetting(root,control,setting)
+        val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title,reset=true,action=setting::reset)
         heading.addView(reset,LinearLayout.LayoutParams(dp(38),dp(38)).apply { leftMargin=dp(6) })
         card.full(heading)
         card.space(6);card.full(value);card.space(6)
@@ -634,9 +641,9 @@ class MainActivity: Activity() {
             }
             override fun onNothingSelected(parent: AdapterView<*>?) { refreshSummary() }
         }
-        registerCustomReset(root) {
-            if(values.isNotEmpty())field.setSelection(default.coerceIn(0,values.lastIndex))
-        }
+        registerCustomSetting(root,field,CustomSetting({ default.coerceIn(0,values.lastIndex.coerceAtLeast(0)) }) {
+            if(values.isNotEmpty())field.setSelection(it)
+        })
         return field
     }
     private fun switchShape(color:Int,w:Int,h:Int):GradientDrawable = GradientDrawable().apply {
@@ -683,7 +690,7 @@ class MainActivity: Activity() {
             if(id!="fit_display_resolution_v1")item.full(label(note,12f,mutedColor).apply { gravity=Gravity.CENTER })
         }
         root.full(item);root.space(8)
-        registerCustomReset(root) { control.isChecked=default }
+        registerCustomSetting(root,control,CustomSetting({ if(default)1 else 0 }) { control.isChecked=it!=0 })
         return control
     }
     private fun settingInfo(id:String):Pair<String,String> = when(id) {
@@ -1043,7 +1050,7 @@ class MainActivity: Activity() {
                 .setNegativeButton("Отмена",null)
                 .setPositiveButton("Сбросить") { _,_ ->
                     if(canChangeConnection() && fitPermissionStage==0 && selectedPreset==StreamQualityPreset.entries.size) {
-                        customResets.forEach { it() }
+                        customSettings.values.forEach { it.reset() }
                         refreshSummary()
                         save()
                     }
@@ -1316,8 +1323,8 @@ class MainActivity: Activity() {
         it.resolutionIndex==resolution.selectedItemPosition && it.fpsIndex==fps.selectedItemPosition && it.mbps==bitrate.progress+2
     }
     private fun applyPreset(preset:StreamQualityPreset) {
-        // Presets set quality; custom tuning is gated at START. Keep unrelated
-        // codec, transport, sound and latency preferences chosen independently.
+        // Quality fields follow the selected preset; other custom controls stay
+        // untouched and their effective defaults are resolved only at START.
         resolution.setSelection(preset.resolutionIndex)
         fps.setSelection(preset.fpsIndex)
         bitrate.progress=preset.mbps-2
@@ -1414,20 +1421,22 @@ class MainActivity: Activity() {
         if(fitDisplay.isChecked && !DisplayPowerController.authorized()) {
             if(isUsb)UsbSenderBridge.stream(false);pendingAddress=null;requestStreamPermission();refreshConnection();return
         }
+        val preset=StreamQualityPreset.entries.getOrNull(selectedPreset)
+        val streamResolution=preset?.resolution ?: StreamResolution.entries[resolution.selectedItemPosition]
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
-            .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[transport.selectedItemPosition]).putExtra("codec",supported[codec.selectedItemPosition]).putExtra("shortEdge",StreamResolution.entries[resolution.selectedItemPosition].let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
-            .putExtra("fps",selectedFps()).putExtra("bitrate",(bitrate.progress+2)*1000000)
-            .putExtra("encoder_headroom",false).putExtra("asyncEncoder",asyncEncoder.isChecked)
+            .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[effective(transport)]).putExtra("codec",supported[effective(codec)]).putExtra("shortEdge",streamResolution.let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
+            .putExtra("fps",preset?.fps ?: selectedFps()).putExtra("bitrate",(preset?.mbps ?: (bitrate.progress+2))*1000000)
+            .putExtra("encoder_headroom",false).putExtra("asyncEncoder",effective(asyncEncoder))
             .putExtra("encoderCap",customTuning(encoderCap))
             .putExtra("encoderRate",customTuning(encoderRate))
             .putExtra("normalDeltaMbps",customTuning(normalDeltaPacing))
             .putExtra("largeDeltaMbps",customTuning(largeDeltaPacing))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
-            .putExtra("videoQos",videoQos.isChecked).putExtra("cbr",mode.selectedItemPosition==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[key.selectedItemPosition])
-            .putExtra("low",low.isChecked).putExtra("noB",noB.isChecked).putExtra("realtime",realtime.isChecked).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
-        i.putExtra("tvLow",tvLow.isChecked).putExtra("tvSurface",tvSurface.isChecked)
-            .putExtra("tvBalanced",tvBalanced.isChecked).putExtra("tvWifiHigh",tvWifi.isChecked)
+            .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])
+            .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
+        i.putExtra("tvLow",effective(tvLow)).putExtra("tvSurface",effective(tvSurface))
+            .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",effective(tvWifi))
             .putExtra("tvPacerWaitMs",customTuning(tvPacerWait))
             .putExtra("tvPhaseMode",customTuning(tvPhase))
             .putExtra("audioTargetMs",customTuning(audioTarget))

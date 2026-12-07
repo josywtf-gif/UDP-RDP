@@ -15,7 +15,7 @@ object ManualTuning {
     fun rate(value:Int,fps:Int):Int = value.takeIf { fps==60 && it in rates } ?: AUTO
     fun audioTarget(value:Int):Int = value.takeIf { it in audioTargets } ?: AUTO
     fun switchMode(value:Int):Int = if(value==OFF)OFF else AUTO
-    fun forPreset(custom:Boolean,value:Int):Int = if(custom)value else AUTO
+    fun forPreset(custom:Boolean,value:Int,defaultValue:Int=AUTO):Int = if(custom)value else defaultValue
     // AUTO is a persisted policy, never a position on the numeric scale.
     fun displayedValue(requested:Int,reference:Int,manualEnabled:Boolean=true):Int =
         if(requested==AUTO || !manualEnabled)reference else requested
