@@ -376,3 +376,5 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 2026-12-08 — RELEASE-CHANNELS-002 — WAITING_FOR_TEST. Shared updater preference default OFF; both sender/receiver About show actual installed beta in orange and channel toggle. Stable endpoint latest; beta opt-in chooses newest compatible official stable/prerelease by Android versionCode, validates exact APK version/name/package/certificate. Turning OFF never downgrades; first beta manual install from releases because v249 frozen. Beta CI pending; no stable promotion.
 
 2026-12-08 — REPO-RENAME-HOTFIX-001 — WAITING_FOR_TEST. Canonical updater URL in beta and independently in stable; CI and on-device update check required. Media optimization gates unchanged.
+
+2026-12-08 — RELEASE-PUBLISH-403-001 — WAITING_FOR_TEST. Beta publication HTTP403 after successful signed build; branch advanced during run. Guard remote HEAD before creating release/tag and build fresh beta. No token widening or media changes. Verify new prerelease and both README links.
