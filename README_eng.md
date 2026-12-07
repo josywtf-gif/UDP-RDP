@@ -4,7 +4,7 @@
   <a href="README.md"><img src="docs/buttons/ru.svg" alt="Русский" width="48%"></a> <a href="README_eng.md"><img src="docs/buttons/en.svg" alt="English" width="48%"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/josywtf-gif/UDP-RDP/releases/latest"><img src="docs/buttons/stable-en.svg" alt="Stable" width="48%"></a> <a href="https://github.com/josywtf-gif/UDP-RDP/releases/tag/v1.0.250-beta.250"><img src="docs/buttons/beta-en.svg" alt="Beta" width="48%"></a>
+  <a href="https://github.com/josywtf-gif/UDP-RDP/releases/latest"><img src="docs/buttons/stable-en.svg" alt="Stable" width="48%"></a> <a href="https://github.com/josywtf-gif/UDP-RDP/releases/tag/v1.0.251-beta.253"><img src="docs/buttons/beta-en.svg" alt="Beta" width="48%"></a>
 </p>
 
 **UDP-RDP** streams your Android phone or tablet screen and audio to Android TV, a TV box or another Android device. Designed for low-latency gaming on a bigger screen. No internet connection is required for streaming.
