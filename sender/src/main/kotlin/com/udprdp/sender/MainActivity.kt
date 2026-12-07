@@ -362,6 +362,10 @@ class MainActivity: Activity() {
             card.full(head)
             val body=AccordionPanel(this).apply { visibility=View.GONE }
             divider(body);art(body,kinds[index]);body.space(6);body.full(label(descriptions[index],13f,mutedColor));body.space(10)
+            if(index==0) {
+                tvWifi=toggle(body,"Wi-Fi High Performance","tv_wifi_high",false)
+                tvWifi.setOnCheckedChangeListener { _,checked -> prefs.edit().putBoolean("tv_wifi_high",checked).apply() }
+            }
             card.full(body)
             connectionCards.add(card);connectionNames.add(name);connectionMarks.add(mark);connectionBodies.add(body)
             clickableCard(card,20) {
@@ -710,7 +714,7 @@ class MainActivity: Activity() {
         "tv_balanced" -> "Адаптивно выравнивает отображение кадров на ТВ." to "frames"
         "custom_vendor_latency" -> "Оптимизация Qualcomm при поддержке Low Latency. Вкл. — меньше задержка; выкл. — возможна лучшая совместимость, но риск фризов." to "chip"
         "custom_tv_phase" -> "Привязка кадров к фазе экрана. Вкл. — ровнее показ; выкл. — возможна меньшая задержка, но риск рывков. Pacer остаётся активным." to "frames"
-        "tv_wifi_high" -> "Режим Wi-Fi повышенной производительности на поддерживаемых ТВ." to "network"
+        "tv_wifi_high" -> "Для поддерживаемых ТВ с Android до 14. Иначе — штатный режим Wi-Fi." to "network"
         "transmit_audio" -> "Передавать внутренний звук игры на телевизор." to "audio"
         "transport_v4" -> "RTP / UDP — обычный режим; TCP — только для диагностики." to "network"
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
@@ -951,11 +955,10 @@ class MainActivity: Activity() {
         realtime = toggle(latency, "Приоритет реального времени", "realtime", true)
         asyncEncoder = toggle(latency, "Асинхронный кодер (с автоматическим откатом)", "async_encoder_v70", true)
 
-        val receiver = section(options, "Воспроизведение на ТВ", "Декодер, вывод и Wi-Fi")
+        val receiver = section(options, "Воспроизведение на ТВ", "Декодер и вывод")
         tvLow = toggle(receiver, "Низкая задержка декодера", "tv_low", true)
         tvSurface = toggle(receiver, "SurfaceView (выкл. — TextureView)", "tv_surface", true)
         tvBalanced = toggle(receiver, "Адаптивная плавность кадров", "tv_balanced", true)
-        tvWifi = toggle(receiver, "Wi-Fi High Performance (ТВ с Android до 14)", "tv_wifi_high", false)
         // Preserve the effective old preference: either old switch could disable audio.
         if(!prefs.contains("transmit_audio")) {
             prefs.edit().putBoolean("transmit_audio",prefs.getBoolean("audio",true) && !prefs.getBoolean("tv_mute",false))
@@ -1067,9 +1070,6 @@ class MainActivity: Activity() {
         advice.space(5)
         advice.full(label("• Отключите Miracast / Беспроводной дисплей на ТВ (Настройки → Приложения → Принудительно остановить, если доступно).\n\n• Перед трансляцией в 60 FPS установите 60 Гц в настройках экрана смартфона.\n\n• Добавьте UDP-RDP в исключения энергосбережения на смартфоне и ТВ, если доступно.",12f,mutedColor))
         appOptions.full(advice);appOptions.space(12)
-        val testedDevices=settingCard()
-        testedDevices.full(label("Тесты проводились на смартфоне POCO F8 Pro и телевизоре TCL 65P6K.",14f))
-        appOptions.full(testedDevices);appOptions.space(12)
         fitDisplay = toggle(playback, "Подогнать разрешение", "fit_display_resolution_v1", false)
         fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35
         playback.full(label("Android 15+ · Требуется Shizuku. После остановки исходное разрешение и DPI восстанавливаются.",12f,mutedColor))
@@ -1194,6 +1194,7 @@ class MainActivity: Activity() {
             val enabled=canChangeConnection()
             card.isEnabled=enabled;card.alpha=if(enabled)1f else .65f
         }
+        if(::tvWifi.isInitialized)tvWifi.isEnabled=!isUsb && canChangeConnection()
         if(::fitDisplay.isInitialized) {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
             fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
@@ -1365,7 +1366,7 @@ class MainActivity: Activity() {
             .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
             .putBoolean("async_encoder_v70",asyncEncoder.isChecked).remove("probe_baseline").remove("qp_guard").remove("qp_guard_v2").putBoolean("video_qos",videoQos.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
-            .putBoolean("tv_balanced",tvBalanced.isChecked).putBoolean("tv_wifi_high",tvWifi.isChecked)
+            .putBoolean("tv_balanced",tvBalanced.isChecked)
             .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
             .putBoolean("save_report",saveReport.isChecked).apply()
     }
@@ -1436,7 +1437,7 @@ class MainActivity: Activity() {
             .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])
             .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",effective(tvLow)).putExtra("tvSurface",effective(tvSurface))
-            .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",effective(tvWifi))
+            .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",!isUsb && tvWifi.isChecked)
             .putExtra("tvPacerWaitMs",customTuning(tvPacerWait))
             .putExtra("tvPhaseMode",customTuning(tvPhase))
             .putExtra("audioTargetMs",customTuning(audioTarget))

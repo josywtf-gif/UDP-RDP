@@ -324,8 +324,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "if(!sessionUsb)runCatching { wifiLock=",
-    "b": "if(!sessionUsb && !embeddedReceiver)runCatching { wifiLock=",
+    "a": "if(!sessionUsb) {\n                @Suppress(\"DEPRECATION\")\n                val requested=",
+    "b": "if(!sessionUsb && !embeddedReceiver) {\n                @Suppress(\"DEPRECATION\")\n                val requested=",
     "count": 1
   },
   {

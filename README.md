@@ -44,6 +44,8 @@
 
 В разделе «Свои параметры» доступны выбор кодека и качества, интервал IDR, настройки низкой задержки, кодера, декодера, вывода, тестовый TCP по Wi-Fi и экспериментальный приоритет AF41.
 
+В настройках «Способ подключения → Wi-Fi» доступен общий переключатель Wi-Fi High Performance (по умолчанию выключен). Он не зависит от пресетов и запрашивается только на приёмниках с Android до 14; если запрос отклонён с ошибкой или Android 14+, используется штатный Low Latency. Запрос системного режима не гарантирует его аппаратную активацию.
+
 Раздел «Экспериментально»:
 
 - Encoder FPS CAP и Operating Rate (ручная настройка для 60 FPS).
@@ -68,7 +70,7 @@
 
 ### Требования и рекомендации
 
-- Проверки предыдущих версий проводились на POCO F8 Pro и TCL 65P6K. Аппаратная проверка объединённого приложения ещё не завершена.
+- Аппаратная проверка объединённого приложения продолжается.
 - Android 10+ на обоих устройствах; аппаратные кодеки, поддерживающие выбранный режим. Shizuku не требуется для обычной трансляции без подгонки разрешения.
 - Для USB необходим доступный USB Host на приёмнике и доверенная ADB-авторизация. После использования отладку можно отключить.
 - Для 60 FPS рекомендуется заранее установить 60 Гц на смартфоне. На ТВ при необходимости отключите Miracast / беспроводной дисплей, а на обоих устройствах — ограничения энергосбережения для приложения.
@@ -119,6 +121,8 @@ Resolution depends on the source aspect ratio and hardware codec capabilities. N
 
 Custom settings include codec and quality selection, IDR interval, low-latency encoding and decoding, playback options, TCP testing over Wi-Fi and experimental AF41 traffic priority.
 
+Settings → Connection method → Wi-Fi includes a global Wi-Fi High Performance switch (off by default), independent of presets. It is requested only on receivers below Android 14; if the request throws an error or the receiver runs Android 14+, the standard Low Latency mode is used. A system mode request does not guarantee hardware activation.
+
 Experimental settings:
 
 - Encoder FPS CAP and Operating Rate (manual tuning for 60 FPS).
@@ -143,7 +147,7 @@ Migration: download the new APK manually once. It upgrades the old sender packag
 
 ### Requirements and recommendations
 
-- Earlier versions were tested on the POCO F8 Pro and TCL 65P6K. On-device validation of the unified application is still pending.
+- On-device validation of the unified application is ongoing.
 - Android 10+ on both devices; hardware codecs supporting the selected mode. Shizuku is not required for ordinary streaming without display fitting.
 - USB requires accessible USB Host support on the receiver and trusted ADB authorization. USB debugging can be disabled afterwards.
 - For 60 FPS, set the phone display to 60 Hz before streaming. If necessary, disable Miracast / wireless display on the TV and exempt the app from battery restrictions on both devices.
