@@ -107,30 +107,43 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/prune_releases.py "$GITHUB_REPOSITORY" "${{ steps.version.outputs.tag }}"
-      - name: Refresh latest beta link on the project home page
+      - name: Refresh latest beta links in localized README files
         if: always() && github.ref_name == 'beta' && steps.publish.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/contents/README.md?ref=main" > /tmp/udprdp-readme.json
-          python3 - <<'PY' > /tmp/udprdp-readme-update.json
-          import base64, json, os, re
+          git fetch origin refs/heads/main
+          workdir="$(mktemp -d)"
+          git worktree add --detach "$workdir" FETCH_HEAD
+          trap 'git worktree remove --force "$workdir"' EXIT
+          (
+            cd "$workdir"
+            python3 - <<'PY'
+          import os, re
           from pathlib import Path
-          current = json.loads(Path('/tmp/udprdp-readme.json').read_text())
           tag = os.environ['TAG']
           if not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.\d+', tag):
               raise SystemExit('Unexpected beta tag')
-          old = base64.b64decode(current['content']).decode('utf-8')
           prefix = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '/releases/tag/'
-          pattern = r'(?<=href=")' + re.escape(prefix) + r'v\d+\.\d+\.\d+-beta\.\d+(?="><img src="docs/buttons/beta\.svg")'
-          new, count = re.subn(pattern, prefix + tag, old)
-          if count != 1:
-              raise SystemExit('Expected exactly one beta button link')
-          if new != old:
-              print(json.dumps({'message': 'docs: refresh latest beta button to ' + tag, 'branch': 'main', 'sha': current['sha'], 'content': base64.b64encode(new.encode('utf-8')).decode('ascii')}))
+          files = {'README.md': 'beta', 'README_ru.md': 'beta', 'README_eng.md': 'beta-en'}
+          updates = {}
+          for name, icon in files.items():
+              path = Path(name)
+              old = path.read_text(encoding='utf-8')
+              pattern = r'(?<=href=")' + re.escape(prefix) + r'v\d+\.\d+\.\d+-beta\.\d+(?="><img src="docs/buttons/' + re.escape(icon) + r'\.svg")'
+              new, count = re.subn(pattern, prefix + tag, old)
+              if count != 1:
+                  raise SystemExit(f'Expected exactly one beta button in {name}')
+              updates[path] = new
+          for path, content in updates.items():
+              if path.read_text(encoding='utf-8') != content:
+                  path.write_text(content, encoding='utf-8')
           PY
-          if [ -s /tmp/udprdp-readme-update.json ]; then
-            gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/README.md" --input /tmp/udprdp-readme-update.json --jq '.commit.sha'
-          fi
+            git add -- README.md README_ru.md README_eng.md
+            if ! git diff --cached --quiet; then
+              git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "docs: refresh beta links to $TAG"
+              git push origin HEAD:refs/heads/main
+            fi
+          )
