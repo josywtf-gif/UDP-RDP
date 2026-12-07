@@ -608,3 +608,11 @@
 
 ## 2026-12-08 — RELEASE-CHANNELS-001 — WAITING_FOR_TEST
 - Stable baseline v1.0.249 9b42769b4e2b8af5d56cf9b032ad1c6537411381; release 47921018641 and codec probe 47921018532 success. Created beta/releases at baseline. Main gets infrastructure-only guard; no new stable APK. New workflow accepts beta and releases only, ignores branch creation, serializes build/version publication, refuses reused versionCode/tag. Promotion only after explicit user approval by updating releases to selected beta commit. Stable 1.0.250 is next, beta 1.0.250-beta.<run number>. Global monotonic versionCode maintained; release body includes marker, old stable tags retain fallback. Independent retention up to 10 stable and 10 beta releases; no tag deletions or stable eviction from beta. Tests extended; full build/publish verification pending. No APK runtime changes in this infrastructure commit.
+
+## 2026-12-08 — DOC-RELEASE-BUTTONS-001 — графическая навигация README
+
+- Тип: документация. Статус: WAITING_FOR_TEST (повторное чтение после публикации).
+- Исходный HEAD main: ef92b7348e1aa77b577cc25fb1a6d28c13910f82.
+- Коммит: DOC-RELEASE-BUTTONS-001. Файлы: README.md, docs/buttons/*.svg, changelog.md.
+- Четыре локальных SVG: RU, EN, Stable, Beta. Стабильная ссылка использует /releases/latest; бета — подтверждённый prerelease v1.0.250-beta.250. Исходный текст README сохранён.
+- Код, APK, зависимости и стабильный канал не изменены. APK-сборка и физические тесты не требуются для документации; проверить ссылки, SVG и дифф. Откат — revert этого коммита.

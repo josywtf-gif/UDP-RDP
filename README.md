@@ -1,6 +1,13 @@
 # UDP-RDP
 
-[Русский](#русский) · [English](#english) · [Скачать / Download APK](https://github.com/josywtf-gif/UDP-RTP/releases/latest)
+<p align="center">
+  <a href="#русский"><img src="docs/buttons/ru.svg" alt="Русский" width="140"></a>
+  <a href="#english"><img src="docs/buttons/en.svg" alt="English" width="140"></a>
+</p>
+<p align="center">
+  <a href="https://github.com/josywtf-gif/UDP-RTP/releases/latest"><img src="docs/buttons/stable.svg" alt="Стабильная / Stable" width="160"></a>
+  <a href="https://github.com/josywtf-gif/UDP-RTP/releases/tag/v1.0.250-beta.250"><img src="docs/buttons/beta.svg" alt="Бета / Beta" width="160"></a>
+</p>
 
 ## Русский
 

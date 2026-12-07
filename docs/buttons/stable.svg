@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="60" viewBox="0 0 160 60" role="img">
+<title>Стабильная — Stable · APK</title>
+<rect x="1" y="1" width="158" height="58" rx="13" fill="#12291f" stroke="#69e2a5" stroke-opacity=".65"/>
+<rect x="2" y="2" width="156" height="30" rx="12" fill="#ffffff" opacity=".035"/>
+<circle cx="27" cy="30" r="15" fill="#69e2a5" opacity=".13"/>
+<g transform="translate(17 20)" fill="none" stroke="#69e2a5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2v11m-4-4 4 4 4-4M3 14v4h14v-4"/></g>
+<g font-family="system-ui, -apple-system, Segoe UI, sans-serif"><text x="49" y="25" font-size="13.5" font-weight="700" fill="#f3f6f5">Стабильная</text><text x="49" y="41" font-size="10.5" font-weight="500" fill="#69e2a5">Stable · APK</text></g>
+</svg>
