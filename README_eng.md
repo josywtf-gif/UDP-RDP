@@ -4,7 +4,7 @@
   <a href="README_ru.md"><img src="docs/buttons/ru.svg" alt="Русский" width="48%"></a> <a href="README_eng.md"><img src="docs/buttons/en.svg" alt="English" width="48%"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/josywtf-gif/UDP-RTP/releases/latest"><img src="docs/buttons/stable-en.svg" alt="Stable" width="48%"></a> <a href="https://github.com/josywtf-gif/UDP-RTP/releases/tag/v1.0.250-beta.250"><img src="docs/buttons/beta-en.svg" alt="Beta" width="48%"></a>
+  <a href="https://github.com/josywtf-gif/UDP-RDP/releases/latest"><img src="docs/buttons/stable-en.svg" alt="Stable" width="48%"></a> <a href="https://github.com/josywtf-gif/UDP-RDP/releases/tag/v1.0.250-beta.250"><img src="docs/buttons/beta-en.svg" alt="Beta" width="48%"></a>
 </p>
 
 **UDP-RDP** streams your Android phone or tablet screen and audio to Android TV, a TV box or another Android device. Designed for low-latency gaming on a bigger screen. No internet connection is required for streaming.
@@ -64,4 +64,4 @@ Download APKs only from the official GitHub repository. If migrating from the ol
 
 ## Feedback
 
-If you experience streaming problems, attach the TXT report from your phone's Download folder to your [issue](https://github.com/josywtf-gif/UDP-RTP/issues).
+If you experience streaming problems, attach the TXT report from your phone's Download folder to your [issue](https://github.com/josywtf-gif/UDP-RDP/issues).
