@@ -127,7 +127,7 @@ jobs:
           if not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.\d+', tag):
               raise SystemExit('Unexpected beta tag')
           prefix = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '/releases/tag/'
-          files = {'README.md': 'beta', 'README_ru.md': 'beta', 'README_eng.md': 'beta-en'}
+          files = {'README.md': 'beta', 'README_eng.md': 'beta-en'}
           updates = {}
           for name, icon in files.items():
               path = Path(name)
@@ -141,7 +141,7 @@ jobs:
               if path.read_text(encoding='utf-8') != content:
                   path.write_text(content, encoding='utf-8')
           PY
-            git add -- README.md README_ru.md README_eng.md
+            git add -- README.md README_eng.md
             if ! git diff --cached --quiet; then
               git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "docs: refresh beta links to $TAG"
               git push origin HEAD:refs/heads/main
