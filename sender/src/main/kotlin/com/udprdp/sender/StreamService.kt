@@ -1458,6 +1458,7 @@ class StreamService:Service() {
                                         feedbackEpoch=e;feedbackSequence=seq
                                         fun count(name:String)=j.optLong(name,0).coerceIn(0,1_000_000L)
                                         val feedback=VideoLinkFeedback(seq,count("packets").toInt(),count("repaired"),count("missingShards"),count("expired"),count("socketDrops"),count("fullBatches"),count("pendingPeak"),count("lateFrames"),count("decoderOverload").toInt())
+                                        pressure.observeRecoveryLoss(now,feedback.severeRecoveryLoss())
                                         if(feedback.receiverPressure())receiverPressure=(receiverPressure+2).coerceAtMost(4)
                                         else if(feedback.repairPressure())fecPressure.set(true)
                                         sessionReport?.noteEncoder("LinkFeedback epoch=$e seq=$seq; $feedback",current.generation)

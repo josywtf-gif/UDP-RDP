@@ -55,6 +55,31 @@ class ContinuityBudgetTest {
         assertTrue(p.congested(3199))
         assertFalse(p.congested(3200))
     }
+    @Test fun severeRecoveryLossReusesExistingPressureAndFecHold() {
+        val p=LinkPressure()
+        val fec=FecPolicy()
+        fun feedback(expired:Long,missing:Long)=VideoLinkFeedback(1,350,0,missing,expired,0,1,3,1,0)
+        assertFalse(feedback(1,60).severeRecoveryLoss())
+        assertFalse(feedback(2,15).severeRecoveryLoss())
+        assertTrue(feedback(2,16).severeRecoveryLoss())
+        assertFalse(feedback(2,16).receiverPressure())
+        p.observeRecoveryLoss(1000,true)
+        assertFalse(p.congested(1000))
+        assertEquals(3,fec.update(1000,true,p.congested(1000)))
+        p.observeRecoveryLoss(2005,true)
+        assertTrue(p.congested(2005))
+        assertEquals(2,fec.update(2005,true,p.congested(2005)))
+        p.observeRecoveryLoss(3000,false)
+        assertTrue(p.congested(3504))
+        assertFalse(p.congested(3505))
+        p.observeRecoveryLoss(4000,true)
+        p.observeRecoveryLoss(4500,false)
+        p.observeRecoveryLoss(5000,true)
+        assertFalse(p.congested(5000))
+        p.observeRecoveryLoss(6501,true)
+        assertFalse(p.congested(6501))
+        assertEquals(3,fec.update(6501,false,p.congested(6501)))
+    }
     @Test fun expandedJitterWindowRetainsNinePackets() {
         val q=AudioJitterBuffer(2160)
         repeat(9){q.offer(it,ByteArray(960),0,it.toLong()+1,it.toLong()+1)}

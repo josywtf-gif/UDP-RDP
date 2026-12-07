@@ -19,7 +19,10 @@ object SyncRequestPolicy {
         // a recovery cascade, not a new remote loss. Bound its retry rate.
         if(localReset && lastRequest>0L && lastSent>=lastRequest && lastSent-lastRequest<=250L &&
             now-lastRequest<(if(pressure)750L else 600L))return false
-        if(lastRequest>0L && now-lastRequest<(if(pressure)450L else 350L))return false
+        // Only repeated remote recovery is slowed during pressure; keep the
+        // existing local reset and first-key behaviour.
+        val retry=if(pressure) { if(localReset)450L else 1000L } else 350L
+        if(lastRequest>0L && now-lastRequest<retry)return false
         return lastSent<=0L || now-lastSent>=(if(pressure)450L else 250L)
     }
     /** Reliable transport has no packet-loss repair; coalesce decoder resets. */

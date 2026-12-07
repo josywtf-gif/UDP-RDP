@@ -11,5 +11,12 @@ class LinkPressure {
         pressureAt=now
         if(pressureVotes>=2)pressureUntil=maxOf(pressureUntil,now+1500)
     }
+    // Consecutive severe erasure reports are a recovery-load signal, not
+    // proof of local socket saturation. Reuse the same bounded pressure hold.
+    private var recoveryLossAt:Long?=null
+    fun observeRecoveryLoss(now:Long,severe:Boolean) {
+        if(severe && recoveryLossAt?.let { now-it in 0L..1500L }==true)observePressure(now,2)
+        recoveryLossAt=if(severe)now else null
+    }
     fun congested(now:Long)=now<pressureUntil
 }

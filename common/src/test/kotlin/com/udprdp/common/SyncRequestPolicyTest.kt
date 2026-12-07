@@ -33,6 +33,15 @@ class SyncRequestPolicyTest {
         assertTrue(SyncRequestPolicy.nativeRecoveryReady(1350,1000,0,false,false,true))
         assertFalse(SyncRequestPolicy.nativeRecoveryReady(2000,1000,1100,true,false,true))
     }
+    @Test fun pressureLimitsRemoteRetriesWithoutDelayingFirstOrLocalRecovery(){
+        assertTrue(SyncRequestPolicy.nativeRecoveryReady(1000,0,0,false,true,false))
+        assertFalse(SyncRequestPolicy.nativeRecoveryReady(1999,1000,1100,false,true,false))
+        assertTrue(SyncRequestPolicy.nativeRecoveryReady(2000,1000,1100,false,true,false))
+        assertTrue(SyncRequestPolicy.nativeRecoveryReady(1750,1000,1100,false,true,true))
+        assertTrue(SyncRequestPolicy.nativeRecoveryReady(1450,1000,1100,false,false,false))
+        assertFalse(SyncRequestPolicy.nativeRecoveryReady(3000,1000,1100,true,true,false))
+        assertTrue(SyncRequestPolicy.transportReady(1750,1000,1100,false,true,false))
+    }
     @Test fun suppressesRemoteIdrStorm(){
         assertFalse(SyncRequestPolicy.allowed(1100,900,1000,false,false,true))
         assertFalse(SyncRequestPolicy.allowed(1349,900,1000,false,false,true))
