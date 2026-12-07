@@ -1,7 +1,7 @@
 name: Build and release
 on:
   push:
-    branches: [main, unified-app]
+    branches: [beta, releases]
   workflow_dispatch:
 permissions:
   contents: write
@@ -10,6 +10,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   release:
+    # Main is a frozen legacy/default branch, not a publication channel.
+    if: (github.ref == 'refs/heads/beta' || github.ref == 'refs/heads/releases') && (github.event_name != 'push' || !github.event.created)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,6 +22,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+      - name: Resolve release channel and independent version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/prune_releases.py version "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
       - name: Install Android SDK
         run: |
           SDKMANAGER="$(command -v sdkmanager || true)"
@@ -53,7 +60,7 @@ jobs:
       - name: Test release retention policy
         run: python3 -m unittest discover -s tools -p 'test_prune_releases.py'
       - name: Test protocol and build unified APK
-        run: gradle :common:testReleaseUnitTest :sender:assembleRelease --no-daemon -PversionCode="$GITHUB_RUN_NUMBER" -PversionName="1.0.$GITHUB_RUN_NUMBER"
+        run: gradle :common:testReleaseUnitTest :sender:assembleRelease --no-daemon -PversionCode="${{ steps.version.outputs.code }}" -PversionName="${{ steps.version.outputs.name }}"
       - name: Sign and verify unified release APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -66,7 +73,7 @@ jobs:
             sender/build/outputs/apk/release/sender-release-unsigned.apk dist/UDP-RDP.apk
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging dist/UDP-RDP.apk > /tmp/udprdp-badging.txt
           cat /tmp/udprdp-badging.txt
-          grep -F "package: name='com.udprdp.sender'" /tmp/udprdp-badging.txt
+          grep -F "package: name='com.udprdp.sender' versionCode='${{ steps.version.outputs.code }}' versionName='${{ steps.version.outputs.name }}'" /tmp/udprdp-badging.txt
           grep -F "sdkVersion:'29'" /tmp/udprdp-badging.txt
           grep -F "launchable-activity: name='com.udprdp.sender.ModeLauncherActivity'" /tmp/udprdp-badging.txt
           grep -F "leanback-launchable-activity: name='com.udprdp.sender.ModeLauncherActivity'" /tmp/udprdp-badging.txt
@@ -75,18 +82,27 @@ jobs:
           name: UDP-RDP-APKs
           path: dist/*.apk
       - name: Publish GitHub release
-        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.name }}
+          CODE: ${{ steps.version.outputs.code }}
         run: |
-          tag="v1.0.$GITHUB_RUN_NUMBER"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" dist/*.apk --clobber
-          else
-            gh release create "$tag" dist/*.apk --target "$GITHUB_SHA" --title "UDP-RDP 1.0.$GITHUB_RUN_NUMBER" --generate-notes
+          set -euo pipefail
+          # Never replace an already published release or reuse an existing tag.
+          if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
+            echo "::error::Release tag already exists: $TAG"
+            exit 1
           fi
-      - name: Keep the latest 10 published releases
-        if: github.ref == 'refs/heads/main'
+          if [ "$GITHUB_REF_NAME" = beta ]; then
+            channel=(--prerelease --latest=false)
+          elif [ "$GITHUB_REF_NAME" = releases ]; then
+            channel=(--latest=true)
+          else
+            exit 1
+          fi
+          gh release create "$TAG" dist/UDP-RDP.apk --target "$GITHUB_SHA" --title "UDP-RDP $VERSION" "${channel[@]}" --notes "<!-- udp-rdp-versionCode: $CODE -->" --generate-notes
+      - name: Keep the latest 10 releases in this channel
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/prune_releases.py "$GITHUB_REPOSITORY" "v1.0.$GITHUB_RUN_NUMBER"
+        run: python3 tools/prune_releases.py "$GITHUB_REPOSITORY" "${{ steps.version.outputs.tag }}"

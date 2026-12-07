@@ -2,7 +2,7 @@ name: W01.1 isolated codec probe
 on:
   workflow_dispatch:
   push:
-    branches: [main, unified-app]
+    branches: [beta, releases]
     paths:
       - 'tools/codec-probe/**'
       - 'sender/src/main/**'
