@@ -65,5 +65,3 @@ Download APKs only from the official GitHub repository. If migrating from the ol
 ## Feedback
 
 If you experience streaming problems, attach the TXT report from your phone's Download folder to your [issue](https://github.com/josywtf-gif/UDP-RTP/issues).
-
-[Changelog](changelog.md) · [For developers](DEVELOPMENT.md)

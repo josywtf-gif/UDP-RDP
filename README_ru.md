@@ -65,5 +65,3 @@
 ## Обратная связь
 
 При проблемах с трансляцией приложите TXT-отчёт из папки Download смартфона к сообщению в [Issues](https://github.com/josywtf-gif/UDP-RTP/issues).
-
-[История изменений](changelog.md) · [Для разработчиков](DEVELOPMENT.md)
