@@ -22,6 +22,33 @@ class OrderedPreparationQueueTest {
         for(i in 1..3)assertEquals(i,q.poll(0,TimeUnit.MILLISECONDS))
         assertTrue(q.isEmpty());assertNull(q.poll(1,TimeUnit.MILLISECONDS))
     }
+    @Test fun recoveryExpiryPreservesAdmittedPrefixButLimitsNewNormalFrames(){
+        data class Au(val id:Int,val recovery:Boolean)
+        val disposed=mutableListOf<Int>()
+        val q=OrderedPreparationQueue<Au>(8){disposed.add(it.id)}
+        val exempt:(Au)->Boolean={it.recovery}
+        // v247: six admitted recovery frames remained when the 180ms
+        // admission window expired; do not reset solely due to the limit change.
+        for(i in 1..6)assertTrue(q.offerWithin(Au(i,true),8))
+        assertTrue(q.offerWithin(Au(7,false),3,exempt))
+        assertTrue(q.offerWithin(Au(8,false),3,exempt))
+        assertFalse(q.offerWithin(Au(9,false),3,exempt)) // physical cap
+        assertEquals(1,q.poll(0,TimeUnit.MILLISECONDS)?.id)
+        assertTrue(q.offerWithin(Au(9,false),3,exempt))
+        assertEquals(2,q.poll(0,TimeUnit.MILLISECONDS)?.id)
+        assertFalse(q.offerWithin(Au(10,false),3,exempt)) // three normal slots
+        for(i in 3..6)assertEquals(i,q.poll(0,TimeUnit.MILLISECONDS)?.id)
+        assertFalse(q.offerWithin(Au(10,false),3,exempt)) // steady state
+        assertEquals(7,q.poll(0,TimeUnit.MILLISECONDS)?.id)
+        assertTrue(q.offerWithin(Au(10,false),3,exempt))
+        for(i in 8..10)assertEquals(i,q.poll(0,TimeUnit.MILLISECONDS)?.id)
+        assertTrue(q.isEmpty());assertTrue(disposed.isEmpty())
+        // No exemption on TCP: same old live-limit behavior.
+        for(i in 1..6)assertTrue(q.offerWithin(Au(i,true),8))
+        assertFalse(q.offerWithin(Au(7,false),3))
+        assertEquals(6,q.clear())
+        assertEquals((1..6).toList(),disposed)
+    }
     @Test fun clearNeverDisposesInFlightPayload(){
         val disposed=mutableListOf<Int>()
         val q=OrderedPreparationQueue<Int>(3){disposed.add(it)}

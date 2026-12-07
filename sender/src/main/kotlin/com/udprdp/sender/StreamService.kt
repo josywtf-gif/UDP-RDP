@@ -1174,7 +1174,8 @@ class StreamService:Service() {
                         var unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,queuedNs,ptsUs,encUs,epoch,currentSpec.isNativeUdp && catchingUp)
                         val limit=if(catchingUp)budget.recoveryQueueCapacity else 3
                         if((oldest!=null && enqueueNs-oldest.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp) else budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,queuedRecovery(oldest,enqueueNs)))) ||
-                            sendQueue.size()>=limit || !sendQueue.offer(unit)) {
+                            !sendQueue.offerWithin(unit,limit,
+                                if(currentSpec.isNativeUdp && !catchingUp) { queued -> queued.recoveryAdmission } else null)) {
                             if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("LocalQueueReset: key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
                             if(reliableTcp && reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=producer; key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
                             needsKey=true;syncOutstanding=false;requestSync.set(true)

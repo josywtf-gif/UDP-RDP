@@ -7,6 +7,13 @@ import java.util.concurrent.TimeUnit
 class OrderedPreparationQueue<T:Any>(capacity:Int,private val dispose:(T)->Unit) {
     private val queue=ArrayBlockingQueue<T>(capacity)
     fun offer(item:T):Boolean=queue.offer(item)
+    /** A shrinking logical limit must not count previously admitted recovery
+     * items against normal slots. The physical FIFO capacity still applies.
+     * Caller serializes producers; concurrent consumer removals only free room. */
+    fun offerWithin(item:T,limit:Int,exempt:((T)->Boolean)?=null):Boolean {
+        if(queue.size>=limit && (exempt==null || queue.count { !exempt(it) }>=limit))return false
+        return offer(item)
+    }
     fun peek():T?=queue.peek()
     fun isEmpty():Boolean=queue.isEmpty()
     fun size():Int=queue.size
