@@ -14,7 +14,7 @@ import org.json.JSONObject
 import kotlin.concurrent.thread
 
 class Updater(private val activity: Activity, private val asset: String) {
-    private val repo = "josywtf-gif/UDP-RTP"
+    private val repo = UpdateChannel.REPOSITORY
     private val target get() = File(File(activity.cacheDir,"updates").apply { mkdirs() },asset)
     private var pending = false
     private fun ui(action:()->Unit) = activity.runOnUiThread { if (!activity.isFinishing && !activity.isDestroyed) action() }
@@ -30,20 +30,21 @@ class Updater(private val activity: Activity, private val asset: String) {
             try {
                 val c=connection("https://api.github.com/repos/$repo/releases/latest")
                 val j=try { JSONObject(c.inputStream.bufferedReader().use { it.readText() }) } finally { c.disconnect() }
-                val tag=j.getString("tag_name")
-                val next=tag.substringAfterLast('.').toLongOrNull() ?: error("Неверная версия релиза")
+                val release=UpdateChannel.parse(j.getString("tag_name"),j.optBoolean("prerelease"),j.optBoolean("draft"),j.optString("body"))?.takeUnless{it.beta} ?: error("Неверная версия стабильного релиза")
+                val tag=release.tag
+                val next=release.code
                 val current=activity.packageManager.getPackageInfo(activity.packageName,0).longVersionCode
                 if(next<=current) { ui { Toast.makeText(activity,"Установлена последняя версия",Toast.LENGTH_LONG).show() }; return@thread }
                 val assets=j.getJSONArray("assets")
-                val a=(0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name")==asset } ?: error("APK не найден")
+                val a=(0 until assets.length()).map { assets.getJSONObject(it) }.firstOrNull { it.optString("name")==asset && it.optString("state")=="uploaded" && it.optLong("size")>0 } ?: error("APK не найден")
                 val url=a.getString("browser_download_url")
-                require(url.startsWith("https://github.com/$repo/releases/download/"))
+                require(url==UpdateChannel.assetUrl(tag,asset))
                 ui { Ui.showDialog(activity,AlertDialog.Builder(activity).setTitle("Доступна версия $tag").setMessage("Скачать и установить обновление?")
-                    .setNegativeButton("Отмена",null).setPositiveButton("Обновить") { _,_-> download(url,a.optLong("size")) }.create()) }
+                    .setNegativeButton("Отмена",null).setPositiveButton("Обновить") { _,_-> download(url,a.optLong("size"),release) }.create()) }
             } catch(e:Exception) { error(e) }
         }
     }
-    private fun download(url:String,size:Long) {
+    private fun download(url:String,size:Long,release:UpdateChannel.Release) {
         val bar=ProgressBar(activity,null,android.R.attr.progressBarStyleHorizontal).apply { max=100; isIndeterminate=size<=0 }
         val cancelled=java.util.concurrent.atomic.AtomicBoolean(false)
         val content=LinearLayout(activity).apply {
@@ -71,7 +72,7 @@ class Updater(private val activity: Activity, private val asset: String) {
                 val pm=activity.packageManager
                 val info=pm.getPackageArchiveInfo(tmp.absolutePath,android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES) ?: error("Некорректный APK")
                 val installed=pm.getPackageInfo(activity.packageName,android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES)
-                require(info.packageName==activity.packageName && info.longVersionCode>installed.longVersionCode) { "Неверный пакет или версия" }
+                require(info.packageName==activity.packageName && info.longVersionCode==release.code && info.longVersionCode>installed.longVersionCode && info.versionName==release.name) { "Неверный пакет или версия" }
                 val signers=info.signingInfo?.apkContentsSigners?.toSet().orEmpty()
                 require(signers.isNotEmpty() && signers==installed.signingInfo?.apkContentsSigners?.toSet()) { "Подпись APK не совпадает" }
                 target.delete(); check(tmp.renameTo(target))

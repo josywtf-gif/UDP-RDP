@@ -1,6 +1,6 @@
 # UDP-RDP
 
-[Русский](#русский) · [English](#english) · [Скачать / Download APK](https://github.com/josywtf-gif/UDP-RTP/releases/latest)
+[Русский](#русский) · [English](#english) · [Скачать / Download APK](https://github.com/josywtf-gif/UDP-RDP/releases/latest)
 
 ## Русский
 
@@ -58,7 +58,7 @@
 
 ### Установка и подключение
 
-1. Скачайте единый **UDP-RDP.apk** из [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
+1. Скачайте единый **UDP-RDP.apk** из [Releases](https://github.com/josywtf-gif/UDP-RDP/releases/latest).
 2. Установите один и тот же APK на оба устройства. На источнике выберите «Отправка», на принимающем устройстве — «Приём».
 3. Откройте приложение в выбранных режимах и используйте один из способов подключения ниже.
 
@@ -135,7 +135,7 @@ Experimental settings depend on hardware support. Standard presets use automatic
 
 ### Installation and connection
 
-1. Download the single **UDP-RDP.apk** from [Releases](https://github.com/josywtf-gif/UDP-RTP/releases/latest).
+1. Download the single **UDP-RDP.apk** from [Releases](https://github.com/josywtf-gif/UDP-RDP/releases/latest).
 2. Install the same APK on both devices. Choose Send on the source and Receive on the destination.
 3. Open the app in the selected roles and use one of the connection methods below.
 
