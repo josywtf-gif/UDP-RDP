@@ -27,7 +27,7 @@
 - **Звук:** захват внутреннего аудио, стерео Opus 48 кГц / 160 кбит/с с пакетами 5 мс, резервный PCM16, адаптивное воспроизведение. Передачу звука можно включать и выключать во время трансляции.
 - **Подгонка разрешения:** изменение разрешения и DPI смартфона под экран ТВ с восстановлением исходных параметров после штатной остановки. Требуются Android 15+ и Shizuku.
 - **Диагностика:** оверлей с разрешением, битрейтом, FPS и оценкой задержки; подробный TXT-отчёт в папке Download смартфона после завершения сеанса.
-- **Обновления:** стабильные версии — [Releases/latest](https://github.com/josywtf-gif/UDP-RTP/releases/latest); экспериментальные — [предрелизы](https://github.com/josywtf-gif/UDP-RTP/releases), ветка `beta`. Ветка `releases` обновляется только после явного одобрения. Стабильный номер повышается на один независимо от числа бета-сборок.
+- **Обновления:** стабильные версии — [Releases/latest](https://github.com/josywtf-gif/UDP-RTP/releases/latest); экспериментальные — [предрелизы](https://github.com/josywtf-gif/UDP-RTP/releases), ветка `beta`. Ветка `releases` обновляется только после явного одобрения. Стабильный номер повышается на один независимо от числа бета-сборок. В «О программе» включите «Бета сборка» для экспериментальных обновлений (первый APK беты установите вручную). Оранжевая метка beta показывает установленную сборку; выключение тумблера не понижает версию Android, следующая стабильная версия установится поверх беты.
 
 ### Пресеты качества
 
@@ -104,7 +104,7 @@ Choose a role on first launch. The app remembers your choice and opens the corre
 - **Audio:** internal audio capture, stereo Opus at 48 kHz / 160 kbps with 5 ms packets, PCM16 fallback and adaptive playback. Audio streaming can be toggled during a session.
 - **Display fitting:** adjusts phone resolution and DPI to fit the TV, restoring the original settings after a normal stop. Requires Android 15+ and Shizuku.
 - **Diagnostics:** overlay with resolution, bitrate, FPS and estimated latency; detailed TXT session reports saved to the phone's Download folder when streaming ends.
-- **Updates:** stable builds — [Releases/latest](https://github.com/josywtf-gif/UDP-RTP/releases/latest); experimental builds — [prereleases](https://github.com/josywtf-gif/UDP-RTP/releases), branch `beta`. The `releases` branch is promoted only after explicit approval. Stable patch numbers advance independently of beta builds.
+- **Updates:** stable builds — [Releases/latest](https://github.com/josywtf-gif/UDP-RTP/releases/latest); experimental builds — [prereleases](https://github.com/josywtf-gif/UDP-RTP/releases), branch `beta`. The `releases` branch is promoted only after explicit approval. Stable patch numbers advance independently of beta builds. Enable the beta switch in About for experimental updates (install the first beta APK manually). The orange beta label identifies the installed build; disabling beta updates does not downgrade Android, and the next newer stable build upgrades the beta.
 
 ### Quality presets
 
