@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="200" height="82" viewBox="0 0 200 82" role="img">
+<title>Beta</title>
+<rect x="1" y="1" width="198" height="80" rx="15" fill="#32251a" stroke="#ffc176" stroke-opacity=".8" stroke-width="1.5"/>
+<rect x="3" y="3" width="194" height="39" rx="13" fill="#ffffff" opacity=".045"/>
+<circle cx="40" cy="41" r="22" fill="#ffc176" opacity=".13"/>
+<g transform="translate(24 25) scale(1.6)" fill="none" stroke="#ffc176" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 2h6m-5 0v7l-5 7a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-7V2M6 13h8"/></g>
+<text x="121" y="41" text-anchor="middle" dominant-baseline="central" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="19" font-weight="700" fill="#f3f6f5">Beta</text>
+</svg>
