@@ -8,7 +8,7 @@ import java.nio.ByteBuffer
 /** Each handle belongs exclusively to its network worker. No JNI call can race close(). */
 class NativeVideo private constructor(private var handle: Long) : AutoCloseable {
     private val metadata=LongArray(5)
-    private val stats=LongArray(44)
+    private val stats=LongArray(45)
     companion object {
         init { System.loadLibrary("udprdp_native") }
         @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?, normalDeltaMbps:Int, largeDeltaMbps:Int): Long
@@ -21,7 +21,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun receiveNative(handle: Long, metadata: LongArray): ByteArray?
         @JvmStatic private external fun stageReceiveNative(handle:Long,metadata:LongArray):Int
         @JvmStatic private external fun copyReceiveNative(handle:Long,buffer:ByteBuffer?,size:Int):Boolean
-        @JvmStatic private external fun statsNative(handle: Long, stats: LongArray)
+        @JvmStatic private external fun statsNative(handle: Long, stats: LongArray, diagnostics:Boolean)
         @JvmStatic private external fun feedbackNative(handle:Long):Long
         @JvmStatic private external fun cancelNative(handle: Long)
         @JvmStatic private external fun closeNative(handle: Long)
@@ -51,7 +51,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     }
     /** Interval counters: lost frames, repaired shards, RX datagrams, invalid datagrams, partial expiry, missing IDs, reorder overflow, CRC failure, kernel socket drops (-1 if unavailable), actual RX buffer bytes, full UDP receive batches. */
     /** Borrowed worker-owned array: consume before the next call. */
-    fun takeStats():LongArray { statsNative(handle,stats);return stats }
+    fun takeStats(diagnostics:Boolean=false):LongArray { statsNative(handle,stats,diagnostics);return stats }
     /** High 32 bits: losses; low 32 bits: repaired shards. Consumes both. */
     fun takeFeedback():Long=feedbackNative(handle)
     /** Only the network owner deletes the handle; cancellation can be concurrent. */

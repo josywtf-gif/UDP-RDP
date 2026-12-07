@@ -724,10 +724,11 @@ class MainActivity:Activity() {
         val audioEngine=sessionAudio ?: return
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
         playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure, recoveryId, keySubmitted ->
+            val eventMonoUs=if(s.isNativeUdp)System.nanoTime()/1000 else -1L
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
                     val message=org.json.JSONObject().put("generation",s.generation).put("wire",Wire.VERSION).put("networkLoss",networkLoss).put("requestIdr",requestIdr).put("overload",overload).put("fecPressure",fecPressure)
-                    if(s.isNativeUdp && recoveryId>0L)message.put("decoderEpoch",token).put("recoveryId",recoveryId).put("keySubmitted",keySubmitted)
+                    if(s.isNativeUdp && recoveryId>0L)message.put("decoderEpoch",token).put("recoveryId",recoveryId).put("keySubmitted",keySubmitted).put("diagMonoUs",eventMonoUs)
                     reply("idr",message)
                 }
             }
@@ -755,8 +756,10 @@ class MainActivity:Activity() {
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
             displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,route=sessionRoute,
             requestedPacerWaitMs=receiverOptions.pacerWaitMs,phaseMode=receiverOptions.phaseMode,
-            reportLink={ f -> handler.post {
-                if(session==id && spec?.generation==s.generation && playbackToken==token)reply("linkFeedback",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation).put("decoderEpoch",token).put("sequence",f.sequence).put("packets",f.packets).put("repaired",f.repaired).put("missingShards",f.missingShards).put("expired",f.expired).put("socketDrops",f.socketDrops).put("fullBatches",f.fullBatches).put("pendingPeak",f.pendingPeak).put("lateFrames",f.lateFrames).put("decoderOverload",f.decoderOverload))
+            reportLink={ f ->
+                val eventMonoUs=System.nanoTime()/1000
+                handler.post {
+                if(session==id && spec?.generation==s.generation && playbackToken==token)reply("linkFeedback",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation).put("decoderEpoch",token).put("sequence",f.sequence).put("packets",f.packets).put("repaired",f.repaired).put("missingShards",f.missingShards).put("expired",f.expired).put("socketDrops",f.socketDrops).put("fullBatches",f.fullBatches).put("pendingPeak",f.pendingPeak).put("lateFrames",f.lateFrames).put("decoderOverload",f.decoderOverload).put("diagMonoUs",eventMonoUs))
             } }) { e ->
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {

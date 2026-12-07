@@ -871,9 +871,9 @@ class StreamService:Service() {
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
                     if(currentSpec.isNativeUdp && at-nativeStatsAt>=1000){
-                        native?.takeStats()?.let { s ->
+                        native?.takeStats(reportEnabled)?.let { s ->
                             if(token==encoderToken && s.size>=34 && (s[30]>=4L || s[29]>=2L))localVideoPressure.incrementAndGet()
-                            if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]},smoothFrames=${s.getOrElse(34){0L}},fastFrames=${s.getOrElse(35){0L}},pacingRateMbps=${s.getOrElse(36){0L}},batch=${s.getOrElse(37){0L}},normalDeltaFrames=${s.getOrElse(40){0L}},largeDeltaFrames=${s.getOrElse(41){0L}},normalDeltaMaxMbps=${s.getOrElse(42){0L}},largeDeltaMaxMbps=${s.getOrElse(43){0L}}"
+                            if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]},smoothFrames=${s.getOrElse(34){0L}},fastFrames=${s.getOrElse(35){0L}},pacingRateMbps=${s.getOrElse(36){0L}},batch=${s.getOrElse(37){0L}},normalDeltaFrames=${s.getOrElse(40){0L}},largeDeltaFrames=${s.getOrElse(41){0L}},normalDeltaMaxMbps=${s.getOrElse(42){0L}},largeDeltaMaxMbps=${s.getOrElse(43){0L}}" + if(reportEnabled) " outqBytes=${s.getOrElse(44){-1L}} txNice=${runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()} txCpuNs=${android.os.Debug.threadCpuTimeNanos()}" else ""
                         }
                         nativeStatsAt=at
                     }
@@ -958,6 +958,7 @@ class StreamService:Service() {
                             lastKeySentMs.set(SystemClock.elapsedRealtime())
                             // Leave requests received during transmission intact.
                         }
+                        if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("UdpKeySent: id=$id; epoch=${unit.epoch}; ptsUs=${unit.ptsUs}; bytes=${unit.payload.size}; ageUs=$queueUs; sendUs=$sendUs; discontinuity=$workerNeedsKey",currentSpec.generation)
                         if(workerNeedsKey)sessionReport?.noteEncoder("First/resync IDR sent; afterAttachMs=${if(attachedAtMs>0)SystemClock.elapsedRealtime()-attachedAtMs else -1}",currentSpec.generation)
                         workerNeedsKey=false;sentKeys.incrementAndGet()
                         if(token==encoderToken && unit.epoch==sendEpoch.get())sourceBlockedSince.set(0)
@@ -1316,6 +1317,11 @@ class StreamService:Service() {
                 var lastAcceptedProbeMs=0L
                 var clockBestAt=0L
                 val pendingProbes=LinkedHashMap<Long,Long>()
+                var probeSent=0;var probeSendErrors=0;var probeMatched=0;var probeInvalid=0;var probeEvicted=0;var probeLate=0
+                var probeMaxUs=-1L;var lastProbeRttUs=-1L
+                var localVotes=0;var rxVotes=0;var severeReports=0
+                var previousControlTick=0L;var controlGapMs=0L
+                var lastBssid:String?=null
                 var lastStats=SystemClock.elapsedRealtime()
                 var lastResourceAt=lastStats
                 var stats=org.json.JSONArray()
@@ -1327,16 +1333,28 @@ class StreamService:Service() {
                     if(controlGeneration!=current.generation) {
                         controlGeneration=current.generation;lastAck=now;lastStart=0L;highRttCount=0;remoteRecovering=false;link=AdaptiveLink();fecPolicy=FecPolicy();lastFecTick=0L;lastPressureTick=0L;receiverPressure=0;lastAckT0=-1L
                         pendingProbes.clear();lastAcceptedProbeMs=0L;clockBestAt=0L
+                        probeSent=0;probeSendErrors=0;probeMatched=0;probeInvalid=0;probeEvicted=0;probeLate=0;probeMaxUs=-1;lastProbeRttUs=-1
+                        localVotes=0;rxVotes=0;severeReports=0;previousControlTick=now;controlGapMs=0;lastBssid=null
                         feedbackEpoch=-1L;feedbackSequence=0L
                         pressure=LinkPressure();remoteHadPicture=false;rxLinkMbps=0
                         sessionReport?.noteResources(current.generation)
                     }
+                    if(current.isNativeUdp && sessionReport!=null) {
+                        if(previousControlTick>0)controlGapMs=maxOf(controlGapMs,now-previousControlTick)
+                        previousControlTick=now
+                    }
                     if(now-lastPressureTick>=250){
-                        pressure.observePressure(now,localVideoPressure.getAndSet(0).coerceAtMost(4)+receiverPressure.coerceAtMost(4))
+                        val local=localVideoPressure.getAndSet(0).coerceAtMost(4)
+                        val remote=receiverPressure.coerceAtMost(4)
+                        if(current.isNativeUdp && sessionReport!=null){localVotes+=local;rxVotes+=remote}
+                        pressure.observePressure(now,local+remote)
                         receiverPressure=0;lastPressureTick=now
                     }
+                    val previousCongested=videoCongested;val previousSmooth=smoothPackets
                     videoCongested=current.isNativeUdp && (pressure.congested(now) || link.severe(now))
                     smoothPackets=videoCongested || link.smooth(now)
+                    if(current.isNativeUdp && sessionReport!=null && (previousCongested!=videoCongested || previousSmooth!=smoothPackets))
+                        sessionReport?.noteEncoder("LinkState: congested=$videoCongested; smooth=$smoothPackets; pressureHold=${pressure.congested(now)}; severeRtt=${link.severe(now)}; rttSmooth=${link.smooth(now)}; localVotes=$localVotes; rxVotes=$rxVotes; severeReports=$severeReports",current.generation)
                     if(current.isNativeUdp && (now-lastFecTick>=250 || fecPressure.get())) {
                         fecLevel=fecPolicy.update(now,fecPressure.getAndSet(false),videoCongested);lastFecTick=now
                     }
@@ -1365,6 +1383,15 @@ class StreamService:Service() {
                         val txMbps=if(!usbSession && Build.VERSION.SDK_INT>=29) wifi?.txLinkSpeedMbps else null
                         val linkFrequency=if(usbSession)null else wifi?.frequency
                         val linkRssi=if(usbSession)null else wifi?.rssi
+                        if(current.isNativeUdp) {
+                            val bssid=wifi?.bssid?.takeIf{it!="02:00:00:00:00:00" && it!="00:00:00:00:00:00" && it.isNotBlank()}
+                            val apChanged=if(bssid!=null && lastBssid!=null)bssid!=lastBssid else null
+                            lastBssid=bssid
+                            val oldestUs=pendingProbes.values.firstOrNull()?.let{(System.nanoTime()/1000-it).coerceAtLeast(0L)} ?: -1L
+                            sessionReport?.noteEncoder("LinkDiag: dtMs=$dt; sent=$probeSent; sendErrors=$probeSendErrors; matched=$probeMatched; invalidRtt=$probeInvalid; evicted=$probeEvicted; delayed200ms=$probeLate; maxRttUs=$probeMaxUs; lastProbeRttUs=$lastProbeRttUs; pending=${pendingProbes.size}; oldestPendingUs=$oldestUs; probeAgeMs=${if(lastAcceptedProbeMs>0)now-lastAcceptedProbeMs else -1}; percentileAgeMs=${link.percentileAgeMs(now)}; ackAgeMs=$silence; controlGapMs=$controlGapMs; controlNice=${runCatching{Process.getThreadPriority(Process.myTid())}.getOrNull()}; controlCpuNs=${android.os.Debug.threadCpuTimeNanos()}; localVotes=$localVotes; rxVotes=$rxVotes; severeReports=$severeReports; apChanged=$apChanged; wifiState=${wifi?.supplicantState}; screenInteractive=${getSystemService(PowerManager::class.java)?.isInteractive}",current.generation)
+                            probeSent=0;probeSendErrors=0;probeMatched=0;probeInvalid=0;probeEvicted=0;probeLate=0;probeMaxUs=-1
+                            localVotes=0;rxVotes=0;severeReports=0;controlGapMs=0
+                        }
                         val payloadMbps=sentPayloadBytes.getAndSet(0)*8.0/(dt*1000.0)
                         val callbackDrain=callbackDrainWindow.snapshot()
                         val preCallbackAge=preCallbackAgeWindow.snapshot()
@@ -1389,8 +1416,12 @@ class StreamService:Service() {
                         val probe=Wire.control("probe",session,org.json.JSONObject().put("wire",Wire.VERSION).put("generation",current.generation).put("id",id).put("t0",t0))
                         if(runCatching { Wire.send(s,h,Wire.CONTROL,probe) }.isSuccess) {
                             pendingProbes[id]=t0
-                            if(pendingProbes.size>128)pendingProbes.remove(pendingProbes.keys.first())
-                        }
+                            if(current.isNativeUdp && sessionReport!=null)probeSent++
+                            if(pendingProbes.size>128){
+                                pendingProbes.remove(pendingProbes.keys.first())
+                                if(current.isNativeUdp && sessionReport!=null)probeEvicted++
+                            }
+                        } else if(current.isNativeUdp && sessionReport!=null)probeSendErrors++
                         lastProbe=now
                     }
                     p.length=data.size
@@ -1409,6 +1440,15 @@ class StreamService:Service() {
                                             pendingProbes.remove(id)
                                             val rtt=receivedUs-t0
                                             val receivedMs=SystemClock.elapsedRealtime()
+                                            if(current.isNativeUdp && sessionReport!=null){
+                                                probeMatched++;probeMaxUs=maxOf(probeMaxUs,rtt)
+                                                if(rtt !in 1..2_000_000L)probeInvalid++
+                                                else lastProbeRttUs=rtt
+                                                if(rtt>=200_000L){
+                                                    if(probeLate==0)sessionReport?.noteEncoder("LateProbe: id=$id; txMonoUs=$t0; tvRxMonoUs=$t1; rxMonoUs=$receivedUs; offsetUs=$clockOffsetUs; bestRttUs=$bestClockRttUs; rttUs=$rtt",current.generation)
+                                                    probeLate++
+                                                }
+                                            }
                                             if(rtt in 1..2_000_000L) {
                                                 lastAcceptedProbeMs=receivedMs
                                                 if(current.isNativeUdp)link.observe(receivedMs,rtt)
@@ -1465,10 +1505,12 @@ class StreamService:Service() {
                                         feedbackEpoch=e;feedbackSequence=seq
                                         fun count(name:String)=j.optLong(name,0).coerceIn(0,1_000_000L)
                                         val feedback=VideoLinkFeedback(seq,count("packets").toInt(),count("repaired"),count("missingShards"),count("expired"),count("socketDrops"),count("fullBatches"),count("pendingPeak"),count("lateFrames"),count("decoderOverload").toInt())
-                                        pressure.observeRecoveryLoss(now,feedback.severeRecoveryLoss())
+                                        val severeLoss=feedback.severeRecoveryLoss()
+                                        if(severeLoss && sessionReport!=null)severeReports++
+                                        pressure.observeRecoveryLoss(now,severeLoss)
                                         if(feedback.receiverPressure())receiverPressure=(receiverPressure+2).coerceAtMost(4)
                                         else if(feedback.repairPressure())fecPressure.set(true)
-                                        sessionReport?.noteEncoder("LinkFeedback epoch=$e seq=$seq; $feedback",current.generation)
+                                        sessionReport?.noteEncoder("LinkFeedback epoch=$e seq=$seq; $feedback; tvMonoUs=${j.optLong("diagMonoUs",-1)}; senderMonoUs=$receivedUs; offsetUs=$clockOffsetUs",current.generation)
                                     }
                                 }
                                 if(j.optString("type")=="videoDiag" && j.optInt("wire")==Wire.VERSION) {
@@ -1484,6 +1526,7 @@ class StreamService:Service() {
                                     val decoderEpoch=j.optLong("decoderEpoch",-1L)
                                     if(current.isNativeUdp && recoveryId>0L && decoderEpoch>=0L) {
                                         val confirmed=j.optBoolean("keySubmitted",false)
+                                        if((wantsKey || confirmed) && sessionReport!=null)sessionReport?.noteEncoder("RemoteIdr: decoderEpoch=$decoderEpoch; recoveryId=$recoveryId; request=$wantsKey; confirmed=$confirmed; networkLoss=${j.optBoolean("networkLoss")}; tvMonoUs=${j.optLong("diagMonoUs",-1)}; senderMonoUs=$receivedUs; offsetUs=$clockOffsetUs",current.generation)
                                         if(decoderEpoch>=remoteDecoderEpoch &&
                                             remoteIdrRequests.offer(current.generation,decoderEpoch,recoveryId,confirmed,wantsKey,j.optBoolean("networkLoss"))) {
                                             if(confirmed)sessionReport?.noteEncoder("IDR recovery confirmed: decoderEpoch=$decoderEpoch; recoveryId=$recoveryId; stage=decoder_input",current.generation)
@@ -1663,7 +1706,7 @@ class StreamService:Service() {
                             if(sentAt-windowStart>=1_000_000_000L) {
                                 val stampOk=stampNs>0L && estimate in readAt-250_000_000L..readAt
                                 val captureLagUs=if(stampOk) (sentAt-estimate)/1000 else -1L
-                                sessionReport?.noteEncoder("AudioTX dtMs=${(sentAt-windowStart)/1_000_000}; packets=$windowPackets; errors=$windowErrors; maxGapUs=$maxGapUs; maxReadUs=$maxReadUs; maxCaptureGapUs=$maxCaptureGapUs; captureTimestampValid=$stampOk; captureLagUs=$captureLagUs; capturedFrames=$capturedFrames; fecSent=$paritySent; fecErrors=$parityErrors; audioCodec=${if(compressed)"opus" else "pcm"}; pcmPeak=$pcmPeak",spec?.generation ?: generation)
+                                sessionReport?.noteEncoder("AudioTX dtMs=${(sentAt-windowStart)/1_000_000}; packets=$windowPackets; errors=$windowErrors; maxGapUs=$maxGapUs; maxReadUs=$maxReadUs; maxCaptureGapUs=$maxCaptureGapUs; captureTimestampValid=$stampOk; captureLagUs=$captureLagUs; capturedFrames=$capturedFrames; fecSent=$paritySent; fecErrors=$parityErrors; audioCodec=${if(compressed)"opus" else "pcm"}; pcmPeak=$pcmPeak"+if(!usbSession && sessionReport!=null) " audioNice=${runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()} audioCpuNs=${android.os.Debug.threadCpuTimeNanos()}" else "",spec?.generation ?: generation)
                                 windowStart=sentAt;windowPackets=0;windowErrors=0;maxGapUs=0;maxReadUs=0;maxCaptureGapUs=0;paritySent=0;parityErrors=0;pcmPeak=0
                             }
                         }

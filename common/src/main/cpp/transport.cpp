@@ -975,9 +975,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_feedbackNa
     e->losses=0;e->repaired=0;
     return jlong((loss<<32)|repair);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle,jlongArray out){
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative(JNIEnv* env,jclass,jlong handle,jlongArray out,jboolean diagnostics){
     if(!out||env->GetArrayLength(out)<40)return;
-    auto* e=engine(handle);jlong s[44]{};
+    auto* e=engine(handle);jlong s[45]{};s[44]=-1;
     if(e){
         s[0]=e->losses;s[1]=e->repaired;s[2]=e->packets;s[3]=e->invalid;
         s[4]=e->partialExpired;s[5]=e->missingSkipped;s[6]=e->windowSkipped;s[7]=e->crcFailed;
@@ -1013,7 +1013,11 @@ extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_statsNative
         s[42]=e->txNormalDeltaMaxMbps;s[43]=e->txLargeDeltaMaxMbps;
         e->txNormalDeltaFrames=e->txLargeDeltaFrames=e->txNormalDeltaMaxMbps=e->txLargeDeltaMaxMbps=0;
     }
-    env->SetLongArrayRegion(out,0,std::min<jsize>(44,env->GetArrayLength(out)),s);
+    // Sample only the reporting UDP TX owner, never the packet hot path.
+    if(diagnostics&&e&&!e->tcp&&!e->receiver&&e->fd>=0&&env->GetArrayLength(out)>=45){
+        int queued=0;if(ioctl(e->fd,SIOCOUTQ,&queued)==0&&queued>=0)s[44]=queued;
+    }
+    env->SetLongArrayRegion(out,0,std::min<jsize>(45,env->GetArrayLength(out)),s);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_cancelNative(JNIEnv*,jclass,jlong handle){if(auto* e=engine(handle))e->cancelled.store(true,std::memory_order_relaxed);}
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_closeNative(JNIEnv*,jclass,jlong handle){delete engine(handle);}

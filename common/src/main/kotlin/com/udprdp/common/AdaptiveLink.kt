@@ -41,6 +41,7 @@ class AdaptiveLink {
         }
         return false
     }
+    fun percentileAgeMs(now:Long):Long = if(lastPercentileAt==Long.MIN_VALUE)-1 else (now-lastPercentileAt).coerceAtLeast(0)
     fun severe(now:Long)=samples.count { now-it.first in 0..500 && it.second>=100_000L }>=2
     fun loss(now:Long) { smoothUntil=maxOf(smoothUntil,now+3500) }
     fun smooth(now:Long)=now<smoothUntil
