@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class UpdateChannelTest {
+    @Test fun canonicalRepositoryAssetUrls(){
+        assertEquals("josywtf-gif/UDP-RDP",UpdateChannel.REPOSITORY)
+        assertEquals("https://github.com/josywtf-gif/UDP-RDP/releases/download/v1.0.250/UDP-RDP.apk",
+            UpdateChannel.assetUrl("v1.0.250","UDP-RDP.apk"))
+        assertEquals("https://github.com/josywtf-gif/UDP-RDP/releases/download/v1.0.250-beta.252/UDP-RDP.apk",
+            UpdateChannel.assetUrl("v1.0.250-beta.252","UDP-RDP.apk"))
+    }
     @Test fun stableVersionIsIndependentOfInstallCode(){
         assertEquals(249L,UpdateChannel.parse("v1.0.249",false,false,"")?.code)
         val beta=UpdateChannel.parse("v1.0.250-beta.252",true,false,"<!-- udp-rdp-versionCode: 252 -->")!!

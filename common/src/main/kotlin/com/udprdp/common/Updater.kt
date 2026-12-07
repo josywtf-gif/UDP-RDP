@@ -51,7 +51,7 @@ class Updater(private val activity: Activity, private val asset: String) {
             Ui.showDialog(a,AlertDialog.Builder(a).setTitle("О программе").setView(content).setNegativeButton("Закрыть",null).create())
         }
     }
-    private val repo = "josywtf-gif/UDP-RTP"
+    private val repo = UpdateChannel.REPOSITORY
     private val target get() = File(File(activity.cacheDir,"updates").apply { mkdirs() },asset)
     private var pending = false
     private fun ui(action:()->Unit) = activity.runOnUiThread { if (!activity.isFinishing && !activity.isDestroyed) action() }
@@ -92,7 +92,7 @@ class Updater(private val activity: Activity, private val asset: String) {
                     return@thread
                 }
                 val url=apk.getString("browser_download_url")
-                require(url=="https://github.com/$repo/releases/download/${release.tag}/$asset")
+                require(url==UpdateChannel.assetUrl(release.tag,asset))
                 ui {
                     if(beta!=betaEnabled(activity))return@ui
                     Ui.showDialog(activity,AlertDialog.Builder(activity).setTitle("Доступна версия ${release.name}").setMessage(if(release.beta)"Бета-сборка может содержать ошибки. Скачать и установить?" else "Скачать и установить стабильное обновление?")

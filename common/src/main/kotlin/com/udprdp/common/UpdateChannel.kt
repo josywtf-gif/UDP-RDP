@@ -2,6 +2,8 @@ package com.udprdp.common
 
 /** The displayed patch and Android's monotonic install code are independent. */
 internal object UpdateChannel {
+    const val REPOSITORY="josywtf-gif/UDP-RDP"
+    fun assetUrl(tag:String,asset:String)="https://github.com/$REPOSITORY/releases/download/$tag/$asset"
     private val version=Regex("1\\.0\\.(\\d+)(?:-beta\\.(\\d+))?")
     private val marker=Regex("<!-- udp-rdp-versionCode: (\\d+) -->")
     data class Release(val tag:String,val name:String,val code:Long,val beta:Boolean)

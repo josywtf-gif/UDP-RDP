@@ -611,3 +611,6 @@
 
 ## 2026-12-08 — RELEASE-CHANNELS-002 — WAITING_FOR_TEST
 - Shared Updater uses persistent default-off beta channel preference, strict version metadata validation and global install code. About shows orange beta only for actual installed beta, with build number, phone and TV; no duplicate updater. Stable-only checks latest, opt-in includes prereleases, no downgrade or signing change. Added unit tests for metadata, prerelease/draft rejection, code and badge. Checked receiver diagnostic adapters. First beta installed manually; no new stable publication. Full CI and device/update test pending. Base infrastructure ef92b7348e1aa77b577cc25fb1a6d28c13910f82.
+
+## 2026-12-08 — REPO-RENAME-HOTFIX-001 — WAITING_FOR_TEST
+- User-approved canonical repository fix in beta, base f15a93d88422b81a77a34d14d01149d63bd4b6c8; separate stable maintenance commit 90143122e70fca85aca236f4ee9e99506f96c6f2. Update API repository and exact APK URL using existing UpdateChannel, update About GitHub link and branch README URLs. Shared URL tests for stable and beta, no channel selection, security, streaming, UI layout or signing changes. Existing channel-aware release workflow retained. CI and device update smoke test pending. Install first fixed APK manually over old version. No optimization gates closed.

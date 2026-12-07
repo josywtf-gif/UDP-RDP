@@ -802,7 +802,7 @@ class MainActivity: Activity() {
             full(line().apply {
                 addView(button("4PDA") { openLink("https://4pda.to/forum/index.php?showuser=11268484") },
                     LinearLayout.LayoutParams(0,-2,1f).apply { rightMargin=dp(4) })
-                addView(button("GitHub") { openLink("https://github.com/josywtf-gif/UDP-RTP") },
+                addView(button("GitHub") { openLink("https://github.com/josywtf-gif/UDP-RDP") },
                     LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(4) })
             })
             space(8)
