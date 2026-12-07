@@ -1,6 +1,6 @@
 # UDP-RDP — technical reference / Для разработчиков
 
-User guides: [Русский](README_ru.md) · [English](README_eng.md)
+User guides: [Русский](README.md) · [English](README_eng.md)
 
 This page preserves the technical details previously included in the user README. Experimental settings depend on device support and build version; see the changelog and current source for implementation status.
 
