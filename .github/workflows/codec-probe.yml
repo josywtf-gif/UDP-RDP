@@ -1,18 +1,6 @@
 name: W01.1 isolated codec probe
 on:
   workflow_dispatch:
-  push:
-    branches: [beta, releases]
-    paths:
-      - 'tools/codec-probe/**'
-      - 'sender/src/main/**'
-      - 'receiver/src/main/**'
-      - 'common/src/main/**'
-      - 'common/build.gradle.kts'
-      - 'build.gradle.kts'
-      - 'settings.gradle.kts'
-      - '.github/workflows/codec-probe.yml'
-      - 'signing/**'
 permissions:
   contents: read
 jobs:
