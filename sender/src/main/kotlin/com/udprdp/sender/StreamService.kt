@@ -797,7 +797,7 @@ class StreamService:Service() {
         sessionReport?.noteEncoder("SourceRecovery attempt=$sourceRecoveryCount; old=${health.old}/${health.valid}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; asyncNext=${!asyncRejected && options?.getBooleanExtra("asyncEncoder",true)==true}",gen)
         runCatching { reconfigure(sourceW,sourceH,"source_age_recovery") }.onFailure { fail(it) }
     }
-    private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int):AutoCloseable {
+    private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val recoveryAdmission:Boolean=false):AutoCloseable {
         override fun close(){payload.close()}
     }
     private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean) {
@@ -832,6 +832,8 @@ class StreamService:Service() {
         val lastKeySentMs=AtomicLong()
         val keyCatchUpUntilNs=AtomicLong()
         fun catchUp(nowNs:Long):Boolean=guardEnabled && nowNs<keyCatchUpUntilNs.get()
+        fun queuedRecovery(unit:OutgoingVideo,nowNs:Long):Boolean =
+            budget.queuedRecovery(currentSpec.isNativeUdp,unit.recoveryAdmission,catchUp(nowNs))
         fun resetQueue(expectedEpoch:Int?=null):Int=synchronized(sendEpoch) {
             if(expectedEpoch!=null && sendEpoch.get()!=expectedEpoch)return@synchronized -1
             sendEpoch.incrementAndGet();keyCatchUpUntilNs.set(0);clearSendQueue()
@@ -888,9 +890,11 @@ class StreamService:Service() {
                         if(reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=usb_wait; key=$key; discarded=$discarded",currentSpec.generation)
                         continue
                     }
-                    if(start-unit.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(key,catchUp(start)) else budget.recoverySendAgeLimit(key,catchUp(start))) && !legacy) {
+                    val recoveryBudget=queuedRecovery(unit,start)
+                    if(start-unit.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(key,recoveryBudget) else budget.recoverySendAgeLimit(key,recoveryBudget)) && !legacy) {
                         val discarded=1+recoverSend(unit.epoch)
                         if(reliableTcp && reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=worker; key=$key; bytes=${unit.payload.size}; ageUs=${(start-unit.queuedNs)/1000L}; discarded=$discarded",currentSpec.generation)
+                        if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("UdpQueueDrop: stage=worker; key=$key; bytes=${unit.payload.size}; ageUs=${(start-unit.queuedNs)/1000L}; recoveryAdmission=$recoveryBudget; windowActive=${catchUp(start)}; discarded=$discarded",currentSpec.generation)
                         sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                         continue
                     }
@@ -908,7 +912,7 @@ class StreamService:Service() {
                     var remaining=0
                     val sent=try {
                         if(native!=null) {
-                            remaining=if(reliableTcp)budget.tcpSendBudgetUs(key,catchUp(start),start-unit.queuedNs) else if(guardEnabled)budget.nativeSendBudgetUs(key,catchUp(start),start-unit.queuedNs,unit.payload.size) else 0
+                            remaining=if(reliableTcp)budget.tcpSendBudgetUs(key,recoveryBudget,start-unit.queuedNs) else if(guardEnabled)budget.nativeSendBudgetUs(key,recoveryBudget,start-unit.queuedNs,unit.payload.size) else 0
                             (!guardEnabled || remaining>0) && native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,
                                 unit.payload.buffer,unit.payload.size,actualBitrate,fecLevel,videoCongested || smoothPackets,remaining)
                         }
@@ -929,6 +933,7 @@ class StreamService:Service() {
                         // Native stages 2/3/4 leave no connected socket.
                         if(usbTcp && failureCode!=null && failureCode in 2..4)usbRecovery.set(UsbVideoRecovery.NEEDS_REQUEST)
                         val discarded=1+recoverSend(unit.epoch)
+                        if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("UdpSendFailure: id=$id; key=$key; bytes=${unit.payload.size}; ageUs=$queueUs; budgetUs=$remaining; elapsedUs=$sendUs; recoveryAdmission=$recoveryBudget; discarded=$discarded",currentSpec.generation)
                         if(reliableTcp && reportEnabled) {
                             val stage=if(remaining<=0)"budget" else when(failureCode) {
                                 1->"deadline";2->"connect";3->"header";4->"body";else->"unknown"
@@ -1153,7 +1158,6 @@ class StreamService:Service() {
                             sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                             epoch=sendEpoch.get()
                         }
-                        var unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,queuedNs,ptsUs,encUs,epoch)
                         val oldest=sendQueue.peek()
                         if(key) {
                             pendingKeyEpoch.set(epoch)
@@ -1167,8 +1171,9 @@ class StreamService:Service() {
                             if(reportEnabled)sessionReport?.noteEncoder("LargeDeltaWindow: bytes=${payload.size}",currentSpec.generation)
                         }
                         val catchingUp=catchUp(enqueueNs)
+                        var unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,queuedNs,ptsUs,encUs,epoch,currentSpec.isNativeUdp && catchingUp)
                         val limit=if(catchingUp)budget.recoveryQueueCapacity else 3
-                        if((oldest!=null && enqueueNs-oldest.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp) else budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp))) ||
+                        if((oldest!=null && enqueueNs-oldest.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp) else budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,queuedRecovery(oldest,enqueueNs)))) ||
                             sendQueue.size()>=limit || !sendQueue.offer(unit)) {
                             if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("LocalQueueReset: key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
                             if(reliableTcp && reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=producer; key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
@@ -1180,9 +1185,10 @@ class StreamService:Service() {
                             val discarded=resetQueue(epoch).coerceAtLeast(0)+if(key)0 else 1
                             sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                             if(!key)return@synchronized false
-                            epoch=sendEpoch.get();unit=unit.copy(epoch=epoch)
+                            epoch=sendEpoch.get()
                             pendingKeyEpoch.set(epoch)
                             if(payload.size>=64*1024)keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
+                            unit=unit.copy(epoch=epoch,recoveryAdmission=currentSpec.isNativeUdp && catchUp(enqueueNs))
                             if(!sendQueue.offer(unit)) {
                                 pendingKeyEpoch.compareAndSet(epoch,-1);keyCatchUpUntilNs.set(0)
                                 sourceDrops.incrementAndGet();queueDrops.incrementAndGet()

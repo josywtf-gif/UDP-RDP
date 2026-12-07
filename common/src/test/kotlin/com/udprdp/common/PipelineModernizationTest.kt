@@ -56,6 +56,29 @@ class PipelineModernizationTest {
         assertEquals(0,b.nativeSendBudgetUs(false,true,120_000_000L,500000))
         assertEquals(45000,b.nativeSendBudgetUs(false,true,0,10000))
     }
+    @Test fun queuedUdpRecoveryDoesNotChangeWhenAdmissionWindowExpires(){
+        for(fps in listOf(30,60)) {
+            val b=PipelineBudget(fps)
+            // AU admitted 100ms into a recovery window, TX starts after the
+            // 180ms window closes. The previously granted age budget still holds.
+            val age=90_000_000L
+            val admitted=b.queuedRecovery(true,true,false)
+            assertTrue(admitted)
+            assertTrue(age<=b.recoverySendAgeLimit(false,admitted))
+            assertEquals(30000,b.nativeSendBudgetUs(false,admitted,age,128*1024))
+            assertEquals(0,b.nativeSendBudgetUs(false,admitted,120_000_000L,128*1024))
+            // No new recovery admission after expiry; opening a later window
+            // does not promote an ordinary AU already waiting in the FIFO.
+            assertFalse(b.queuedRecovery(true,false,false))
+            assertFalse(b.queuedRecovery(true,false,true))
+            assertEquals(b.sendQueueNs,b.recoverySendAgeLimit(false,b.queuedRecovery(true,false,true)))
+            // TCP continues to use the live state, not the UDP admission bit.
+            assertFalse(b.queuedRecovery(false,true,false))
+            assertTrue(b.queuedRecovery(false,false,true))
+            assertEquals(8,b.recoveryQueueCapacity)
+            assertEquals(180_000_000L,b.recoveryWindowNs)
+        }
+    }
     @Test fun largeKeyRecoveryHasFixedBudget(){
         val b=PipelineBudget(60)
         assertEquals(8,b.recoveryQueueCapacity)

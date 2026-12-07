@@ -14,6 +14,11 @@ class PipelineBudget(fps:Int,maxPacingNs:Long=17_000_000L) {
     val recoveryWindowNs=180_000_000L
     fun recoverySendAgeLimit(key:Boolean,recovering:Boolean):Long =
         if(!key && recovering)120_000_000L else sendAgeLimit(key)
+    // UDP admission fixes the per-AU budget; an expiring admission window
+    // must not retroactively shrink an already queued reference picture.
+    // Reliable TCP retains its existing live-window policy.
+    fun queuedRecovery(nativeUdp:Boolean,admittedInRecovery:Boolean,activeWindow:Boolean):Boolean =
+        if(nativeUdp)admittedInRecovery else activeWindow
     // Queue age consumes the same deadline as native TX; recovery retains its bounded window.
     fun largeDelta(key:Boolean,bytes:Int):Boolean = !key && bytes>=128*1024
     fun opensDeltaWindow(key:Boolean,bytes:Int,recovering:Boolean,queueEmpty:Boolean):Boolean =
