@@ -82,6 +82,7 @@ jobs:
           name: UDP-RDP-APKs
           path: dist/*.apk
       - name: Publish GitHub release
+        id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
@@ -106,3 +107,30 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/prune_releases.py "$GITHUB_REPOSITORY" "${{ steps.version.outputs.tag }}"
+      - name: Refresh latest beta link on the project home page
+        if: always() && github.ref_name == 'beta' && steps.publish.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/contents/README.md?ref=main" > /tmp/udprdp-readme.json
+          python3 - <<'PY' > /tmp/udprdp-readme-update.json
+          import base64, json, os, re
+          from pathlib import Path
+          current = json.loads(Path('/tmp/udprdp-readme.json').read_text())
+          tag = os.environ['TAG']
+          if not re.fullmatch(r'v\d+\.\d+\.\d+-beta\.\d+', tag):
+              raise SystemExit('Unexpected beta tag')
+          old = base64.b64decode(current['content']).decode('utf-8')
+          prefix = 'https://github.com/' + os.environ['GITHUB_REPOSITORY'] + '/releases/tag/'
+          pattern = r'(?<=href=")' + re.escape(prefix) + r'v\d+\.\d+\.\d+-beta\.\d+(?="><img src="docs/buttons/beta\.svg")'
+          new, count = re.subn(pattern, prefix + tag, old)
+          if count != 1:
+              raise SystemExit('Expected exactly one beta button link')
+          if new != old:
+              print(json.dumps({'message': 'docs: refresh latest beta button to ' + tag, 'branch': 'main', 'sha': current['sha'], 'content': base64.b64encode(new.encode('utf-8')).decode('ascii')}))
+          PY
+          if [ -s /tmp/udprdp-readme-update.json ]; then
+            gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/README.md" --input /tmp/udprdp-readme-update.json --jq '.commit.sha'
+          fi
