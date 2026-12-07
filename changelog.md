@@ -614,3 +614,8 @@
 
 ## 2026-12-08 — REPO-RENAME-HOTFIX-001 — WAITING_FOR_TEST
 - User-approved canonical repository fix in beta, base f15a93d88422b81a77a34d14d01149d63bd4b6c8; separate stable maintenance commit 90143122e70fca85aca236f4ee9e99506f96c6f2. Update API repository and exact APK URL using existing UpdateChannel, update About GitHub link and branch README URLs. Shared URL tests for stable and beta, no channel selection, security, streaming, UI layout or signing changes. Existing channel-aware release workflow retained. CI and device update smoke test pending. Install first fixed APK manually over old version. No optimization gates closed.
+
+## 2026-12-08 — DIAG-MANUAL-001 — диагностическая сборка только вручную
+
+- По запросу пользователя отключён push-триггер W01.1 isolated codec probe; сохранён workflow_dispatch и без изменений все шаги тестов, подписи и загрузки диагностической APK. Исходный HEAD beta: b9f9e202c7deb853ae286fbd4ec2d6f51217a82a.
+- Основной release.yml, исходники приложения, версии, логирование и тесты основной APK не изменены. [skip ci] исключает выпуск APK ради правки конфигурации. Уже запущенные задачи не отменяются. Статическая проверка: изменён только блок триггера; ручная сборка не запускалась. Откат — revert соответствующего коммита.
