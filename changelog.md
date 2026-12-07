@@ -608,3 +608,8 @@
 ## 2026-12-08 — REPO-RENAME-HOTFIX-001 — WAITING_FOR_TEST
 - User explicitly approved separate stable and beta updater fix after GitHub rename. Stable base 9b42769b4e2b8af5d56cf9b032ad1c6537411381 (v1.0.249). No merge of beta runtime or streaming code. Canonical repository and exact APK URL, stable-only /latest, reuse existing beta UpdateChannel metadata parser and regression tests (legacy tag fallback, explicit versionCode, reject beta/draft). Verify APK name/code/package/signature. Update About GitHub link.
 - Stable branch still had obsolete main-only publication workflow; reuse existing channel-aware release workflow, version resolver and retention tests from beta, no new publication mechanism. Stable patch increments independently; 10+10 retention and immutable tags. No app ID, signing, transport, codec, audio or UI layout changes. CI and device update smoke test pending. Install first fixed APK manually over old version; subsequent updates use new canonical URL. Revert this specific commit if needed. No optimization gates closed.
+
+## 2026-12-08 — DIAG-MANUAL-001 — диагностическая сборка только вручную
+
+- По запросу пользователя отключён push-триггер W01.1 isolated codec probe; сохранён workflow_dispatch и без изменений все шаги тестов, подписи и загрузки диагностической APK. Исходный HEAD releases: 90143122e70fca85aca236f4ee9e99506f96c6f2.
+- Основной release.yml, исходники приложения, версии, логирование и тесты основной APK не изменены. [skip ci] исключает выпуск APK ради правки конфигурации. Уже запущенные задачи не отменяются. Статическая проверка: изменён только блок триггера; ручная сборка не запускалась. Откат — revert соответствующего коммита.
