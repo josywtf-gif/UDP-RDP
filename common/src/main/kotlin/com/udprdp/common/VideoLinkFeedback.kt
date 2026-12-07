@@ -8,7 +8,9 @@ data class VideoLinkFeedback(val sequence:Long,val packets:Int,val repaired:Long
     // Packet erasures alone do not prove socket saturation or decoder overload.
     fun receiverPressure():Boolean=socketDrops>=2 ||
         (fullBatches>=4 && pendingPeak>=4 && lateFrames>=2)
-    fun severeRecoveryLoss():Boolean=expired>=2 && missingShards>=16
+    // A single report is only evidence; LinkPressure requires a second
+    // consecutive loss report before changing recovery traffic.
+    fun severeRecoveryLoss():Boolean=expired>=1 && missingShards>=6
     fun repairPressure():Boolean=!receiverPressure() &&
         (FecPressurePolicy.alert(repaired,packets) ||
             (expired>=2 && missingShards>=4 && lateFrames<expired))
