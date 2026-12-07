@@ -578,3 +578,9 @@
 ## 2026-12-07 — CI-TRIGGER-RETRY-001 — WAITING_FOR_TEST
 
 - Для коммитов 0fa1a05ea43df6bae710673aefa21545686a9932 и 760689f391424356243d3670c7947b31619cb35e отсутствуют запуски Actions; последний успешный release — v1.0.242 (a100367…). Workflow release.yml по-прежнему предусматривает push в main и workflow_dispatch. Причина отсутствия события не подтверждена. По запросу пользователя повторная попытка запуска через отдельное обновление этого журнала Contents API; рабочий код, workflow, подпись, версия и политика retention без изменений. Не считать сборку запущенной/успешной до проверки фактического run. При отсутствии события — вручную Run workflow на main, не перезапускать старый SHA.
+
+
+## 2026-12-07 — WIFI-EXPERIMENTAL-RETURN-001 — WAITING_FOR_TEST
+
+- Base ce75979a2b57f02cfdb7eff51b3d4dd5c14c901d, v1.0.245, Build and release 47903928531 success. Новый Wi-Fi тест WH0, Android 12 mode4, 500 окон: Surface 59.36 FPS, оценка Capture→Surface 37.06 мс, max 52.42 мс, jitter 2.33 мс, тяжёлый эпизод не повторился. WH1 ранее 57.30 FPS, 41.45/631.55 мс, jitter 4.05 мс. Разные длительность и условия, причинность не доказана. C01/P3/P4 WAITING_FOR_TEST.
+- По запросу пользователя один прежний контрол Wi-Fi High Performance возвращён в «Свои параметры → Экспериментально». Ключ сохранён, default false, существующий реестр включает его в сброс, стандартные пресеты используют effective default false, USB всегда false. Receiver lock fallback/API guard, transport, protocol, bitrate, signing unchanged. README RU/EN уточнён. CI и аппаратная приёмка нового SHA pending. Откат — отдельный revert этого коммита.

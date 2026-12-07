@@ -362,10 +362,6 @@ class MainActivity: Activity() {
             card.full(head)
             val body=AccordionPanel(this).apply { visibility=View.GONE }
             divider(body);art(body,kinds[index]);body.space(6);body.full(label(descriptions[index],13f,mutedColor));body.space(10)
-            if(index==0) {
-                tvWifi=toggle(body,"Wi-Fi High Performance","tv_wifi_high",false)
-                tvWifi.setOnCheckedChangeListener { _,checked -> prefs.edit().putBoolean("tv_wifi_high",checked).apply() }
-            }
             card.full(body)
             connectionCards.add(card);connectionNames.add(name);connectionMarks.add(mark);connectionBodies.add(body)
             clickableCard(card,20) {
@@ -714,7 +710,7 @@ class MainActivity: Activity() {
         "tv_balanced" -> "Адаптивно выравнивает отображение кадров на ТВ." to "frames"
         "custom_vendor_latency" -> "Оптимизация Qualcomm при поддержке Low Latency. Вкл. — меньше задержка; выкл. — возможна лучшая совместимость, но риск фризов." to "chip"
         "custom_tv_phase" -> "Привязка кадров к фазе экрана. Вкл. — ровнее показ; выкл. — возможна меньшая задержка, но риск рывков. Pacer остаётся активным." to "frames"
-        "tv_wifi_high" -> "Для поддерживаемых ТВ с Android до 14. Иначе — штатный режим Wi-Fi." to "network"
+        "tv_wifi_high" -> "Эксперимент для ТВ с Android до 14. По умолчанию выключен; может ухудшить плавность. В стандартных пресетах используется Low Latency." to "network"
         "transmit_audio" -> "Передавать внутренний звук игры на телевизор." to "audio"
         "transport_v4" -> "RTP / UDP — обычный режим; TCP — только для диагностики." to "network"
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
@@ -1006,6 +1002,8 @@ class MainActivity: Activity() {
         transport = spinner(network, "Транспорт для диагностики", listOf("Адаптивный RTP / UDP (обычный режим)", "TCP (тест)"), "transport_v4")
         videoQos = toggle(network, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
         val experimental=section(options,"Экспериментально","Тонкая настройка кодера, кадров, сети и звука")
+        tvWifi=toggle(experimental,"Wi-Fi High Performance","tv_wifi_high",false)
+        tvWifi.setOnCheckedChangeListener { _,checked -> prefs.edit().putBoolean("tv_wifi_high",checked).apply() }
         val rateValues=listOf(ManualTuning.AUTO)+ManualTuning.rates
         fun rateLabel(value:Int)="$value FPS"
         val previousRate=if(prefs.getBoolean("encoder_headroom_v71",false))120 else 0
@@ -1437,7 +1435,7 @@ class MainActivity: Activity() {
             .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])
             .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",effective(tvLow)).putExtra("tvSurface",effective(tvSurface))
-            .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",!isUsb && tvWifi.isChecked)
+            .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",!isUsb && effective(tvWifi))
             .putExtra("tvPacerWaitMs",customTuning(tvPacerWait))
             .putExtra("tvPhaseMode",customTuning(tvPhase))
             .putExtra("audioTargetMs",customTuning(audioTarget))

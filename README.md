@@ -44,7 +44,7 @@
 
 В разделе «Свои параметры» доступны выбор кодека и качества, интервал IDR, настройки низкой задержки, кодера, декодера, вывода, тестовый TCP по Wi-Fi и экспериментальный приоритет AF41.
 
-В настройках «Способ подключения → Wi-Fi» доступен общий переключатель Wi-Fi High Performance (по умолчанию выключен). Он не зависит от пресетов и запрашивается только на приёмниках с Android до 14; если запрос отклонён с ошибкой или Android 14+, используется штатный Low Latency. Запрос системного режима не гарантирует его аппаратную активацию.
+В разделе «Свои параметры → Экспериментально» доступен Wi-Fi High Performance (по умолчанию выключен; в стандартных пресетах не применяется). Он запрашивается только при подключении по Wi-Fi к приёмнику с Android до 14; если запрос отклонён с ошибкой или Android 14+, используется штатный Low Latency. Запрос системного режима не гарантирует его аппаратную активацию.
 
 Раздел «Экспериментально»:
 
@@ -121,7 +121,7 @@ Resolution depends on the source aspect ratio and hardware codec capabilities. N
 
 Custom settings include codec and quality selection, IDR interval, low-latency encoding and decoding, playback options, TCP testing over Wi-Fi and experimental AF41 traffic priority.
 
-Settings → Connection method → Wi-Fi includes a global Wi-Fi High Performance switch (off by default), independent of presets. It is requested only on receivers below Android 14; if the request throws an error or the receiver runs Android 14+, the standard Low Latency mode is used. A system mode request does not guarantee hardware activation.
+Custom settings → Experimental includes a Wi-Fi High Performance switch (off by default; not applied by standard presets). It is requested only over Wi-Fi on receivers below Android 14; if the request throws an error or the receiver runs Android 14+, the standard Low Latency mode is used. A system mode request does not guarantee hardware activation.
 
 Experimental settings:
 
