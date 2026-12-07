@@ -114,6 +114,7 @@ class MainActivity: Activity() {
     private lateinit var tvPacerWait: SeekBar
     private data class TuningBinding(val requested:()->Int,val refresh:()->Unit)
     private val tuningBindings=mutableMapOf<SeekBar,TuningBinding>()
+    private val customResets=mutableListOf<()->Unit>()
     private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
@@ -448,6 +449,10 @@ class MainActivity: Activity() {
         sectionMotions[parent]?.finish()
         group.forEach { it.body.visibility=View.GONE }
     }
+    private fun registerCustomReset(root:LinearLayout,reset:()->Unit) {
+        if(::customBody.isInitialized && sections[customBody]?.any { it.body===root }==true)
+            customResets.add(reset)
+    }
     private fun selectedFps():Int=StreamQualityPreset.streamFps.getOrElse(fps.selectedItemPosition){60}
     private fun defaultBitrate():Int=StreamQualityPreset.forResolution(
         StreamResolution.entries.getOrElse(resolution.selectedItemPosition){StreamResolution.FULL_HD}).mbps
@@ -530,7 +535,9 @@ class MainActivity: Activity() {
             background=if(reset)shape(Color.rgb(42,56,48),24) else shape(Color.TRANSPARENT,24,controlOutline)
             foreground=pressOverlay(24)
         }
-        val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title,reset=true) { setValue(resetValue()) }
+        val resetAction:()->Unit={ setValue(resetValue()) }
+        registerCustomReset(root,resetAction)
+        val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title,reset=true,action=resetAction)
         heading.addView(reset,LinearLayout.LayoutParams(dp(38),dp(38)).apply { leftMargin=dp(6) })
         card.full(heading)
         card.space(6);card.full(value);card.space(6)
@@ -627,6 +634,9 @@ class MainActivity: Activity() {
             }
             override fun onNothingSelected(parent: AdapterView<*>?) { refreshSummary() }
         }
+        registerCustomReset(root) {
+            if(values.isNotEmpty())field.setSelection(default.coerceIn(0,values.lastIndex))
+        }
         return field
     }
     private fun switchShape(color:Int,w:Int,h:Int):GradientDrawable = GradientDrawable().apply {
@@ -673,6 +683,7 @@ class MainActivity: Activity() {
             if(id!="fit_display_resolution_v1")item.full(label(note,12f,mutedColor).apply { gravity=Gravity.CENTER })
         }
         root.full(item);root.space(8)
+        registerCustomReset(root) { control.isChecked=default }
         return control
     }
     private fun settingInfo(id:String):Pair<String,String> = when(id) {
@@ -1023,6 +1034,25 @@ class MainActivity: Activity() {
         listOf(low,realtime,tvLow,tvBalanced).forEach { control ->
             control.setOnCheckedChangeListener { _,_ -> refreshSummary() }
         }
+        options.addView(button("Сбросить настройки") {
+            if(!canChangeConnection() || fitPermissionStage!=0) {
+                Toast.makeText(this,"Сначала завершите трансляцию",Toast.LENGTH_SHORT).show()
+            } else AlertDialog.Builder(this)
+                .setTitle("Сбросить свои параметры?")
+                .setMessage("Все параметры этого меню вернутся к значениям по умолчанию. Общие настройки и способ подключения сохранятся.")
+                .setNegativeButton("Отмена",null)
+                .setPositiveButton("Сбросить") { _,_ ->
+                    if(canChangeConnection() && fitPermissionStage==0 && selectedPreset==StreamQualityPreset.entries.size) {
+                        customResets.forEach { it() }
+                        refreshSummary()
+                        save()
+                    }
+                }.show()
+        }.apply {
+            textSize=12f
+            minHeight=dp(44);minimumHeight=dp(44)
+            setPadding(dp(16),dp(6),dp(16),dp(6))
+        },LinearLayout.LayoutParams(-2,dp(44)).apply { gravity=Gravity.CENTER_HORIZONTAL })
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         val advice=settingCard()
