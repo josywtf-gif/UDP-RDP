@@ -6,6 +6,9 @@
 <p align="center">
   <a href="https://github.com/josywtf-gif/UDP-RDP/releases/latest"><img src="docs/buttons/stable.svg" alt="Стабильная" width="48%"></a> <a href="https://github.com/josywtf-gif/UDP-RDP/releases/tag/v1.0.252-beta.256"><img src="docs/buttons/beta.svg" alt="Бета" width="48%"></a>
 </p>
+<p align="center">
+  <a href="https://t.me/josywtf"><img src="docs/buttons/telegram.svg" alt="Связь в Telegram — @josywtf" width="96%"></a>
+</p>
 
 **UDP-RDP** — приложение для трансляции экрана и звука с Android-смартфона или планшета на Android TV, ТВ-приставку или другое Android-устройство. Создано для игр на большом экране с минимальной задержкой. Интернет для трансляции не нужен.
 
