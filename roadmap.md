@@ -378,3 +378,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 2026-12-08 — REPO-RENAME-HOTFIX-001 — WAITING_FOR_TEST. Canonical updater URL in beta and independently in stable; CI and on-device update check required. Media optimization gates unchanged.
 
 2026-12-08 — RELEASE-PUBLISH-403-001 — WAITING_FOR_TEST. Beta publication HTTP403 after successful signed build; branch advanced during run. Guard remote HEAD before creating release/tag and build fresh beta. No token widening or media changes. Verify new prerelease and both README links.
+
+
+## 2026-12-08 — P5.1.2-UDP-LARGE-AUTO-PACING-001 — WAITING_FOR_TEST
+
+- Продолжение текущего P5.1, только beta, по двум логам v1.0.251-beta.253: три UdpSendFailure во втором сеансе при 271635/265059/148710 B, age 92948/89857/89158 us, budget 27051/30142/30841 us, elapsed 27121/30210/30933 us; каждый discarded=8. Первое окно крупных AU начиналось с 142403/139513/162750 B. Не увеличивать очередь или дедлайны: ускорить AUTO fast-path large delta (>=128 KiB, presets <=16 Mbps) внутри прежнего hardLimit, с pacing floor 16–24ms и запасом 5ms от оставшегося явного бюджета; no change for key, gentle/pressure/slow cadence, manual, TCP, normal delta, FEC or protocol. Это гипотеза сокращения backlog, не гарантия доставки кадра, уже превышающего hard cap. Отдельно source stalls и IDR pacing пока не изменять. Приёмка: CI, затем те же 1080p60 CBR10 AUTO WH0, 20+ минут динамичной игры и переходы контента, сравнить число больших AU, UdpSendFailure/drops, age, FEC, RTT, audio, latency; USB smoke 5–7 минут. Нет новых потоков/очередей/расширений дедлайнов. При регрессии revert отдельного коммита, stable releases не менять.
