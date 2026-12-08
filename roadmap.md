@@ -387,3 +387,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-08 — P5.1.3-UDP-NORMAL-AUTO-CADENCE-001 — WAITING_FOR_TEST
 
 - P0 user-approved local continuation of P5.1 in beta, not a general transport rewrite. beta.254 normal queue failures at 261.054/441.580s, 33.555/35.290ms age, normal max send24.539/26.548ms. Existing clean fast AUTO normal-delta floor adapted to observed14–20ms cadence (14–16ms target span); existing hard rate cap, queues, deadlines, large delta, manual/slow/pressure, TCP unchanged. At 415.992s six large frames already reached80Mbps, leave limits intact. Source game FPS drops not assigned to app; recovery task deferred. Host calculation PASS; full CI and matched Wi-Fi 20+min/USB 5–7min pending. See changelog. Do not close P5.1 or start next optimization before acceptance.
+
+
+## 2026-12-08 — SIZE-LONG-EDGE-FALLBACK-001 — WAITING_FOR_TEST
+
+- User-approved local compatibility fix in beta: reuse existing startup negotiation and bounded size ladder; for portrait/ultrawide add long-edge limits 1440/1080/720 below previous short-edge floor when needed. Preserve original top, common limits, aspect-preserving downscale, FPS/bitrate and 48-mode bound. Receiver independently checks exact sizes; no change to decoder startup or wire, no new threads/queues. CI and device tests pending: 980×2158 portrait/landscape, ordinary 1080p60, Wi-Fi and USB. Capability misreporting at actual decoder start remains separate.
