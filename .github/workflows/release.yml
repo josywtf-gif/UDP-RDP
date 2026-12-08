@@ -90,6 +90,13 @@ jobs:
           CODE: ${{ steps.version.outputs.code }}
         run: |
           set -euo pipefail
+          # GitHub's built-in token may refuse tagging an older commit (HTTP 403).
+          # Never label a newer branch HEAD with an APK built from an older SHA.
+          remote_head="$(git ls-remote --exit-code origin "refs/heads/$GITHUB_REF_NAME" | cut -f1)"
+          if [ "$remote_head" != "$GITHUB_SHA" ]; then
+            echo "::error::Branch advanced during the build; run Build and release on its current head. No release or tag was created."
+            exit 1
+          fi
           # Never replace an already published release or reuse an existing tag.
           if [ -n "$(git ls-remote --tags origin "refs/tags/$TAG")" ]; then
             echo "::error::Release tag already exists: $TAG"

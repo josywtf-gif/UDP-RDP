@@ -385,6 +385,7 @@ class MainActivity:Activity() {
     private fun showRoleSettings() {
         val settings=AlertDialog.Builder(this).setTitle("Настройки")
             .setMessage("Режим работы: Приём")
+            .setNeutralButton("О программе"){_,_->Updater.showAbout(this)}
             .setNegativeButton("Закрыть",null)
             .setPositiveButton("Сменить режим") { _,_->
                 AppModeNavigation.confirmSwitch(this,AppMode.SEND,
