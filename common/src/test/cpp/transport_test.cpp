@@ -606,15 +606,15 @@ int main(){
     assert(boundedPacingRate(40000000,200000,4000000,false,true)==12000000);
     assert(boundedPacingRate(160000000,3200000,4000000,true,true)<=36000000);
     // Large AUTO delta bursts: drain earlier within the existing hard limit.
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000)==24000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,27051)==22051);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,1000)==16000);
-    assert(largeDeltaFloorUs(true,false,LARGE_DELTA_BYTES,10000000,0,27051)==32000);
-    assert(largeDeltaFloorUs(false,true,LARGE_DELTA_BYTES,10000000,0,27051)==32000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES-1,10000000,0,27051)==32000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,55,27051)==32000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,25000000,0,27051)==32000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,0)==32000);
+    assert(deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000,16667)==24000);
+    assert(deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,27051,16667)==22051);
+    assert(deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,1000,16667)==16000);
+    assert(deltaPacingFloorUs(true,false,LARGE_DELTA_BYTES,10000000,0,27051,16667)==32000);
+    assert(deltaPacingFloorUs(false,true,LARGE_DELTA_BYTES,10000000,0,27051,16667)==32000);
+    assert(deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES-1,10000000,0,27051,16667)==14667);
+    assert(deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,55,27051,16667)==32000);
+    assert(deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES,25000000,0,27051,16667)==32000);
+    assert(deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,0,16667)==32000);
     assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,24000)==62500000);
     assert(boundedPacingRate(120000000,3000000,10000000,false,false,50,16000)==80000000);
     for(int bitrate : {6000000,10000000,14000000,16000000})
@@ -622,9 +622,36 @@ int main(){
             for(int bits : {1400000,1600000,2500000,3500000}){
                 const auto old=boundedPacingRate(120000000,bits,bitrate,false,false,50);
                 const auto now=boundedPacingRate(120000000,bits,bitrate,false,false,50,
-                    largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,bitrate,0,budget));
+                    deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES,bitrate,0,budget,16667));
                 assert(now>=old&&now<=80000000);
             }
+    // Normal AUTO delta pacing at fast 60 Hz: only raise the existing
+    // rate floor when wire size needs it; all other paths retain their policy.
+    assert(deltaPacingFloorUs(false,false,60*1024,10000000,0,45000,16667)==14667);
+    assert(deltaPacingFloorUs(false,false,60*1024,10000000,0,45000,33333)==32000);
+    assert(deltaPacingFloorUs(false,false,60*1024,10000000,0,45000,21000)==32000);
+    assert(deltaPacingFloorUs(false,false,60*1024,10000000,0,45000,10000)==32000);
+    assert(deltaPacingFloorUs(false,false,60*1024,10000000,35,45000,16667)==32000);
+    assert(deltaPacingFloorUs(false,true,60*1024,10000000,0,45000,16667)==32000);
+    assert(deltaPacingFloorUs(true,false,60*1024,10000000,0,45000,16667)==32000);
+    assert(deltaPacingFloorUs(false,false,60*1024,25000000,0,45000,16667)==32000);
+    assert(deltaPacingFloorUs(false,false,60*1024,10000000,0,0,16667)==32000);
+    assert(boundedPacingRate(40000000,200000,10000000,false,false,0,14667)==30000000);
+    assert(boundedPacingRate(80000000,600000,10000000,false,false,0,14667)==40908161);
+    for(int bitrate : {6000000,10000000,14000000,16000000})
+        for(int cadence : {14000,16667,18000,20000})
+            for(int bits : {100000,300000,600000,900000,1400000}){
+                const auto old=boundedPacingRate(120000000,bits,bitrate,false,false);
+                const auto now=boundedPacingRate(120000000,bits,bitrate,false,false,0,
+                    deltaPacingFloorUs(false,false,60*1024,bitrate,0,45000,cadence));
+                assert(now>=old&&now<=80000000);
+                if(bits<=old*14/1000)assert(now==old);
+            }
+    for(int bitrate : {6000000,10000000,14000000,16000000})
+        for(int budget : {1000,16000,27051,30142,30841,90000})
+            for(int cadence : {10000,16667,33333})
+                assert(deltaPacingFloorUs(false,false,LARGE_DELTA_BYTES,bitrate,0,budget,cadence)==
+                    std::clamp(budget-5000,16000,24000));
     // Preserve ordinary preset behavior, but a 50 Mbps source plus parity
     // must not be paced below its sustainable wire rate by a software cap.
     assert(boundedPacingRate(120000000,270000,12000000,false,true)==30000000);

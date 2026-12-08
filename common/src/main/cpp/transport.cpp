@@ -82,12 +82,16 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
     return std::max<int64_t>(1,std::min(hardLimit,
         std::max(deadlineFloor,std::min(desired,cap))));
 }
-// Reserve time for subsequent pictures in a burst of large AUTO delta AUs.
+// Reserve time for subsequent pictures without increasing queue or send deadlines.
 // Keep the original hard rate cap, manual targets and pressure/film paths.
-// The shorter pacing target is not an extension of the actual send deadline.
-int largeDeltaFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs){
-    if(key||gentle||bytes<LARGE_DELTA_BYTES||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=0)return 32000;
-    return std::clamp(budgetUs-5000,16000,24000);
+int deltaPacingFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs,int64_t cadenceUs){
+    if(key||gentle||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=0)return 32000;
+    if(bytes>=LARGE_DELTA_BYTES)return std::clamp(budgetUs-5000,16000,24000);
+    // Only the established fast 60 Hz cadence: a normal AU must not consume
+    // multiple frame slots merely because its AUTO rate is capped at 3x bitrate.
+    // Small AUs retain their old rate; leave 2 ms for TX work/scheduling.
+    if(cadenceUs<14000||cadenceUs>20000)return 32000;
+    return int(std::clamp<int64_t>(cadenceUs-2000,14000,16000));
 }
 // Same threshold as the existing large-delta recovery budget.
 int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps){
@@ -516,7 +520,8 @@ struct Engine {
         const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         const bool capped=gentle && !(largeKey && !smooth && !adaptiveSmooth && !pressure && !slowCadence);
         const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
-        const int floorUs=largeDeltaFloorUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs);
+        const int floorUs=deltaPacingFloorUs(key,gentle,n,bitrate,
+            n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
         const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs);
         if(!key){
             if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
