@@ -104,12 +104,13 @@ int pacingFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,i
     if(cadenceUs<14000||cadenceUs>20000)return 32000;
     return int(std::clamp<int64_t>(cadenceUs-2000,14000,16000));
 }
-// No deadline/queue extension: aim for two source slots or the remaining
-// budget minus work margin, whichever is shorter. Manual and pressure paths
-// retain their previous caps.
+// Match the existing 24ms large-delta pacing floor before backlog grows.
+// A two-slot ceiling can unnecessarily throttle the same rate floor until
+// the AU is already late. Keep the 5ms margin and existing 100Mbps ceiling.
+// Manual and pressure paths retain their previous caps.
 int autoLargeDeltaDeadlineUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs,int64_t cadenceUs){
     if(key||gentle||bytes<LARGE_DELTA_BYTES||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=5000||cadenceUs<14000||cadenceUs>20000)return 0;
-    return int(std::min<int64_t>(cadenceUs*2,budgetUs-5000));
+    return int(std::min<int64_t>(24000,budgetUs-5000));
 }
 // Same threshold as the existing large-delta recovery budget.
 int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps){

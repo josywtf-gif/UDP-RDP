@@ -609,14 +609,18 @@ int main(){
     // P1: beta.258 failed with 294316 payload bytes and 36462us remaining.
     const int64_t largeBits=3200000; // representative payload + RTP/RS overhead
     const auto urgent=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,36462,16667);
-    assert(urgent==31462);
+    assert(urgent==24000);
     assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000)==80000000);
     assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,urgent)==100000000);
     const auto early=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,90000,16667);
-    assert(early==33334);
+    assert(early==24000);
     const auto earlyRate=boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,early);
-    assert(earlyRate>=95998000&&earlyRate<100000000);
+    assert(earlyRate==100000000);
     assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,24000,early)==62500000);
+    // P1.1: allow the existing rate floor before a burst consumes the FIFO budget.
+    assert(boundedPacingRate(120000000,2400000,10000000,false,false,50,24000,33334)==80000000);
+    assert(boundedPacingRate(120000000,2400000,10000000,false,false,50,24000,early)==100000000);
+    assert(autoLargeDeltaDeadlineUs(false,false,248180,10000000,0,23047,16667)==18047);
     for(bool key:{false,true})for(bool gentle:{false,true})
         for(size_t bytes:{LARGE_DELTA_BYTES-1,LARGE_DELTA_BYTES})
             for(int bitrate:{0,10000000,16000000,16000001})
@@ -624,7 +628,7 @@ int main(){
                     for(int cadence:{13999,14000,16667,20000,20001,33333}){
                         const auto d=autoLargeDeltaDeadlineUs(key,gentle,bytes,bitrate,manual,budget,cadence);
                         const bool eligible=!key&&!gentle&&bytes>=LARGE_DELTA_BYTES&&bitrate>0&&bitrate<=16000000&&manual==0&&budget>5000&&cadence>=14000&&cadence<=20000;
-                        assert(d==(eligible?std::min(cadence*2,budget-5000):0));
+                        assert(d==(eligible?std::min(24000,budget-5000):0));
                     }
     assert(boundedPacingRate(120000000,largeBits,10000000,false,true,0,32000,urgent)==
            boundedPacingRate(120000000,largeBits,10000000,false,true,0,32000));
