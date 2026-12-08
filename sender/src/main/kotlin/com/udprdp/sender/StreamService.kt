@@ -914,7 +914,10 @@ class StreamService:Service() {
                         if(native!=null) {
                             remaining=if(reliableTcp)budget.tcpSendBudgetUs(key,recoveryBudget,start-unit.queuedNs) else if(guardEnabled)budget.nativeSendBudgetUs(key,recoveryBudget,start-unit.queuedNs,unit.payload.size) else 0
                             (!guardEnabled || remaining>0) && native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,
-                                unit.payload.buffer,unit.payload.size,actualBitrate,fecLevel,videoCongested || smoothPackets,remaining)
+                                unit.payload.buffer,unit.payload.size,actualBitrate,fecLevel,
+                                budget.adaptiveSendSmoothing(videoCongested,smoothPackets,
+                                    currentSpec.transport=="native" && key && wireFlags and Wire.DISCONTINUITY!=0,
+                                    unit.payload.size,actualBitrate),remaining)
                         }
                         else {
                             val bytes=ByteArray(unit.payload.size)

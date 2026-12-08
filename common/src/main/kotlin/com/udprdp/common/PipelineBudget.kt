@@ -19,6 +19,11 @@ class PipelineBudget(fps:Int,maxPacingNs:Long=17_000_000L) {
     // Reliable TCP retains its existing live-window policy.
     fun queuedRecovery(nativeUdp:Boolean,admittedInRecovery:Boolean,activeWindow:Boolean):Boolean =
         if(nativeUdp)admittedInRecovery else activeWindow
+    // A soft RTT hint alone must not prolong a large recovery IDR at 60 FPS.
+    // Actual congestion still wins; native socket pressure and slow cadence
+    // retain their own unchanged guards.
+    fun adaptiveSendSmoothing(congested:Boolean,smooth:Boolean,recoveryKey:Boolean,bytes:Int,bitrate:Int):Boolean =
+        congested || (smooth && !(recoveryKey && period==1_000_000_000L/60 && bytes>=64*1024 && bitrate in 1..16_000_000))
     // Queue age consumes the same deadline as native TX; recovery retains its bounded window.
     fun largeDelta(key:Boolean,bytes:Int):Boolean = !key && bytes>=128*1024
     fun opensDeltaWindow(key:Boolean,bytes:Int,recovering:Boolean,queueEmpty:Boolean):Boolean =

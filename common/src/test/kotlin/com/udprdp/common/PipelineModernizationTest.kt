@@ -79,6 +79,15 @@ class PipelineModernizationTest {
             assertEquals(180_000_000L,b.recoveryWindowNs)
         }
     }
+    @Test fun softRttHintDoesNotDelayLargeRecoveryKeyButCongestionStillWins(){
+        for(fps in listOf(30,60)) for(congested in listOf(false,true))
+            for(smooth in listOf(false,true)) for(recovery in listOf(false,true))
+                for(bytes in listOf(65535,65536,182971)) for(bitrate in listOf(0,10000000,16000000,16000001)){
+                    val expected=if(fps==60 && !congested && recovery && bytes>=65536 && bitrate in 1..16000000)
+                        false else congested || smooth
+                    assertEquals(expected,PipelineBudget(fps).adaptiveSendSmoothing(congested,smooth,recovery,bytes,bitrate))
+                }
+    }
     @Test fun largeKeyRecoveryHasFixedBudget(){
         val b=PipelineBudget(60)
         assertEquals(8,b.recoveryQueueCapacity)
