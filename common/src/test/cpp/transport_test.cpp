@@ -609,18 +609,22 @@ int main(){
     // P1: beta.258 failed with 294316 payload bytes and 36462us remaining.
     const int64_t largeBits=3200000; // representative payload + RTP/RS overhead
     const auto urgent=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,36462,16667);
-    assert(urgent==24000);
+    assert(urgent==16667);
     assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000)==80000000);
     assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,urgent)==100000000);
     const auto early=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,90000,16667);
-    assert(early==24000);
+    assert(early==16667);
     const auto earlyRate=boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,early);
     assert(earlyRate==100000000);
     assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,24000,early)==62500000);
     // P1.1: allow the existing rate floor before a burst consumes the FIFO budget.
     assert(boundedPacingRate(120000000,2400000,10000000,false,false,50,24000,33334)==80000000);
     assert(boundedPacingRate(120000000,2400000,10000000,false,false,50,24000,early)==100000000);
-    assert(autoLargeDeltaDeadlineUs(false,false,248180,10000000,0,23047,16667)==18047);
+    assert(autoLargeDeltaDeadlineUs(false,false,248180,10000000,0,23047,16667)==16667);
+    // beta.260: reduce early queue buildup; an already-late AU still cannot exceed the existing ceiling.
+    assert(autoLargeDeltaDeadlineUs(false,false,261230,10000000,0,19569,16667)==14569);
+    assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,
+        pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000,16667),early)==89998200);
     for(bool key:{false,true})for(bool gentle:{false,true})
         for(size_t bytes:{LARGE_DELTA_BYTES-1,LARGE_DELTA_BYTES})
             for(int bitrate:{0,10000000,16000000,16000001})
@@ -628,12 +632,12 @@ int main(){
                     for(int cadence:{13999,14000,16667,20000,20001,33333}){
                         const auto d=autoLargeDeltaDeadlineUs(key,gentle,bytes,bitrate,manual,budget,cadence);
                         const bool eligible=!key&&!gentle&&bytes>=LARGE_DELTA_BYTES&&bitrate>0&&bitrate<=16000000&&manual==0&&budget>5000&&cadence>=14000&&cadence<=20000;
-                        assert(d==(eligible?std::min(24000,budget-5000):0));
+                        assert(d==(eligible?std::min(std::max(16000,cadence),budget-5000):0));
                     }
     assert(boundedPacingRate(120000000,largeBits,10000000,false,true,0,32000,urgent)==
            boundedPacingRate(120000000,largeBits,10000000,false,true,0,32000));
-    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000,16667)==24000);
-    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,27051,16667)==22051);
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000,16667)==16667);
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,27051,16667)==16667);
     assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,1000,16667)==16000);
     assert(pacingFloorUs(true,false,LARGE_DELTA_BYTES,10000000,0,27051,16667)==25000);
     assert(pacingFloorUs(false,true,LARGE_DELTA_BYTES,10000000,0,27051,16667)==32000);
@@ -677,7 +681,7 @@ int main(){
         for(int budget : {1000,16000,27051,30142,30841,90000})
             for(int cadence : {10000,16667,33333})
                 assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,bitrate,0,budget,cadence)==
-                    std::clamp(budget-5000,16000,24000));
+                    std::clamp(cadence==16667?std::min(16667,budget-5000):budget-5000,16000,24000));
     // Clean large IDR: use the existing bounded rate floor, not a new queue.
     assert(pacingFloorUs(true,false,64*1024,10000000,0,120000,16667)==33334);
     assert(pacingFloorUs(true,true,64*1024,10000000,0,120000,16667)==90000);
