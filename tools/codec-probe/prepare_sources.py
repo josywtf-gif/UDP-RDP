@@ -515,7 +515,7 @@ def main():
         src = root / module / "src/main/kotlin"
         for path in sorted(src.rglob("*.kt")):
             relative = path.relative_to(src)
-            if module == "sender" and path.name in ("MainActivity.kt", "AccordionMotion.kt", "SettingArt.kt", "ModeLauncherActivity.kt"):
+            if module == "sender" and path.name in ("MainActivity.kt", "AccordionMotion.kt", "SettingArt.kt", "ModeLauncherActivity.kt", "StreamTestActivity.kt"):
                 continue
             files[str(path.relative_to(root))] = (relative, path.read_text(encoding="utf-8"))
     for p in PATCHES:

@@ -247,6 +247,11 @@ struct Engine {
     }
     uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
     int normalDeltaMbps=0,largeDeltaMbps=0;
+    void setDeltaPacing(int normal,int large){
+        if(tcp||receiver||smooth)return;
+        normalDeltaMbps=normal>=12&&normal<=120?normal:0;
+        largeDeltaMbps=large>=12&&large<=120?large:0;
+    }
     uint64_t previousTxPts=0;int64_t cadenceUs=16667;bool slowCadence=false;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
@@ -929,7 +934,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImp
 extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps){
     try{
         auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
-        if(!tcp&&!receiver&&!smooth){e->normalDeltaMbps=normalDeltaMbps;e->largeDeltaMbps=largeDeltaMbps;}
+        e->setDeltaPacing(normalDeltaMbps,largeDeltaMbps);
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}
         else if(size==16){auto* a=reinterpret_cast<sockaddr_in6*>(&e->peer);a->sin6_family=AF_INET6;a->sin6_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,16,reinterpret_cast<jbyte*>(&a->sin6_addr));e->peerLen=sizeof(*a);}
@@ -943,6 +948,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative
         if(!e->init())return 0;
         return jlong(reinterpret_cast<intptr_t>(e.release()));
     }catch(...){return 0;}
+}
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_setDeltaPacingNative(JNIEnv*,jclass,jlong handle,jint normal,jint large){
+    if(auto* e=engine(handle))e->setDeltaPacing(normal,large);
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_pinNative(JNIEnv* env,jclass,jint fd,jstring iface){
     if(fd<0 || !iface)return JNI_FALSE;

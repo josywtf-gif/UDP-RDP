@@ -11,6 +11,7 @@
 <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
 </activity>
 <activity android:name=".MainActivity" android:exported="false" android:configChanges="orientation|screenSize|keyboardHidden|density|screenLayout|smallestScreenSize"/>
+<activity android:name=".StreamTestActivity" android:exported="false" android:screenOrientation="sensorLandscape" android:configChanges="orientation|screenSize|keyboardHidden|density|screenLayout|smallestScreenSize"/>
 <provider android:name="rikka.shizuku.ShizukuProvider" android:authorities="${applicationId}.shizuku" android:multiprocess="false" android:enabled="true" android:exported="true" android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
 <service android:name=".StreamService" android:exported="false" android:foregroundServiceType="mediaProjection" android:stopWithTask="false"/>
 </application>

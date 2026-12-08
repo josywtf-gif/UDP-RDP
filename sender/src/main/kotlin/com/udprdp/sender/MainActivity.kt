@@ -121,6 +121,7 @@ class MainActivity: Activity() {
     private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
+    private lateinit var liveTest: Switch
     private lateinit var fitDisplay: Switch
     private var qualityResolutionLabel:TextView?=null
     private var changingFitDisplay=false
@@ -716,6 +717,7 @@ class MainActivity: Activity() {
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
         "save_report" -> "Записывать диагностический отчёт в Download после сеанса." to "report"
+        "live_stream_test" -> "20 минут игровой 3D-сцены через выбранное подключение. Автоматический прогон и расширенный отчёт; обычный режим не меняется." to "stats"
         "fit_display_resolution_v1" -> "Подгоняет экран под формат 16:9 и выбранное качество." to "screen"
         else -> "" to "chip"
     }
@@ -1066,6 +1068,8 @@ class MainActivity: Activity() {
         },LinearLayout.LayoutParams(-2,dp(44)).apply { gravity=Gravity.CENTER_HORIZONTAL })
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
+        liveTest = toggle(diagnostic, "Провести тест", "live_stream_test", false)
+        liveTest.setOnCheckedChangeListener { _, checked -> prefs.edit().putBoolean("live_stream_test",checked).apply() }
         val advice=settingCard()
         advice.full(label("Для стабильной работы рекомендуется:",15f,Color.WHITE,true))
         advice.space(5)
@@ -1196,6 +1200,7 @@ class MainActivity: Activity() {
             card.isEnabled=enabled;card.alpha=if(enabled)1f else .65f
         }
         if(::tvWifi.isInitialized)tvWifi.isEnabled=!isUsb && canChangeConnection()
+        if(::liveTest.isInitialized)liveTest.isEnabled=!running && !draining && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
         if(::fitDisplay.isInitialized) {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
             fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
@@ -1369,7 +1374,7 @@ class MainActivity: Activity() {
             .putBoolean("tv_low",tvLow.isChecked).putBoolean("tv_surface",tvSurface.isChecked)
             .putBoolean("tv_balanced",tvBalanced.isChecked)
             .putBoolean("transmit_audio",transmitAudio.isChecked).putBoolean("tv_overlay",tvOverlay.isChecked)
-            .putBoolean("save_report",saveReport.isChecked).apply()
+            .putBoolean("save_report",saveReport.isChecked).putBoolean("live_stream_test",liveTest.isChecked).apply()
     }
     private fun begin(address:String) {
         if(DisplayPowerController.restoring) { Toast.makeText(this,"Восстановление настроек дисплея…",Toast.LENGTH_SHORT).show();return }
@@ -1446,6 +1451,12 @@ class MainActivity: Activity() {
             .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         ambient.setAnimating(false)
-        runCatching { startForegroundService(i) }.onFailure { if(isUsb)UsbSenderBridge.stream(false);pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()
+        runCatching {
+            if(liveTest.isChecked) {
+                i.putExtra("liveTestId",java.util.UUID.randomUUID().toString()).putExtra("saveReport",true)
+                if(i.getStringExtra("transport")=="native")i.putExtra("normalDeltaMbps",0).putExtra("largeDeltaMbps",0)
+                startActivity(Intent(this,StreamTestActivity::class.java).putExtra("streamIntent",i))
+            } else startForegroundService(i)
+        }.onFailure { if(isUsb)UsbSenderBridge.stream(false);pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()
     }
 }

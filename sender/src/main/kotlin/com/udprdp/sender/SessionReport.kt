@@ -79,6 +79,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
                 w.appendLine("# Resources: CPU % одного логического ядра (может превышать 100%); Java/native heap — не полный RSS процесса; GC интервалы около 5с.")
                 w.appendLine("# SenderAge: независимые интервалы смартфона; возраст PTS→выход кодера, P95/P99 отдельных кадров; thermal — Android thermal status (0=none). RTT — последний допустимый замер.")
+                if(options.getStringExtra("liveTestId")!=null)w.appendLine("# LIVE_TEST: 20-minute real link; forced report; stage changes are diagnostic-only; LIVE_TEST_TX categories IDR/normal/large = attempts,failures,bytes,maxQueueUs,maxSendUs,maxBytes. Startup samples precede LIVE_TEST_BEGIN; compare stage elapsed time and actual IDR output. IDR probe requests use the existing sync guard; TCP keeps its transport policy.")
                 w.appendLine("# Schema=19. Секундная диагностика без покадровой трассировки TX. Возраст PTS→выход кодера включает захват, ожидание и получение буфера; staleDrops=0: отдельный старый кадр не сбрасывает видеопоток; восстановление только после устойчивого накопления задержки.")
                 w.appendLine("# SenderNet: preCallbackN/P95Us/P99Us/MaxUs — PTS→callback (захват, кодирование и доставка callback платформой; не чистое время аппаратного кодера); -1 = нет данных. callbackDrainN/P95Us/MaxUs — ожидание от callback кодера до drain (только async, -1 = нет данных).\n# Probe: независимый UDP control примерно каждые 80 мс; агрегированные RTT P95/P99 в SenderNet; LinkDiag — счётчики за окно (matched может относиться к более ранним отправкам), pending/evicted не доказательство потери; -1/null = недоступно. LateProbe — первая задержанная проба >=200мс за окно. outqBytes — снимок локального UDP SIOCOUTQ, не очередь радио. CpuNs — накопленное CPU-время потока; nice — фактический приоритет. apChanged — наблюдаемая смена доступного BSSID, не доказательство roaming; скрытый BSSID = null. TV diagMonoUs — монотонная метка события, senderMonoUs — получение; offsetUs = TV минус sender, оценка не точное время радио. UdpKeySent — успешная передача в сокет, RemoteIdr confirmed — submit декодеру, не физический вывод. Счётчики потерь отчёта уже в итогах.")
                 w.appendLine("# nativeTx: интервал native TX worker; datagrams/calls — принятые сокетом пакеты/системные вызовы; partial — частичные batch; blocked — EAGAIN/ENOBUFS; maxGapUs — пауза между успешными batch, maxPaceUs — ожидание pacing, trafficClass — фактический IP TOS/TCLASS (-1 недоступно); smoothFrames/fastFrames — выбранные стратегии; pacingRateMbps/batch — последняя скорость отправки и размер пачки; normalDeltaFrames/largeDeltaFrames — попытки отправки P-кадров; normalDeltaMaxMbps/largeDeltaMaxMbps — максимальная выбранная скорость pacing в интервале (не фактическая пропускная способность, 0 если кадров не было). Не измеряет передачу по радио.")
@@ -101,6 +102,7 @@ internal class SessionReport private constructor(
         private fun flag(value:Boolean)=ReportFileName.flag(value)
         private fun bool(options:Intent,key:String,default:Boolean)=flag(options.getBooleanExtra(key,default))
         private val connection=if(options.getBooleanExtra("adbUsb",false))"ADB-USB" else "WIFI"
+        private val liveTest=options.getStringExtra("liveTestId")!=null
         private val requestedTransport=ReportFileName.transport(options.getStringExtra("transport") ?: "native")
         private val requestedCodec=ReportFileName.codec(options.getStringExtra("codec") ?: "")
         private val requestedFps=options.getIntExtra("fps",60)
@@ -143,7 +145,7 @@ internal class SessionReport private constructor(
             fun one(values:Set<String>,fallback:String)=ReportFileName.oneOrMixed(values,fallback)
             val fit=when(fitApplied){true->"FIT-ON";false->"FIT-OFF";null->if(requestedFit)"FIT-REQON" else "FIT-REQOFF"}
             val audio=one(audioModes,if(audioEnabled)"UNCONF" else "OFF")
-            return ReportFileName.build(version,date,listOf(connection,one(transports,requestedTransport),resolution,
+            return ReportFileName.build(version,date,(if(liveTest)listOf("TEST20") else emptyList())+listOf(connection,one(transports,requestedTransport),resolution,
                 one(dimensions,"REQ"),one(fps,"${requestedFps}fps"),bitrate,one(codecs,requestedCodec),
                 fit,one(rateModes,requestedRate+"req"),key,"AUD-"+audio,senderFlags,
                 "E-"+one(encoderModes,"REQ"),tvFlags))

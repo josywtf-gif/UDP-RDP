@@ -32,6 +32,8 @@ class StreamService:Service() {
         @Volatile var reconnecting=false; private set
         @Volatile var startupStatus=""; private set
         @Volatile var lockedSummary=""; private set
+        @Volatile var testRunId:String?=null; private set
+        @Volatile var testElapsedMs=0L; private set
     }
     private val active=AtomicBoolean(false)
     private val main=Handler(Looper.getMainLooper())
@@ -64,11 +66,71 @@ class StreamService:Service() {
     @Volatile private var lanRoute:LocalRoute?=null
     private fun mediaRoute()=lanRoute
     private var routeCheckedAt=0L
+    // Test-only state, owned by the existing main-thread watchdog.
+    private var liveTestRequestedAt=0L
+    private var liveTestOrigin=0L
+    private var liveTestSampleAt=0L
+    private var liveTestStage=-1
+    private var liveTestNextIdrAt=0L
+    private var liveTestEnvironmentAt=0L
+    @Volatile private var liveTestPictureReady=false
+    private fun tickLiveTest(now:Long):Boolean {
+        val failure=com.udprdp.codecprobe.SourceGameClock.failure
+        val thermal=getSystemService(PowerManager::class.java).currentThermalStatus
+        if(failure!=null || thermal>=PowerManager.THERMAL_STATUS_SEVERE) {
+            fail(IllegalStateException("LIVE_TEST_ABORT scene=$failure thermal=$thermal"));return false
+        }
+        if(liveTestOrigin==0L) {
+            if(liveTestPictureReady && connected && firstSourceOutputGeneration!=0 && com.udprdp.codecprobe.SourceGameClock.hasFrames()) {
+                if(sessionReport==null){fail(IllegalStateException("LIVE_TEST_ABORT report unavailable"));return false}
+                liveTestOrigin=now
+                com.udprdp.codecprobe.SourceGameClock.beginLinked(now,LiveStreamTestPlan.TOTAL_MS)
+                sessionReport?.noteEncoder("LIVE_TEST_BEGIN durationMs="+LiveStreamTestPlan.TOTAL_MS+"; actual="+lockedSummary,generation)
+            } else {
+                if(now-liveTestRequestedAt>=60000L){fail(IllegalStateException("LIVE_TEST_ABORT receiver/scene startup timeout"));return false}
+                return true
+            }
+        }
+        testElapsedMs=(now-liveTestOrigin).coerceIn(0L,LiveStreamTestPlan.TOTAL_MS)
+        val stage=LiveStreamTestPlan.stageAt(testElapsedMs)
+        if(stage>=LiveStreamTestPlan.STAGES) {
+            endReason="LIVE_TEST_COMPLETE elapsedMs="+testElapsedMs+"; completed schedule, not quality PASS"
+            sessionReport?.noteEncoder(endReason,generation);stopSelf();return false
+        }
+        if(stage!=liveTestStage) {
+            liveTestStage=stage
+            val profile=LiveStreamTestPlan.profile(stage,actualBitrate,spec?.transport=="native")
+            liveTestNextIdrAt=if(profile.idrRequestMs>0)now+profile.idrRequestMs else 0L
+            sessionReport?.noteEncoder("LIVE_TEST_STAGE stage="+(stage+1)+"; elapsedMs="+testElapsedMs+"; "+profile,generation)
+        }
+        if(liveTestNextIdrAt>0L && now>=liveTestNextIdrAt) {
+            liveTestNextIdrAt=now+LiveStreamTestPlan.profile(stage,actualBitrate,false).idrRequestMs
+            val allowed=connected && acknowledged && !videoCongested
+            val queued=allowed && requestSync.compareAndSet(false,true)
+            sessionReport?.noteEncoder("LIVE_TEST_IDR_PROBE elapsedMs="+testElapsedMs+"; allowed="+allowed+"; queued="+queued+"; actual IDR follows existing sync policy",generation)
+        }
+        if(now-liveTestEnvironmentAt>=5000L) {
+            liveTestEnvironmentAt=now
+            val battery=runCatching { registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED)) }.getOrNull()
+            val temp=battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,-1) ?: -1
+            val level=battery?.getIntExtra(BatteryManager.EXTRA_LEVEL,-1) ?: -1
+            val scale=battery?.getIntExtra(BatteryManager.EXTRA_SCALE,-1) ?: -1
+            val hz=runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()
+            sessionReport?.noteEncoder("LIVE_TEST_ENV elapsedMs="+testElapsedMs+"; thermal="+thermal+"; batteryTempDeciC="+temp+"; batteryPct="+(if(level>=0&&scale>0)100*level/scale else -1)+"; physicalHz="+hz+"; "+com.udprdp.codecprobe.SourceGameClock.description(),generation)
+        }
+        if(now-liveTestSampleAt>=1000L) {
+            val dt=if(liveTestSampleAt==0L)1000L else now-liveTestSampleAt
+            liveTestSampleAt=now
+            sessionReport?.noteEncoder("LIVE_TEST_SCENE stage="+(stage+1)+"; elapsedMs="+testElapsedMs+"; thermal="+thermal+"; connected="+connected+"; reconnecting="+reconnecting+"; "+com.udprdp.codecprobe.SourceGameClock.drain(dt)+"; drawCalls="+com.udprdp.codecprobe.SourceGameClock.drawCalls+"; triangles="+com.udprdp.codecprobe.SourceGameClock.triangles,generation)
+        }
+        return true
+    }
     private val sourceWatch=object:Runnable {
         override fun run() {
             if(!active.get())return
             if(usbSession && (usbConnectionId==null || UsbSenderBridge.connectionId()!=usbConnectionId)) { fail(IllegalStateException("ADB USB отключён"));return }
             val now=SystemClock.elapsedRealtime()
+            if(testRunId!=null && !tickLiveTest(now))return
             if(now-routeCheckedAt>=1000L) {
                 routeCheckedAt=now
                 val route=mediaRoute()
@@ -406,6 +468,8 @@ class StreamService:Service() {
             START -> if(!active.get()) {
                 if(cleaningUp || running){stopSelf();return START_NOT_STICKY}
                 foreground()
+                testRunId=i.getStringExtra("liveTestId")
+                testElapsedMs=0L;liveTestRequestedAt=SystemClock.elapsedRealtime();liveTestOrigin=0L;liveTestSampleAt=0L;liveTestStage=-1;liveTestNextIdrAt=0L;liveTestEnvironmentAt=0L;liveTestPictureReady=false
                 active.set(true)
                 usbSession=i.getBooleanExtra("adbUsb",false)
                 if(usbSession) {
@@ -863,6 +927,12 @@ class StreamService:Service() {
                 discarded+cleared
             }
             var nativeStatsAt=SystemClock.elapsedRealtime()
+            val testStats=if(testRunId!=null)LiveTestFrameStats() else null
+            var testStage=-1
+            var testStatsAt=nativeStatsAt
+            fun reportTestStats(now:Long) {
+                if(testStats!=null && testStage>=0){sessionReport?.noteEncoder("LIVE_TEST_TX stage="+(testStage+1)+"; elapsedMs="+testElapsedMs+"; dtMs="+(now-testStatsAt)+"; "+testStats.drain(),currentSpec.generation);testStatsAt=now}
+            }
             try {
                 if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,mediaRoute(),
                     if(currentSpec.transport=="native") ManualTuning.deltaPacing(options?.getIntExtra("normalDeltaMbps",0) ?: 0) else 0,
@@ -870,6 +940,15 @@ class StreamService:Service() {
                 activeNativeTx=native
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
+                    if(testStats!=null) {
+                        val stage=LiveStreamTestPlan.stageAt(testElapsedMs).coerceAtMost(LiveStreamTestPlan.STAGES-1)
+                        if(stage!=testStage) {
+                            reportTestStats(at);testStage=stage;testStatsAt=at
+                            val profile=LiveStreamTestPlan.profile(stage,actualBitrate,currentSpec.transport=="native")
+                            if(currentSpec.transport=="native")requireNotNull(native).setDeltaPacing(profile.normalMbps,profile.largeMbps)
+                            sessionReport?.noteEncoder("LIVE_TEST_TX_STAGE stage="+(stage+1)+"; elapsedMs="+testElapsedMs+"; "+profile,currentSpec.generation)
+                        } else if(at-testStatsAt>=1000L)reportTestStats(at)
+                    }
                     if(currentSpec.isNativeUdp && at-nativeStatsAt>=1000){
                         native?.takeStats(reportEnabled)?.let { s ->
                             if(token==encoderToken && s.size>=34 && (s[30]>=4L || s[29]>=2L))localVideoPressure.incrementAndGet()
@@ -928,6 +1007,7 @@ class StreamService:Service() {
                     val end=System.nanoTime()
                     val sendUs=((end-start)/1000).toInt()
                     maxCounter(sendMaxUs,sendUs)
+                    testStats?.record(key,budget.largeDelta(key,unit.payload.size),unit.payload.size,queueUs,sendUs,sent)
                     if(!sent) {
                         if(guardEnabled)localVideoPressure.incrementAndGet()
                         sendFailures.incrementAndGet()
@@ -991,7 +1071,7 @@ class StreamService:Service() {
             } catch(e:LinkageError) {
                 sending.set(false)
                 if(active.get() && token==encoderToken) handler.post { fail(e) }
-            } finally { if(activeNativeTx===native)activeNativeTx=null;native?.close() }
+            } finally { reportTestStats(SystemClock.elapsedRealtime());if(activeNativeTx===native)activeNativeTx=null;native?.close() }
         }
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
         try {
@@ -1471,6 +1551,7 @@ class StreamService:Service() {
                                     if(j.has("rxLinkMbps"))rxLinkMbps=j.optInt("rxLinkMbps",0).coerceIn(0,10000)
                                     remoteHadPicture=remoteHadPicture || j.optBoolean("pictureReady",false)
                                     val established=if(j.has("pictureReady"))remoteHadPicture else firstSourceOutputGeneration==current.generation
+                                    if(testRunId!=null && established)liveTestPictureReady=true
                                     remoteRecovering=j.optBoolean("recovering",false) && (established || j.optBoolean("videoStalled",false))
                                     if(remoteRecovering && !wasRemoteRecovering)sessionReport?.noteEncoder("Reconnect: receiver reports stall",current.generation)
                                     if(!remoteRecovering && wasRemoteRecovering)sessionReport?.noteEncoder("Reconnect: receiver recovered",current.generation)
@@ -1739,6 +1820,10 @@ class StreamService:Service() {
     }
     override fun onDestroy() {
         destroyed.set(true);main.removeCallbacks(sourceWatch)
+        if(testRunId!=null){
+            if(!endReason.startsWith("LIVE_TEST_COMPLETE"))sessionReport?.noteEncoder("LIVE_TEST_INTERRUPTED elapsedMs="+testElapsedMs+"; reason="+endReason,generation)
+            testRunId=null
+        }
         if(!active.getAndSet(false)){owner.quitSafely();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();return}
         cleaningUp=true
         val fittedController=displayPower

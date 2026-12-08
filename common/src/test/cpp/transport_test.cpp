@@ -575,6 +575,11 @@ static void tcpBackpressureSnapshot(){
     assert(tx.tcpNotSent>=-1);
 }
 int main(){
+    {Engine e;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==40&&e.largeDeltaMbps==80);
+     e.setDeltaPacing(0,121);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
+     e.tcp=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
+     e.tcp=false;e.receiver=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
+     e.receiver=false;e.smooth=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);}
     tcpFailureDiagnostics();tcpBackpressureSnapshot();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();

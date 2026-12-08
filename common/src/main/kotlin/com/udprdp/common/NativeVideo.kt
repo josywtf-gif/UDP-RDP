@@ -13,6 +13,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         init { System.loadLibrary("udprdp_native") }
         @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?, normalDeltaMbps:Int, largeDeltaMbps:Int): Long
         @JvmStatic private external fun pinNative(fd: Int, iface: String): Boolean
+        @JvmStatic private external fun setDeltaPacingNative(handle:Long,normalMbps:Int,largeMbps:Int)
         fun pinInterface(socket: DatagramSocket, iface: String): Boolean = runCatching {
             ParcelFileDescriptor.fromDatagramSocket(socket).use { pinNative(it.fd,iface) }
         }.getOrDefault(false)
@@ -32,6 +33,8 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
             return NativeVideo(h)
         }
     }
+    /** Diagnostic stage change, on the same TX owner thread as sendDirect. */
+    fun setDeltaPacing(normalMbps:Int,largeMbps:Int) = setDeltaPacingNative(handle,ManualTuning.deltaPacing(normalMbps),ManualTuning.deltaPacing(largeMbps))
     fun send(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteArray,bitrate:Int,fec:Int=3,adaptiveSmooth:Boolean=false):Boolean =
         sendNative(handle,id,flags,ptsUs,encodeUs,data,bitrate,fec,adaptiveSmooth)
     fun sendDirect(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean,budgetUs:Int=0):Boolean =
