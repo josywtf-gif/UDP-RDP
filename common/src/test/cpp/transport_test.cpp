@@ -606,6 +606,28 @@ int main(){
     assert(boundedPacingRate(40000000,200000,4000000,false,true)==12000000);
     assert(boundedPacingRate(160000000,3200000,4000000,true,true)<=36000000);
     // Large AUTO delta bursts: drain earlier within the existing hard limit.
+    // P1: beta.258 failed with 294316 payload bytes and 36462us remaining.
+    const int64_t largeBits=3200000; // representative payload + RTP/RS overhead
+    const auto urgent=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,36462,16667);
+    assert(urgent==31462);
+    assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000)==80000000);
+    assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,urgent)==100000000);
+    const auto early=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,90000,16667);
+    assert(early==33334);
+    const auto earlyRate=boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,early);
+    assert(earlyRate>=95998000&&earlyRate<100000000);
+    assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,24000,early)==62500000);
+    for(bool key:{false,true})for(bool gentle:{false,true})
+        for(size_t bytes:{LARGE_DELTA_BYTES-1,LARGE_DELTA_BYTES})
+            for(int bitrate:{0,10000000,16000000,16000001})
+                for(int manual:{0,55})for(int budget:{0,5000,36462})
+                    for(int cadence:{13999,14000,16667,20000,20001,33333}){
+                        const auto d=autoLargeDeltaDeadlineUs(key,gentle,bytes,bitrate,manual,budget,cadence);
+                        const bool eligible=!key&&!gentle&&bytes>=LARGE_DELTA_BYTES&&bitrate>0&&bitrate<=16000000&&manual==0&&budget>5000&&cadence>=14000&&cadence<=20000;
+                        assert(d==(eligible?std::min(cadence*2,budget-5000):0));
+                    }
+    assert(boundedPacingRate(120000000,largeBits,10000000,false,true,0,32000,urgent)==
+           boundedPacingRate(120000000,largeBits,10000000,false,true,0,32000));
     assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000,16667)==24000);
     assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,27051,16667)==22051);
     assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,1000,16667)==16000);

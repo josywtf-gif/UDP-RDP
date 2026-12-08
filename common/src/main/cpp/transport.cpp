@@ -60,7 +60,7 @@ size_t parityBytes(size_t total,int groupStart){
     return std::min(rs::SHARD,total-size_t(groupStart)*rs::SHARD);
 }
 // Bound bursts by actual codec rate, with explicit room for a large recovery AU.
-int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle,int deltaTargetMbps=0,int floorUs=0){
+int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle,int deltaTargetMbps=0,int floorUs=0,int autoLargeDeadlineUs=0){
     const int64_t base=std::max<int64_t>(1,bitrate);
     // The encoder target excludes RTP/FEC overhead. A fixed 60 Mbps delta
     // cap cannot carry a 50 Mbps stream with 30% parity even before headers.
@@ -68,8 +68,13 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
     // high selected bitrates, within the existing fast-path burst limits.
     const int64_t softLimit=key?std::max<int64_t>(80000000,base*5/2):
                                 std::max<int64_t>(60000000,base*2);
-    const int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
+    int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
                                 std::clamp<int64_t>(base*12/5,80000000,120000000);
+    // Only borrow the existing preset key-rate ceiling when an automatic large
+    // delta cannot fit its remaining time at the normal delta ceiling.
+    if(!key&&!gentle&&bitrate>0&&bitrate<=16000000&&autoLargeDeadlineUs>0)
+        hardLimit=std::max(hardLimit,std::min<int64_t>(100000000,
+            (wireBits*1000000+autoLargeDeadlineUs-1)/autoLargeDeadlineUs));
     const int64_t burstRate=base<=16000000 && !(key&&!gentle) ? base*(gentle?5:6)/2 : base*(gentle?3:4);
     int64_t cap=std::clamp<int64_t>(burstRate,12000000,std::min(softLimit,hardLimit));
     // Delta targets apply only to the fast path; keep all existing safety bounds.
@@ -98,6 +103,13 @@ int pacingFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,i
     // Small AUs retain their old rate; leave 2 ms for TX work/scheduling.
     if(cadenceUs<14000||cadenceUs>20000)return 32000;
     return int(std::clamp<int64_t>(cadenceUs-2000,14000,16000));
+}
+// No deadline/queue extension: aim for two source slots or the remaining
+// budget minus work margin, whichever is shorter. Manual and pressure paths
+// retain their previous caps.
+int autoLargeDeltaDeadlineUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs,int64_t cadenceUs){
+    if(key||gentle||bytes<LARGE_DELTA_BYTES||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=5000||cadenceUs<14000||cadenceUs>20000)return 0;
+    return int(std::min<int64_t>(cadenceUs*2,budgetUs-5000));
 }
 // Same threshold as the existing large-delta recovery budget.
 int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps){
@@ -528,7 +540,8 @@ struct Engine {
         const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
         const int floorUs=pacingFloorUs(key,capped,n,bitrate,
             n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
-        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs);
+        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs,
+            autoLargeDeltaDeadlineUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs,cadenceUs));
         if(!key){
             if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
             else {txNormalDeltaFrames++;txNormalDeltaMaxMbps=std::max(txNormalDeltaMaxMbps,rate/1000000);}
