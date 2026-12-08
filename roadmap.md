@@ -392,3 +392,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-08 — SIZE-LONG-EDGE-FALLBACK-001 — WAITING_FOR_TEST
 
 - User-approved local compatibility fix in beta: reuse existing startup negotiation and bounded size ladder; for portrait/ultrawide add long-edge limits 1440/1080/720 below previous short-edge floor when needed. Preserve original top, common limits, aspect-preserving downscale, FPS/bitrate and 48-mode bound. Receiver independently checks exact sizes; no change to decoder startup or wire, no new threads/queues. CI and device tests pending: 980×2158 portrait/landscape, ordinary 1080p60, Wi-Fi and USB. Capability misreporting at actual decoder start remains separate.
+
+
+## 2026-12-08 — P5.2-IDR-CLEAN-FAST-FLOOR-001 — WAITING_FOR_TEST
+
+- Explicit user approval for a beta candidate alongside the isolated size compatibility fix. beta.256 log: 35 UdpKeySent events, 27 exceed 50ms, max 102.412ms (390907 B). Reuse pacing floor for large key AU >=64KiB only on clean fast 14–20ms cadence, bitrate <=16Mbps and explicit budget: min(two source periods, budget-5ms), clamped 25–35ms. Old 90ms floor on other key paths; existing 100Mbps preset hard cap, four-packet batches, socket-pressure fallback, FEC and deadlines unchanged. Normal/large P, 30fps/slow cadence, USB and interval 10s unchanged. CI and matched device A/B pending, P5.1 not declared accepted. No next optimization or stable promotion before hardware validation.

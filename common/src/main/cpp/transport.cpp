@@ -60,7 +60,7 @@ size_t parityBytes(size_t total,int groupStart){
     return std::min(rs::SHARD,total-size_t(groupStart)*rs::SHARD);
 }
 // Bound bursts by actual codec rate, with explicit room for a large recovery AU.
-int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle,int deltaTargetMbps=0,int deltaFloorUs=32000){
+int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle,int deltaTargetMbps=0,int floorUs=0){
     const int64_t base=std::max<int64_t>(1,bitrate);
     // The encoder target excludes RTP/FEC overhead. A fixed 60 Mbps delta
     // cap cannot carry a 50 Mbps stream with 30% parity even before headers.
@@ -78,14 +78,20 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
         desired=cap;
     }
     // Keep margin for FEC computation and system calls before the hard deadline.
-    const int64_t deadlineFloor=wireBits*1000000/(key?90000:deltaFloorUs);
+    const int64_t deadlineFloor=wireBits*1000000/(floorUs>0?floorUs:(key?90000:32000));
     return std::max<int64_t>(1,std::min(hardLimit,
         std::max(deadlineFloor,std::min(desired,cap))));
 }
 // Reserve time for subsequent pictures without increasing queue or send deadlines.
 // Keep the original hard rate cap, manual targets and pressure/film paths.
-int deltaPacingFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs,int64_t cadenceUs){
-    if(key||gentle||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=0)return 32000;
+int pacingFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs,int64_t cadenceUs){
+    // Large IDR on the clean fast path: reserve time for dependent pictures.
+    // The existing hard rate cap and pressure fallback remain authoritative.
+    if(key){
+        if(gentle||bytes<64*1024||bitrate<=0||bitrate>16000000||budgetUs<=0||cadenceUs<14000||cadenceUs>20000)return 90000;
+        return int(std::clamp<int64_t>(std::min<int64_t>(cadenceUs*2,budgetUs-5000),25000,35000));
+    }
+    if(gentle||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=0)return 32000;
     if(bytes>=LARGE_DELTA_BYTES)return std::clamp(budgetUs-5000,16000,24000);
     // Only the established fast 60 Hz cadence: a normal AU must not consume
     // multiple frame slots merely because its AUTO rate is capped at 3x bitrate.
@@ -520,7 +526,7 @@ struct Engine {
         const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         const bool capped=gentle && !(largeKey && !smooth && !adaptiveSmooth && !pressure && !slowCadence);
         const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
-        const int floorUs=deltaPacingFloorUs(key,gentle,n,bitrate,
+        const int floorUs=pacingFloorUs(key,capped,n,bitrate,
             n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
         const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs);
         if(!key){
@@ -528,7 +534,7 @@ struct Engine {
             else {txNormalDeltaFrames++;txNormalDeltaMaxMbps=std::max(txNormalDeltaMaxMbps,rate/1000000);}
         }
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
-        // Keep the existing rate/deadline/FEC, but interleave audio-friendly
+        // Keep the existing deadline/FEC and interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
         const size_t batchLimit=(gentle||n>=64*1024||bitrate<=16000000)?4:TX_BATCH;
         if(gentle)txSmoothFrames++;else txFastFrames++;
