@@ -622,6 +622,16 @@ static void ordinaryDeltaWindowWakeGuards(){
     assert(schedule(origin)==schedule(Clock::time_point::max())+80us);
 }
 int main(){
+    {Engine a(30),b(60);assert(&a.fpsTuning!=&b.fpsTuning);
+     for(auto* e:{&a,&b}){
+         assert(e->fpsTuning.keyTargetMs==18&&e->fpsTuning.deltaTargetMs==8);
+         assert(e->fpsTuning.slowEnterUs==27000&&e->fpsTuning.slowExitUs==23000);
+         assert(e->fpsTuning.gentleKeyMs==16&&e->fpsTuning.gentleDeltaMs==10);
+         assert(e->fpsTuning.keySpanMinUs==25000&&e->fpsTuning.keySpanMaxUs==50000);
+         assert(e->recoveryWait(false,true,Clock::now())==50ms);
+         assert(e->recoveryWait(false,false,Clock::now())==65ms);
+         assert(e->recoveryWait(true,false,Clock::now())==120ms);
+     }}
     boundedLargeDeltaWakeCompensation();
     ordinaryDeltaWindowWakeGuards();
     // beta.268: reject only when the ideal pacing time cannot fit.
