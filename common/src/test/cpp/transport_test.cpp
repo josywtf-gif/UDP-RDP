@@ -602,8 +602,28 @@ static void boundedLargeDeltaWakeCompensation(){
     };
     assert(simulate(false)==50240&&simulate(true)==42240);
 }
+static void ordinaryDeltaWindowWakeGuards(){
+    assert(normalWindowWake(false,false,80000,10000000,0,0,45000,16667));
+    assert(!normalWindowWake(true,false,80000,10000000,0,0,45000,16667));
+    assert(!normalWindowWake(false,true,80000,10000000,0,0,45000,16667));
+    assert(!normalWindowWake(false,false,LARGE_DELTA_BYTES,10000000,0,0,45000,16667));
+    assert(!normalWindowWake(false,false,80000,16000001,0,0,45000,16667));
+    assert(!normalWindowWake(false,false,80000,10000000,40,0,45000,16667));
+    assert(!normalWindowWake(false,false,80000,10000000,0,80,45000,16667));
+    assert(!normalWindowWake(false,false,80000,10000000,0,0,0,16667));
+    assert(!normalWindowWake(false,false,80000,10000000,0,0,45000,33333));
+    const auto origin=Clock::now()-2ms;
+    auto schedule=[&](Clock::time_point until){
+        Engine tx;tx.nextPacketBurst=origin;tx.burstStarted=origin+80us;
+        tx.burstBytes=5280;tx.burstPackets=4;tx.burstRate=100000000;
+        tx.finishBurst(true,until);
+        return tx.nextPacketBurst-origin;
+    };
+    assert(schedule(origin)==schedule(Clock::time_point::max())+80us);
+}
 int main(){
     boundedLargeDeltaWakeCompensation();
+    ordinaryDeltaWindowWakeGuards();
     // beta.268: reject only when the ideal pacing time cannot fit.
     assert(largeDeltaFits(4000000,120000000,37856,0));
     assert(!largeDeltaFits(4000000,80000000,37856,0));

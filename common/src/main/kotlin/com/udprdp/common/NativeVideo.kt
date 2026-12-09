@@ -18,7 +18,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
             ParcelFileDescriptor.fromDatagramSocket(socket).use { pinNative(it.fd,iface) }
         }.getOrDefault(false)
         @JvmStatic private external fun sendNative(handle: Long, id: Int, flags: Int, ptsUs: Long, encodeUs: Int, data: ByteArray, bitrate: Int, fec: Int, adaptiveSmooth: Boolean): Boolean
-        @JvmStatic private external fun sendDirectNative(handle:Long,id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean,budgetUs:Int):Boolean
+        @JvmStatic private external fun sendDirectNative(handle:Long,id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean,budgetUs:Int,deltaWindowUntilNs:Long):Boolean
         @JvmStatic private external fun receiveNative(handle: Long, metadata: LongArray): ByteArray?
         @JvmStatic private external fun stageReceiveNative(handle:Long,metadata:LongArray):Int
         @JvmStatic private external fun copyReceiveNative(handle:Long,buffer:ByteBuffer?,size:Int):Boolean
@@ -37,8 +37,8 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     fun setDeltaPacing(normalMbps:Int,largeMbps:Int) = setDeltaPacingNative(handle,ManualTuning.deltaPacing(normalMbps),ManualTuning.deltaPacing(largeMbps))
     fun send(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteArray,bitrate:Int,fec:Int=3,adaptiveSmooth:Boolean=false):Boolean =
         sendNative(handle,id,flags,ptsUs,encodeUs,data,bitrate,fec,adaptiveSmooth)
-    fun sendDirect(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean,budgetUs:Int=0):Boolean =
-        sendDirectNative(handle,id,flags,ptsUs,encodeUs,data,size,bitrate,fec,adaptiveSmooth,budgetUs)
+    fun sendDirect(id:Int,flags:Int,ptsUs:Long,encodeUs:Int,data:ByteBuffer,size:Int,bitrate:Int,fec:Int,adaptiveSmooth:Boolean,budgetUs:Int=0,deltaWindowUntilNs:Long=0L):Boolean =
+        sendDirectNative(handle,id,flags,ptsUs,encodeUs,data,size,bitrate,fec,adaptiveSmooth,budgetUs,deltaWindowUntilNs)
     fun receive(): Frame? {
         val payload=receiveNative(handle,metadata) ?: return null
         return Frame(metadata[0].toInt(),metadata[1].toInt(),payload,metadata[2],metadata[3].toInt())

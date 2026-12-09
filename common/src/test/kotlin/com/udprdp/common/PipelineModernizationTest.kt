@@ -56,6 +56,20 @@ class PipelineModernizationTest {
         assertEquals(0,b.nativeSendBudgetUs(false,true,120_000_000L,500000))
         assertEquals(45000,b.nativeSendBudgetUs(false,true,0,10000))
     }
+    @Test fun deltaWakeUsesOnlyOriginalLiveWindowAndBacklogged60Fps(){
+        val b=PipelineBudget(60)
+        val until=1_180_000_000L
+        val now=1_100_000_000L
+        assertEquals(until,b.deltaWakeDeadline(until,now,16_666_666L))
+        assertEquals(0L,b.deltaWakeDeadline(until,now,16_666_665L))
+        assertEquals(0L,b.deltaWakeDeadline(0L,now,40_000_000L))
+        assertEquals(0L,b.deltaWakeDeadline(until,until,40_000_000L))
+        assertEquals(0L,b.deltaWakeDeadline(until,until+1,40_000_000L))
+        assertEquals(0L,b.deltaWakeDeadline(until,until-180_000_001L,40_000_000L))
+        assertEquals(0L,PipelineBudget(30).deltaWakeDeadline(until,now,40_000_000L))
+        assertEquals(180_000_000L,b.recoveryWindowNs)
+        assertEquals(8,b.recoveryQueueCapacity)
+    }
     @Test fun queuedUdpRecoveryDoesNotChangeWhenAdmissionWindowExpires(){
         for(fps in listOf(30,60)) {
             val b=PipelineBudget(fps)

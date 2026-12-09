@@ -28,6 +28,11 @@ class PipelineBudget(fps:Int,maxPacingNs:Long=17_000_000L) {
     fun largeDelta(key:Boolean,bytes:Int):Boolean = !key && bytes>=128*1024
     fun opensDeltaWindow(key:Boolean,bytes:Int,recovering:Boolean,queueEmpty:Boolean):Boolean =
         largeDelta(key,bytes) && !recovering && queueEmpty
+    // Only an already queued P in the original large-P window may recover
+    // scheduler wake overshoot; do not grant any additional admission or age.
+    fun deltaWakeDeadline(untilNs:Long,nowNs:Long,ageNs:Long):Long =
+        if(period==1_000_000_000L/60 && untilNs>nowNs &&
+            untilNs-nowNs<=recoveryWindowNs && ageNs>=period)untilNs else 0L
     // A ready random-access AU can replace an old prefix without breaking its successors.
     // During an existing burst window, reserve the next slot for a large key.
     fun replaceStalePrefix(nativeFast:Boolean,oldestAgeNs:Long,largeKeyInRecovery:Boolean=false):Boolean =

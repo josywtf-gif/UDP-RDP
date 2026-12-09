@@ -482,3 +482,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## LARGE-DELTA-DRAIN-001 — FAIL / REVERT (09.12.2026)
 
 - User approved rollback of beta.270 admission extension to exact beta.269 source/test blobs; see LARGE-DELTA-DRAIN-001-REVERT. Preserve previous improvements. New beta build pending verification. Use beta.269 as preferred Wi-Fi gaming reference; no additional tuning or stable-channel promotion without explicit approval and relevant evidence.
+
+
+## LARGE-DELTA-WINDOW-WAKE-002 — WAITING_FOR_TEST (09.12.2026)
+
+- User approved only optimization inside existing 180ms LargeDeltaWindow. Reuse bounded wake compensation for backlogged clean AUTO ordinary P during original window; native rate/pressure guards and all admission/deadline limits preserved. See changelog for log evidence and uncertainty. Compare local recoveries per minute, queue age, pressure, losses and FPS with beta.269/271 before further work. New CI and hardware check pending; do not promote stable.

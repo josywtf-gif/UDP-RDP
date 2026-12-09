@@ -857,7 +857,7 @@ class StreamService:Service() {
         sessionReport?.noteEncoder("SourceRecovery attempt=$sourceRecoveryCount; old=${health.old}/${health.valid}; minAgeUs=${health.minAgeUs}; maxAgeUs=${health.maxAgeUs}; asyncNext=${!asyncRejected && options?.getBooleanExtra("asyncEncoder",true)==true}",gen)
         runCatching { reconfigure(sourceW,sourceH,"source_age_recovery") }.onFailure { fail(it) }
     }
-    private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val recoveryAdmission:Boolean=false):AutoCloseable {
+    private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val recoveryAdmission:Boolean=false,val deltaWindowUntilNs:Long=0L):AutoCloseable {
         override fun close(){payload.close()}
     }
     private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean) {
@@ -891,12 +891,13 @@ class StreamService:Service() {
         val pendingKey=java.util.concurrent.atomic.AtomicReference<OutgoingVideo?>(null)
         val lastKeySentMs=AtomicLong()
         val keyCatchUpUntilNs=AtomicLong()
+        var deltaWindow=false // window kind, producer/reset under sendEpoch
         fun catchUp(nowNs:Long):Boolean=guardEnabled && nowNs<keyCatchUpUntilNs.get()
         fun queuedRecovery(unit:OutgoingVideo,nowNs:Long):Boolean =
             budget.queuedRecovery(currentSpec.isNativeUdp,unit.recoveryAdmission,catchUp(nowNs))
         fun resetQueue(expectedEpoch:Int?=null):Int=synchronized(sendEpoch) {
             if(expectedEpoch!=null && sendEpoch.get()!=expectedEpoch)return@synchronized -1
-            sendEpoch.incrementAndGet();pendingKey.set(null);keyCatchUpUntilNs.set(0);clearSendQueue()
+            sendEpoch.incrementAndGet();pendingKey.set(null);keyCatchUpUntilNs.set(0);deltaWindow=false;clearSendQueue()
         }
         val sendFailed=AtomicBoolean(false)
         // One recovery state replaces the previous reconnect boolean.
@@ -991,7 +992,8 @@ class StreamService:Service() {
                                 budget.adaptiveSendSmoothing(videoCongested,smoothPackets,
                                     currentSpec.transport=="native" && key && (wireFlags and Wire.DISCONTINUITY!=0 ||
                                         remoteIdrRequests.hasUnconfirmedRequest(currentSpec.generation,remoteDecoderEpoch)),
-                                    unit.payload.size,actualBitrate),remaining)
+                                    unit.payload.size,actualBitrate),remaining,
+                                budget.deltaWakeDeadline(unit.deltaWindowUntilNs, start, start-unit.queuedNs))
                         }
                         else {
                             val bytes=ByteArray(unit.payload.size)
@@ -1243,17 +1245,20 @@ class StreamService:Service() {
                         }
                         val oldest=sendQueue.peek()
                         if(key) {
+                            deltaWindow=false
                             if(payload.size>=64*1024)keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
                         }
                         // A single large delta AU can occupy several cadence slots too.
                         // Only open a fresh bounded window from an empty FIFO; never
                         // extend an active one on each dependent picture. TCP unchanged.
                         if(currentSpec.isNativeUdp && budget.opensDeltaWindow(key,payload.size,catchUp(enqueueNs),oldest==null)) {
+                            deltaWindow=true
                             keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
                             if(reportEnabled)sessionReport?.noteEncoder("LargeDeltaWindow: bytes=${payload.size}",currentSpec.generation)
                         }
                         val catchingUp=catchUp(enqueueNs)
-                        var unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,queuedNs,ptsUs,encUs,epoch,currentSpec.isNativeUdp && catchingUp)
+                        var unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,queuedNs,ptsUs,encUs,epoch,currentSpec.isNativeUdp && catchingUp,
+                            if(currentSpec.transport=="native" && !key && catchingUp && deltaWindow)keyCatchUpUntilNs.get() else 0L)
                         if(key)pendingKey.set(unit)
                         val limit=if(catchingUp)budget.recoveryQueueCapacity else 3
                         if((oldest!=null && enqueueNs-oldest.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp) else budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,queuedRecovery(oldest,enqueueNs)))) ||

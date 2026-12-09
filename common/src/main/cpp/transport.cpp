@@ -122,6 +122,12 @@ int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int norm
     if(requested>=12&&requested<=120)return requested;
     return large&&bitrate>0&&bitrate<=16000000?std::clamp(bitrate/1000000*5,12,60):0;
 }
+// Reuse wake compensation for queued ordinary AUTO deltas only on clean
+// fast cadence, inside an original LargeDeltaWindow. No rate change.
+bool normalWindowWake(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps,int budgetUs,int64_t cadenceUs){
+    return !key&&!gentle&&bytes<LARGE_DELTA_BYTES&&bitrate>0&&bitrate<=16000000&&
+        normalMbps==0&&largeMbps==0&&budgetUs>0&&cadenceUs>=14000&&cadenceUs<=20000;
+}
 // Optimistic lower bound: the final batch needs no trailing pacing wait.
 // Never start a clean large AU that cannot fit even at the selected rate.
 bool largeDeltaFits(int64_t wireBits,int64_t rate,int64_t remainingUs,int64_t debtUs){
@@ -379,7 +385,7 @@ struct Engine {
     int64_t txSmoothFrames=0,txFastFrames=0,txPacingRateMbps=0,txBatchSize=0;
     int64_t txNormalDeltaFrames=0,txLargeDeltaFrames=0,txNormalDeltaMaxMbps=0,txLargeDeltaMaxMbps=0;
     Clock::time_point lastTx{},socketPressureUntil{};
-    void finishBurst(bool compensateWake=false){
+    void finishBurst(bool compensateWake=false,Clock::time_point compensateUntil=Clock::time_point::max()){
         if(!burstPackets)return;
         const auto now=Clock::now();
         // Charge elapsed work inside the burst, not an additional full sleep after it.
@@ -387,7 +393,7 @@ struct Engine {
         const auto duration=std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate)));
         // Recover at most one batch interval of scheduler overshoot, never
         // advance the previous schedule or save idle time as burst credit.
-        const auto credit=compensateWake?duration:Clock::duration::zero();
+        const auto credit=compensateWake&&now<compensateUntil?duration:Clock::duration::zero();
         nextPacketBurst=std::max(nextPacketBurst,start-credit)+duration;
         burstBytes=0;burstPackets=0;burstRate=0;burstStarted={};
     }
@@ -491,7 +497,7 @@ struct Engine {
         if(n){tcpFailureErrno=cancelled.load(std::memory_order_relaxed)?ECANCELED:ETIMEDOUT;tcpBytesRemaining=n;}
         return n==0;
     }
-    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0){
+    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0,int64_t deltaWindowUntilNs=0){
         if(tcp)resetTcpFailure();
         if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
         const auto started=Clock::now();
@@ -559,6 +565,12 @@ struct Engine {
         int floorUs=pacingFloorUs(key,capped,n,bitrate,
             n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
         const bool cleanLarge=!key&&!gentle&&n>=LARGE_DELTA_BYTES&&budgetUs>0;
+        // Android System.nanoTime and native steady_clock share CLOCK_MONOTONIC.
+        // This is an immutable admission timestamp, not a new native timer.
+        const auto deltaWindowEnd=Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+            std::chrono::nanoseconds(deltaWindowUntilNs)));
+        const bool windowNormal=deltaWindowUntilNs!=0&&started<deltaWindowEnd&&
+            normalWindowWake(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps,budgetUs,cadenceUs);
         const auto paceNow=Clock::now();
         const auto remainingUs=std::chrono::duration_cast<std::chrono::microseconds>(deadline-paceNow).count();
         const auto debtUs=std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-paceNow).count());
@@ -636,7 +648,8 @@ struct Engine {
             // Compensate actual scheduled waits for clean large P frames,
             // including diagnostic targets. Never advance the prior schedule.
             // Partial/blocked batches retain conservative pacing.
-            finishBurst(ok && waited && cleanLarge && Clock::now()>=socketPressureUntil);
+            finishBurst(ok && waited && (cleanLarge||windowNormal) && Clock::now()>=socketPressureUntil,
+                cleanLarge?Clock::time_point::max():deltaWindowEnd);
             used=0;return ok;
         };
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
@@ -990,12 +1003,12 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNat
         return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data.data(),data.size(),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;
     }catch(...){return JNI_FALSE;}
 }
-extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendDirectNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jobject buffer,jint n,jint bitrate,jint fec,jboolean adaptiveSmooth,jint budgetUs){
+extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendDirectNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jobject buffer,jint n,jint bitrate,jint fec,jboolean adaptiveSmooth,jint budgetUs,jlong deltaWindowUntilNs){
     auto* e=engine(handle);if(!e||!buffer||n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
     const auto* data=static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
     if(!data||env->GetDirectBufferCapacity(buffer)<n)return JNI_FALSE;
     // The Kotlin lease stays alive throughout this synchronous JNI call.
-    try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth,budgetUs)?JNI_TRUE:JNI_FALSE;}
+    try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth,budgetUs,deltaWindowUntilNs)?JNI_TRUE:JNI_FALSE;}
     catch(...){return JNI_FALSE;}
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle,jlongArray meta){
