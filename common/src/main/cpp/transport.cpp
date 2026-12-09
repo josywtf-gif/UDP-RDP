@@ -241,7 +241,18 @@ struct Pending {
     }
     std::unique_ptr<Frame> verifiedFrame; // only set after full CRC validation
 };
+// Separate negotiated-FPS tuning entries; shared cadence estimator and bounds.
+struct NativeFpsTuning {
+    int keyTargetMs,deltaTargetMs,slowEnterUs,slowExitUs;
+    int gentleKeyMs,gentleDeltaMs,keySpanMinUs,keySpanMaxUs;
+    int missingWaitMs,deltaWaitMs,keyWaitMs;
+};
+constexpr NativeFpsTuning NATIVE_30{18,8,27000,23000,16,10,25000,50000,50,65,120};
+constexpr NativeFpsTuning NATIVE_60{18,8,27000,23000,16,10,25000,50000,50,65,120};
+constexpr const NativeFpsTuning& nativeFpsTuning(int fps){return fps==30?NATIVE_30:NATIVE_60;}
 struct Engine {
+    explicit Engine(int fps=60):fpsTuning(nativeFpsTuning(fps)){}
+    const NativeFpsTuning& fpsTuning;
 #ifdef UDPRDP_DIAGNOSTIC
     uint64_t diagBatch=0;
     int impairmentMode() const {
@@ -351,7 +362,7 @@ struct Engine {
         return std::chrono::milliseconds(std::clamp<int64_t>(whole-15,85,105));
     }
     std::chrono::milliseconds recoveryWait(bool key,bool missing,Clock::time_point now)const {
-        const auto baseline=missing?MISSING_FRAME_WAIT:(key?KEY_FRAME_WAIT:DELTA_FRAME_WAIT);
+        const auto baseline=std::chrono::milliseconds(missing?fpsTuning.missingWaitMs:(key?fpsTuning.keyWaitMs:fpsTuning.deltaWaitMs));
         if(assemblySamples<12)return baseline;
         const bool late=recentLate!=Clock::time_point{}&&now-recentLate<5s;
         // Only incomplete frames wait. A clean frame is delivered immediately.
@@ -530,7 +541,7 @@ struct Engine {
         const int64_t parityPayload=int64_t(groups-1)*rs::SHARD+parityBytes(n,(groups-1)*k);
         const int64_t wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
         // Retain a deadline budget for large access units without extreme bursts.
-        const int targetMs=(flags&KEY)?18:8;
+        const int targetMs=(flags&KEY)?fpsTuning.keyTargetMs:fpsTuning.deltaTargetMs;
         if(previousTxPts&&pts>previousTxPts){
             const auto dt=pts-previousTxPts;
             if(dt>=7000&&dt<=60000)cadenceUs=(cadenceUs*3+int64_t(dt))/4;
@@ -543,16 +554,16 @@ struct Engine {
         // Stable 24/25/30 fps sources have spare airtime between access units.
         // Use the source cadence rather than alternating fast/gentle bursts
         // on every link estimate. The EWMA returns to the fast path for games.
-        if(cadenceUs>=27000)slowCadence=true;
-        else if(cadenceUs<=23000)slowCadence=false;
+        if(cadenceUs>=fpsTuning.slowEnterUs)slowCadence=true;
+        else if(cadenceUs<=fpsTuning.slowExitUs)slowCadence=false;
         const bool gentle=smooth||adaptiveSmooth||pressure||slowCadence||(key&&n>=64*1024);
         const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?160000000:120000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
-        const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
+        const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?fpsTuning.gentleKeyMs:fpsTuning.gentleDeltaMs)));
         // Large IDRs aim for up to three cadence slots, without forcing a delay
         // on small frames. The pressure path still uses conservative burst caps.
         const bool largeKey=key&&n>=64*1024;
-        const int64_t keySpanUs=std::clamp<int64_t>(cadenceUs*3,25000,50000);
+        const int64_t keySpanUs=std::clamp<int64_t>(cadenceUs*3,fpsTuning.keySpanMinUs,fpsTuning.keySpanMaxUs);
         const int64_t keyRate=std::max(int64_t(bitrate)*5/2,wireBits*1000000/keySpanUs);
         const int64_t normalRate=largeKey?std::min(fastRate,keyRate):
             ((smooth||slowCadence)?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate));
@@ -966,9 +977,9 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImp
     env->SetLongArrayRegion(result,0,3,values);return result;
 }
 #endif
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps,jint fps){
     try{
-        auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
+        auto e=std::make_unique<Engine>(fps);e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
         e->setDeltaPacing(normalDeltaMbps,largeDeltaMbps);
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}

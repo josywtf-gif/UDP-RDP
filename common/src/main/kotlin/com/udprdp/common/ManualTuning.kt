@@ -37,5 +37,6 @@ object ManualTuning {
         return (start+direction.coerceIn(-1,1)).coerceIn(first,last)
     }
     fun preferredOperatingRate(fps:Int,headroom:Boolean,lowLatencyPath:Boolean):Int =
-        if(headroom)fps*2 else if(lowLatencyPath)fps*3/2 else fps
+        if(headroom)(FixedFpsPolicy.forFps(fps)?.codec?.headroomRate ?: fps*2)
+        else if(lowLatencyPath)(FixedFpsPolicy.forFps(fps)?.codec?.lowLatencyRate ?: fps*3/2) else fps
 }
