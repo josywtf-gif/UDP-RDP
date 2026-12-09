@@ -495,3 +495,7 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## LARGE-DELTA-WINDOW-EARLY-WAKE-003-REVERT — WAITING_FOR_TEST (09.12.2026)
 
 - User approved exact rollback of beta.273 early-wake threshold and associated regression test to beta.272 blobs, preserving all other code and history. TEST20 beta.273 completed, quality FAIL; CI passed. Different workloads prevent attributing failure to this single change. No further encoder modifications until rollback CI and matched device test; P1 read-only encoder analysis is explicitly approved. No stable promotion.
+
+## BENCHMARK-UI-REMOVE-001 — WAITING_FOR_TEST (09.12.2026)
+
+- По запросу пользователя убрать запуск встроенного бенчмарка из настроек диагностики, удалить старое preference и ветку запуска из MainActivity. Обычная трансляция и сохранение логов неизменны. Внутренние диагностические классы и отдельный codec-probe не удаляются этой локальной UI-правкой. CI и проверка запуска pending. Отдельная задача AUTO-FPS после проверки; stable не изменять.
