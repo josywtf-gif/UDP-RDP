@@ -70,10 +70,10 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
                                 std::max<int64_t>(60000000,base*2);
     int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
                                 std::clamp<int64_t>(base*12/5,80000000,120000000);
-    // Only borrow the existing preset key-rate ceiling when an automatic large
-    // delta cannot fit its remaining time at the normal delta ceiling.
+    // Use the existing fast delta ceiling only when a clean AUTO large AU
+    // needs it to fit its remaining time.
     if(!key&&!gentle&&bitrate>0&&bitrate<=16000000&&autoLargeDeadlineUs>0)
-        hardLimit=std::max(hardLimit,std::min<int64_t>(100000000,
+        hardLimit=std::max(hardLimit,std::min<int64_t>(120000000,
             (wireBits*1000000+autoLargeDeadlineUs-1)/autoLargeDeadlineUs));
     const int64_t burstRate=base<=16000000 && !(key&&!gentle) ? base*(gentle?5:6)/2 : base*(gentle?3:4);
     int64_t cap=std::clamp<int64_t>(burstRate,12000000,std::min(softLimit,hardLimit));
@@ -88,7 +88,7 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
         std::max(deadlineFloor,std::min(desired,cap))));
 }
 // Target one fast source slot (at least 16ms) before backlog forms.
-// Keep the remaining-budget margin and the existing 100Mbps ceiling.
+// Keep the remaining-budget margin and the existing 120Mbps fast delta ceiling.
 // Manual, slow-cadence and pressure paths retain their previous caps.
 int autoLargeDeltaDeadlineUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs,int64_t cadenceUs){
     if(key||gentle||bytes<LARGE_DELTA_BYTES||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=5000||cadenceUs<14000||cadenceUs>20000)return 0;
@@ -106,7 +106,7 @@ int pacingFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,i
     if(gentle||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=0)return 32000;
     if(bytes>=LARGE_DELTA_BYTES){
         const int target=autoLargeDeltaDeadlineUs(key,gentle,bytes,bitrate,manualMbps,budgetUs,cadenceUs);
-        return std::clamp(target>0?target:budgetUs-5000,16000,24000);
+        return target>0?target:std::clamp(budgetUs-5000,16000,24000);
     }
     // Only the established fast 60 Hz cadence: a normal AU must not consume
     // multiple frame slots merely because its AUTO rate is capped at 3x bitrate.

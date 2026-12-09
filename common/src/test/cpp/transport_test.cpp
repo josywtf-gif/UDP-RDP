@@ -645,11 +645,11 @@ int main(){
     const auto urgent=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,36462,16667);
     assert(urgent==16667);
     assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000)==80000000);
-    assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,urgent)==100000000);
+    assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,urgent)==120000000);
     const auto early=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,90000,16667);
     assert(early==16667);
     const auto earlyRate=boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,early);
-    assert(earlyRate==100000000);
+    assert(earlyRate==120000000);
     assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,24000,early)==62500000);
     // P1.1: allow the existing rate floor before a burst consumes the FIFO budget.
     assert(boundedPacingRate(120000000,2400000,10000000,false,false,50,24000,33334)==80000000);
@@ -715,7 +715,16 @@ int main(){
         for(int budget : {1000,16000,27051,30142,30841,90000})
             for(int cadence : {10000,16667,33333})
                 assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,bitrate,0,budget,cadence)==
-                    std::clamp(cadence==16667?std::min(16667,budget-5000):budget-5000,16000,24000));
+                    (cadence==16667&&budget>5000?std::min(16667,budget-5000):std::clamp(budget-5000,16000,24000)));
+    // TEST20 beta.263: 341840 B, 3 parity shards, 31386us remaining.
+    const auto testDeadline=autoLargeDeltaDeadlineUs(false,false,341840,10000000,0,31386,16667);
+    const int64_t testBits=(341840LL+(268+27*3)*40+27*1280*3)*8;
+    const auto testRate=boundedPacingRate(120000000,testBits,10000000,false,false,50,
+        pacingFloorUs(false,false,341840,10000000,0,31386,16667),testDeadline);
+    assert(testRate==120000000 && testBits*1000000/testRate<31386);
+    assert(testBits*1000000/100000000>31386);
+    assert(pacingFloorUs(false,false,139039,10000000,0,13963,16667)==8963);
+    assert(boundedPacingRate(120000000,1400000,10000000,false,false,50,8963,8963)==120000000);
     // Clean large IDR: use the existing bounded rate floor, not a new queue.
     assert(pacingFloorUs(true,false,64*1024,10000000,0,120000,16667)==33334);
     assert(pacingFloorUs(true,true,64*1024,10000000,0,120000,16667)==90000);
