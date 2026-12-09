@@ -3,11 +3,11 @@ import org.junit.Assert.*
 import org.junit.Test
 class FramePacerTest {
     @Test fun sessionCapDefaultsPreserveOldPolicyAndCustomIsBounded() {
-        for(fps in listOf(30,60,90,120))for(gaming in listOf(false,true)) {
-            val original=if(gaming && fps==60)14 else 17
+        for(fps in listOf(30,60,90,120))for(gaming in listOf(false,true))for(usb in listOf(false,true)) {
+            val expected=if(gaming && fps==60)14 else if(usb)15 else 17
             for(value in listOf(Int.MIN_VALUE,-1,0,31,Int.MAX_VALUE))
-                assertEquals(original,FramePacer.resolveWaitMs(value,fps,gaming))
-            for(value in 1..30)assertEquals(value,FramePacer.resolveWaitMs(value,fps,gaming))
+                assertEquals(expected,FramePacer.resolveWaitMs(value,fps,gaming,usb))
+            for(value in 1..30)assertEquals(value,FramePacer.resolveWaitMs(value,fps,gaming,usb))
         }
     }
     @Test fun selectedCapsRespectAgeBudgetAndBypassWithoutChangingCadence() {

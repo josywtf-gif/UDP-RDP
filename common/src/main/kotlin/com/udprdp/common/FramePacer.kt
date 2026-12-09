@@ -6,12 +6,13 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
     companion object {
         const val AUTO_WAIT_MS=0
         const val DEFAULT_WAIT_MS=17
+        const val USB_DEFAULT_WAIT_MS=15
         const val MAX_WAIT_MS=30
 
         // Zero or invalid values select the historical session-specific policy.
         fun normalizeWaitMs(value:Int):Int = if(value in 1..MAX_WAIT_MS)value else AUTO_WAIT_MS
-        fun resolveWaitMs(requested:Int,fps:Int,gamingPace:Boolean):Int =
-            normalizeWaitMs(requested).takeIf { it!=AUTO_WAIT_MS } ?: if(gamingPace && fps==60)14 else DEFAULT_WAIT_MS
+        fun resolveWaitMs(requested:Int,fps:Int,gamingPace:Boolean,usb:Boolean=false):Int =
+            normalizeWaitMs(requested).takeIf { it!=AUTO_WAIT_MS } ?: if(gamingPace && fps==60)14 else if(usb)USB_DEFAULT_WAIT_MS else DEFAULT_WAIT_MS
         // Existing presets and caps <=17 ms retain their one-period limit.
         // Explicit larger settings can use up to two source periods, still age-bounded.
         fun waitLimitNs(fps:Int,requestedNs:Long):Long {

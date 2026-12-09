@@ -756,7 +756,7 @@ class MainActivity:Activity() {
             }
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
             displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,route=sessionRoute,
-            requestedPacerWaitMs=receiverOptions.pacerWaitMs,phaseMode=receiverOptions.phaseMode,
+            requestedPacerWaitMs=receiverOptions.pacerWaitMs,phaseMode=receiverOptions.phaseMode,usbSession=sessionUsb,
             reportLink={ f ->
                 val eventMonoUs=System.nanoTime()/1000
                 handler.post {

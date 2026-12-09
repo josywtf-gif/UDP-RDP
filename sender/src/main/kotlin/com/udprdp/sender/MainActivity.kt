@@ -1076,7 +1076,7 @@ class MainActivity: Activity() {
         tvPacerWait=tuningSlider(experimental,"Ожидание Frame Pacer","speed","custom_tv_pacer_wait_ms",(0..FramePacer.MAX_WAIT_MS).toList(),
             format={ "$it мс" },
             description="Лимит ожидания Pacer. Меньше — ниже задержка, риск рывков; больше — запас плавности. Предел зависит от FPS и возраста кадра.",
-            stepReference={ FramePacer.resolveWaitMs(0,selectedFps(),tvLow.isChecked && !tvBalanced.isChecked) })
+            stepReference={ FramePacer.resolveWaitMs(0,selectedFps(),tvLow.isChecked && !tvBalanced.isChecked,isUsb) })
         tvPhase=toggle(experimental,"Frame Pacer · VSync","custom_tv_phase",true,manualMode=true)
         audioTarget=tuningSlider(experimental,"Цель аудиобуфера","audio","custom_audio_target",listOf(0)+ManualTuning.audioTargets,
             format={ "$it мс" },
