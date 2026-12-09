@@ -477,3 +477,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## LARGE-DELTA-DRAIN-001 — WAITING_FOR_TEST (09.12.2026)
 
 - User-approved local UDP60 correction after beta.269 gaming log: bounded drain of original LargeDeltaWindow FIFO prefix after timer expiry, without renewing timer or increasing physical capacity/per-AU deadlines. See changelog. CI and matched gaming validation required; do not promote stable or start unrelated optimization on this evidence alone.
+
+
+## LARGE-DELTA-DRAIN-001 — FAIL / REVERT (09.12.2026)
+
+- User approved rollback of beta.270 admission extension to exact beta.269 source/test blobs; see LARGE-DELTA-DRAIN-001-REVERT. Preserve previous improvements. New beta build pending verification. Use beta.269 as preferred Wi-Fi gaming reference; no additional tuning or stable-channel promotion without explicit approval and relevant evidence.

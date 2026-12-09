@@ -28,13 +28,6 @@ class PipelineBudget(fps:Int,maxPacingNs:Long=17_000_000L) {
     fun largeDelta(key:Boolean,bytes:Int):Boolean = !key && bytes>=128*1024
     fun opensDeltaWindow(key:Boolean,bytes:Int,recovering:Boolean,queueEmpty:Boolean):Boolean =
         largeDelta(key,bytes) && !recovering && queueEmpty
-    // Closing a large-P admission window must not strand its healthy FIFO prefix.
-    // Only the original prefix can authorize the drain, never its successors.
-    // The timer is not renewed; each AU retains the existing age/deadline limits.
-    fun continuesDeltaDrain(deltaWindow:Boolean,untilNs:Long,nowNs:Long,oldestQueuedNs:Long?,oldestRecovery:Boolean):Boolean =
-        period==1_000_000_000L/60 && deltaWindow && nowNs>=untilNs &&
-            oldestRecovery && oldestQueuedNs!=null && oldestQueuedNs<untilNs &&
-            nowNs-oldestQueuedNs in 0..recoverySendAgeLimit(false,true)
     // A ready random-access AU can replace an old prefix without breaking its successors.
     // During an existing burst window, reserve the next slot for a large key.
     fun replaceStalePrefix(nativeFast:Boolean,oldestAgeNs:Long,largeKeyInRecovery:Boolean=false):Boolean =
