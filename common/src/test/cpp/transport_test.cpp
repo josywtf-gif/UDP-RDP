@@ -574,7 +574,36 @@ static void tcpBackpressureSnapshot(){
     // Unsupported SIOCOUTQNSD may return -1; a supported count cannot be negative.
     assert(tx.tcpNotSent>=-1);
 }
+static void boundedLargeDeltaWakeCompensation(){
+    const auto origin=Clock::now();
+    for(int rate:{30000000,50000000,80000000,100000000})
+        for(int bytes:{40,1320,2640,5280})
+            for(int late=0;late<=2000;late+=10)for(bool compensate:{false,true}){
+                Engine tx;tx.nextPacketBurst=origin;tx.burstStarted=origin+std::chrono::microseconds(late);
+                tx.burstBytes=bytes;tx.burstPackets=4;tx.burstRate=rate;
+                const auto start=tx.burstStarted;
+                const auto duration=std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(int64_t(bytes)*8000000000LL/rate));
+                tx.finishBurst(compensate);
+                assert(tx.nextPacketBurst>=origin+duration);
+                assert(tx.nextPacketBurst>=start+duration-duration/2);
+                assert(tx.nextPacketBurst<=start+duration);
+                if(!compensate)assert(tx.nextPacketBurst==start+duration);
+                assert(tx.burstBytes==0&&tx.burstPackets==0&&tx.burstRate==0&&tx.burstStarted==Clock::time_point{});
+                const auto debt=tx.nextPacketBurst;tx.finishBurst(compensate);assert(tx.nextPacketBurst==debt);
+            }
+    auto simulate=[&](bool compensate){
+        Engine tx;tx.nextPacketBurst=origin;
+        for(int i=0;i<100;i++){
+            tx.burstStarted=tx.nextPacketBurst+80us;
+            tx.burstBytes=5280;tx.burstPackets=4;tx.burstRate=100000000;
+            tx.finishBurst(compensate);
+        }
+        return std::chrono::duration_cast<std::chrono::microseconds>(tx.nextPacketBurst-origin).count();
+    };
+    assert(simulate(false)==50240&&simulate(true)==42240);
+}
 int main(){
+    boundedLargeDeltaWakeCompensation();
     {Engine e;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==40&&e.largeDeltaMbps==80);
      e.setDeltaPacing(0,121);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
      e.tcp=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);

@@ -373,12 +373,16 @@ struct Engine {
     int64_t txSmoothFrames=0,txFastFrames=0,txPacingRateMbps=0,txBatchSize=0;
     int64_t txNormalDeltaFrames=0,txLargeDeltaFrames=0,txNormalDeltaMaxMbps=0,txLargeDeltaMaxMbps=0;
     Clock::time_point lastTx{},socketPressureUntil{};
-    void finishBurst(){
+    void finishBurst(bool compensateWake=false){
         if(!burstPackets)return;
         const auto now=Clock::now();
         // Charge elapsed work inside the burst, not an additional full sleep after it.
         const auto start=burstStarted==Clock::time_point{}?now:burstStarted;
-        nextPacketBurst=std::max(nextPacketBurst,start)+std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate));
+        const auto duration=std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate)));
+        // Recover at most half a batch interval of scheduler overshoot, never
+        // advance the previous schedule or save idle time as burst credit.
+        const auto credit=compensateWake?duration/2:Clock::duration::zero();
+        nextPacketBurst=std::max(nextPacketBurst,start-credit)+duration;
         burstBytes=0;burstPackets=0;burstRate=0;burstStarted={};
     }
     std::array<uint8_t,36> tcpHeader{};size_t headRead=0,bodyRead=0;
@@ -548,8 +552,8 @@ struct Engine {
         const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
         const int floorUs=pacingFloorUs(key,capped,n,bitrate,
             n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
-        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs,
-            autoLargeDeltaDeadlineUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs,cadenceUs));
+        const int largeDeadlineUs=autoLargeDeltaDeadlineUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs,cadenceUs);
+        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs,largeDeadlineUs);
         if(!key){
             if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
             else {txNormalDeltaFrames++;txNormalDeltaMaxMbps=std::max(txNormalDeltaMaxMbps,rate/1000000);}
@@ -577,7 +581,8 @@ struct Engine {
         auto flush=[&](){
             if(!used)return true;
             const auto before=Clock::now();
-            if(nextPacketBurst>before)std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
+            const bool waited=nextPacketBurst>before;
+            if(waited)std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
             const auto begin=Clock::now();
             txMaxPaceUs=std::max<int64_t>(txMaxPaceUs,std::chrono::duration_cast<std::chrono::microseconds>(begin-before).count());
             if(begin>=deadline)return false;
@@ -614,8 +619,11 @@ struct Engine {
                 }
                 break;
             }
-            finishBurst();
-            const bool ok=done==used;used=0;return ok;
+            const bool ok=done==used;
+            // Only compensate an actual scheduled wait on eligible clean AUTO
+            // large P frames. Partial/blocked batches retain conservative pacing.
+            finishBurst(ok && waited && largeDeadlineUs>0 && Clock::now()>=socketPressureUntil);
+            used=0;return ok;
         };
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
             if(cancelled.load(std::memory_order_relaxed)||Clock::now()>=deadline)return false;
