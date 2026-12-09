@@ -70,7 +70,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Connection: "+(when { options.getBooleanExtra("adbUsb",false)->"ADB USB"; else->"LAN" }))
                 w.appendLine("Frame Pacer requested cap: "+FramePacer.normalizeWaitMs(options.getIntExtra("tvPacerWaitMs",FramePacer.AUTO_WAIT_MS)).let { if(it==FramePacer.AUTO_WAIT_MS)"default (14/17 ms)" else "$it ms" })
                 w.appendLine("Manual tuning requested (0=default, -1=off): CAP="+options.getIntExtra("encoderCap",0)+"; operatingRate="+options.getIntExtra("encoderRate",0)+"; vendorLatencyMode="+options.getIntExtra("vendorLatencyMode",0)+"; phaseMode="+options.getIntExtra("tvPhaseMode",0)+"; audioTargetMs="+options.getIntExtra("audioTargetMs",0))
-                w.appendLine("RTP delta pacing requested (0=auto; Mbps): normal=${options.getIntExtra("normalDeltaMbps",0)}; large=${options.getIntExtra("largeDeltaMbps",0)}; largeThresholdKiB=128; fast path only; native pressure/slow cadence/deadlines retain priority")
+                w.appendLine("RTP delta pacing requested (0=auto; Mbps): normal=0; large=0; largeThresholdKiB=128; fast path only; native pressure/slow cadence/deadlines retain priority")
                 w.appendLine("AF41 requested=${options.getBooleanExtra("videoQos",false)}; Adaptive RTP pacing")
                 w.appendLine("Async encoder requested=${options.getBooleanExtra("asyncEncoder",false)}; callback mode uses event wait instead of dequeue wait.")
                 w.appendLine("Audio: Opus 160 kbit/s, 5 ms (negotiated); PCM16 fallback; AudioTX pcmPeak is sampled before compression.")

@@ -10,7 +10,7 @@ class ManualTuningTest {
         }
         assertEquals(8,profiles.size)
         assertEquals(8,profiles.map { it.key("custom_tv_pacer_wait_ms") }.toSet().size)
-        val settings=listOf("bitrate_v3","codec","custom_tv_pacer_wait_ms","custom_encoder_rate","custom_large_delta_mbps","low")
+        val settings=listOf("bitrate_v3","codec","custom_tv_pacer_wait_ms","custom_encoder_rate","custom_audio_target","low")
         val stored=mutableMapOf<String,Int>()
         profiles.forEachIndexed { index,profile ->
             assertEquals(profile,ManualTuning.profile(profile.resolutionIndex,profile.fpsIndex))

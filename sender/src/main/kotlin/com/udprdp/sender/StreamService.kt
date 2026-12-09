@@ -934,9 +934,7 @@ class StreamService:Service() {
                 if(testStats!=null && testStage>=0){sessionReport?.noteEncoder("LIVE_TEST_TX stage="+(testStage+1)+"; elapsedMs="+testElapsedMs+"; dtMs="+(now-testStatsAt)+"; "+testStats.drain(),currentSpec.generation);testStatsAt=now}
             }
             try {
-                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,mediaRoute(),
-                    if(currentSpec.transport=="native") ManualTuning.deltaPacing(options?.getIntExtra("normalDeltaMbps",0) ?: 0) else 0,
-                    if(currentSpec.transport=="native") ManualTuning.deltaPacing(options?.getIntExtra("largeDeltaMbps",0) ?: 0) else 0)
+                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,mediaRoute())
                 activeNativeTx=native
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()
