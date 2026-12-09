@@ -995,7 +995,8 @@ class StreamService:Service() {
                             (!guardEnabled || remaining>0) && native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,
                                 unit.payload.buffer,unit.payload.size,actualBitrate,fecLevel,
                                 budget.adaptiveSendSmoothing(videoCongested,smoothPackets,
-                                    currentSpec.transport=="native" && key && wireFlags and Wire.DISCONTINUITY!=0,
+                                    currentSpec.transport=="native" && key && (wireFlags and Wire.DISCONTINUITY!=0 ||
+                                        remoteIdrRequests.hasUnconfirmedRequest(currentSpec.generation,remoteDecoderEpoch)),
                                     unit.payload.size,actualBitrate),remaining)
                         }
                         else {
