@@ -23,7 +23,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,private val usbSession:Boolean=false,private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,usbSession:Boolean=false,private val error:(Throwable)->Unit) {
     private val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
     private val pacerWaitMs=FramePacer.resolveWaitMs(requestedPacerWaitMs,spec.fps,gamingPace,usbSession)
     private val allowPhase=ManualTuning.switchMode(phaseMode)!=ManualTuning.OFF
@@ -243,7 +243,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val removed=ArrayList<DecodeUnit>(6);queue.drainTo(removed);removed.forEach{it.close()}
         }
         val period=1_000_000_000L/spec.fps
-        val budget=PipelineBudget.forStream(spec,usbSession,pacerWaitMs*1_000_000L)
+        val budget=PipelineBudget(spec.fps,pacerWaitMs*1_000_000L)
         val maxQueueAgeNs=if(legacy)period*3 else budget.decodeQueueNs
         val catchUpAgeNs=budget.catchUpNs
         val losses=AtomicInteger()

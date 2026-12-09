@@ -4,38 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PipelineModernizationTest {
-    @Test fun wifiBudgetProfilesPreserveEveryHistoricalLimit(){
-        for(fps in listOf(30,60)) for(edge in listOf(720,1080,1440,1156))
-            for(transport in listOf("native","native_smooth","tcp","legacy"))
-                for(usb in listOf(false,true)) for(wait in listOf(14L,15L,17L,30L)){
-                    val cap=wait*1_000_000L
-                    val baseline=PipelineBudget(fps,cap)
-                    val spec=StreamSpec("video/avc",edge*16/9,edge,fps,true,1,transport)
-                    val actual=PipelineBudget.forStream(spec,usb,cap)
-                    val period=1_000_000_000L/fps
-                    assertEquals((period*2).coerceIn(20_000_000L,45_000_000L),actual.sendQueueNs)
-                    assertEquals((period*4).coerceIn(40_000_000L,120_000_000L),actual.keyQueueNs)
-                    assertEquals((period*3).coerceIn(25_000_000L,50_000_000L),actual.decodeQueueNs)
-                    assertEquals(period*2,actual.catchUpNs)
-                    assertEquals((period*7).coerceIn(100_000_000L,180_000_000L),actual.deltaAgeNs)
-                    assertEquals(180_000_000L,actual.recoveryWindowNs)
-                    assertEquals(8,actual.recoveryQueueCapacity)
-                    for(age in listOf(0L,period,45_000_000L,90_000_000L,120_000_000L,180_000_000L)){
-                        for(key in listOf(false,true)) for(recover in listOf(false,true)){
-                            assertEquals(baseline.recoverySendAgeLimit(key,recover),actual.recoverySendAgeLimit(key,recover))
-                            assertEquals(baseline.tcpQueueAgeLimit(key,recover),actual.tcpQueueAgeLimit(key,recover))
-                            assertEquals(baseline.tcpSendBudgetUs(key,recover,age),actual.tcpSendBudgetUs(key,recover,age))
-                            for(bytes in listOf(1024,128*1024-1,128*1024,600*1024)){
-                                assertEquals(baseline.nativeSendBudgetUs(key,recover,age,bytes),actual.nativeSendBudgetUs(key,recover,age,bytes))
-                            }
-                            assertEquals(baseline.replaceStalePrefix(true,age,recover),actual.replaceStalePrefix(true,age,recover))
-                        }
-                        assertEquals(baseline.deltaWakeDeadline(180_000_000L,1L,age),actual.deltaWakeDeadline(180_000_000L,1L,age))
-                        for(capture in listOf(-1L,30_000L,100_000L,200_000L))
-                            assertEquals(baseline.pacingBudget(capture,age),actual.pacingBudget(capture,age))
-                    }
-                }
-    }
     @Test fun directLeaseReuseAndNoDoubleReturn(){
         val p=VideoBufferPool()
         val a=p.acquire(5000);val b=p.acquire(5000)

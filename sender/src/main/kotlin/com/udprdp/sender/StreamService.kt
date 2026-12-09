@@ -874,7 +874,7 @@ class StreamService:Service() {
         var queuedKeyEpoch=-1
         var syncOutstanding=false
         val legacy=currentSpec.transport=="legacy"
-        val budget=PipelineBudget.forStream(currentSpec,usbSession)
+        val budget=PipelineBudget(currentSpec.fps)
         val reliableTcp=currentSpec.transport=="tcp"
         val usbTcp=reliableTcp && usbSession
         val guardEnabled=currentSpec.isNativeUdp || reliableTcp
