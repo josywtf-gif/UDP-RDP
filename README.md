@@ -4,7 +4,7 @@
   <a href="README.md"><img src="docs/buttons/ru.svg" alt="Русский" width="48%"></a> <a href="README_eng.md"><img src="docs/buttons/en.svg" alt="English" width="48%"></a>
 </p>
 <p align="center">
-  <a href="https://github.com/josywtf-gif/UDP-RDP/releases/latest"><img src="docs/buttons/stable.svg" alt="Стабильная" width="48%"></a> <a href="https://github.com/josywtf-gif/UDP-RDP/releases/tag/v1.0.252-beta.278"><img src="docs/buttons/beta.svg" alt="Бета" width="48%"></a>
+  <a href="https://github.com/josywtf-gif/UDP-RDP/releases/latest"><img src="docs/buttons/stable.svg" alt="Стабильная" width="48%"></a> <a href="https://github.com/josywtf-gif/UDP-RDP/releases/tag/v1.0.252-beta.279"><img src="docs/buttons/beta.svg" alt="Бета" width="48%"></a>
 </p>
 <p align="center">
   <a href="https://t.me/josywtf"><img src="docs/buttons/telegram.svg" alt="Связь в Telegram — @josywtf" width="96%"></a>
