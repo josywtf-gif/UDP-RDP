@@ -88,6 +88,23 @@ class PipelineModernizationTest {
                     assertEquals(expected,PipelineBudget(fps).adaptiveSendSmoothing(congested,smooth,recovery,bytes,bitrate))
                 }
     }
+    @Test fun freshKeyReplacesOnlyStaleFastUdpPrefix(){
+        val b=PipelineBudget(60)
+        assertFalse(b.replaceStalePrefix(true,0L))
+        assertFalse(b.replaceStalePrefix(true,b.sendQueueNs))
+        assertTrue(b.replaceStalePrefix(true,b.sendQueueNs+1))
+        assertTrue(b.replaceStalePrefix(true,59_440_000L))
+        assertFalse(b.replaceStalePrefix(false,120_000_000L))
+        assertFalse(PipelineBudget(30).replaceStalePrefix(true,120_000_000L))
+        val disposed=mutableListOf<Int>()
+        val queue=OrderedPreparationQueue<Int>(b.recoveryQueueCapacity){disposed.add(it)}
+        assertTrue(queue.offer(1));assertTrue(queue.offer(2))
+        assertEquals(2,queue.clear())
+        assertEquals(listOf(1,2),disposed)
+        assertTrue(queue.offer(3));assertTrue(queue.offer(4))
+        assertEquals(3,queue.poll(0,java.util.concurrent.TimeUnit.MILLISECONDS))
+        assertEquals(4,queue.poll(0,java.util.concurrent.TimeUnit.MILLISECONDS))
+    }
     @Test fun largeKeyRecoveryHasFixedBudget(){
         val b=PipelineBudget(60)
         assertEquals(8,b.recoveryQueueCapacity)
