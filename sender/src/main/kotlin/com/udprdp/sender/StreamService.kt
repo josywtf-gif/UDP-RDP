@@ -673,7 +673,7 @@ class StreamService:Service() {
         }
         val qpRequested=Build.VERSION.SDK_INT>=31 && i.getStringExtra("transport") in listOf("native","native_smooth") && i.getBooleanExtra("qpGuard",true) &&
             info.getCapabilitiesForType(mime).isFeatureSupported("qp-bounds")
-        val qpMin=FixedFpsPolicy.forFps(fps)?.codec?.qpMin ?: 24
+        val qpMin=24
         if(qpRequested) format.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,qpMin)
         var qpConfigured=qpRequested
         // Only use the Qualcomm encoder extension if the actual codec advertises
@@ -875,7 +875,6 @@ class StreamService:Service() {
         var syncOutstanding=false
         val legacy=currentSpec.transport=="legacy"
         val budget=PipelineBudget(currentSpec.fps)
-        val idrTiming=(FixedFpsPolicy.forFps(currentSpec.fps) ?: FixedFpsPolicy.FPS60).idr
         val reliableTcp=currentSpec.transport=="tcp"
         val usbTcp=reliableTcp && usbSession
         val guardEnabled=currentSpec.isNativeUdp || reliableTcp
@@ -1118,9 +1117,9 @@ class StreamService:Service() {
                     usbReady &&
                     (!guardEnabled || firstSourceOutputGeneration==currentSpec.generation ||
                         (attachedAtMs>0 && now-attachedAtMs>=350)) &&
-                    (if(currentSpec.isNativeUdp)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,lastKeySentMs.get(),keyInFlight,videoCongested,localReset,idrTiming)
+                    (if(currentSpec.isNativeUdp)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,lastKeySentMs.get(),keyInFlight,videoCongested,localReset)
                         else !guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),keyInFlight,videoCongested,localReset)) &&
-                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,freshUsbChannel) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get() || remotePending,pressure=videoCongested,timing=idrTiming)) &&
+                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,freshUsbChannel) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get() || remotePending,pressure=videoCongested)) &&
                     (!freshUsbChannel || usbRecovery.compareAndSet(UsbVideoRecovery.NEEDS_REQUEST,UsbVideoRecovery.REQUESTED))) {
                     val localRequest=requestSync.getAndSet(false)
                     val legacyLoss=confirmedLossSync.getAndSet(false)

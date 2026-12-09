@@ -12,13 +12,7 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
         // Zero or invalid values select the historical session-specific policy.
         fun normalizeWaitMs(value:Int):Int = if(value in 1..MAX_WAIT_MS)value else AUTO_WAIT_MS
         fun resolveWaitMs(requested:Int,fps:Int,gamingPace:Boolean,usb:Boolean=false):Int =
-            normalizeWaitMs(requested).takeIf { it!=AUTO_WAIT_MS } ?: run {
-                val tuning=FixedFpsPolicy.forFps(fps)?.presentation
-                if(gamingPace && fps==60)tuning?.gamingWaitMs ?: 14
-                else if(usb)tuning?.usbWaitMs ?: USB_DEFAULT_WAIT_MS
-                else if(gamingPace)tuning?.gamingWaitMs ?: DEFAULT_WAIT_MS
-                else tuning?.defaultWaitMs ?: DEFAULT_WAIT_MS
-            }
+            normalizeWaitMs(requested).takeIf { it!=AUTO_WAIT_MS } ?: if(gamingPace && fps==60)14 else if(usb)USB_DEFAULT_WAIT_MS else DEFAULT_WAIT_MS
         // Existing presets and caps <=17 ms retain their one-period limit.
         // Explicit larger settings can use up to two source periods, still age-bounded.
         fun waitLimitNs(fps:Int,requestedNs:Long):Long {
@@ -30,8 +24,7 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
         }
     }
     private val maxWaitNs=waitLimitNs(fps,maxPacingNs)
-    private val tuning=(FixedFpsPolicy.forFps(fps) ?: FixedFpsPolicy.FPS60).presentation
-    private val minBudgetNs=minOf(tuning.minBudgetNs,maxWaitNs)
+    private val minBudgetNs=minOf(8_000_000L,maxWaitNs)
     private var displayPeriodNs=0L
     private var lastAlignedTarget=0L
     var lastAligned=false
@@ -158,12 +151,12 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
                 baseline=transitScratch[0]
                 p90=transitScratch[(transitCount-1)*9/10]
             }
-            val wantedBudget=(tuning.jitterMarginNs+p90-baseline).coerceIn(minBudgetNs,maxWaitNs)
-            budgetNs=if(wantedBudget>budgetNs) minOf(wantedBudget,budgetNs+tuning.riseNs)
-                else maxOf(wantedBudget,budgetNs-tuning.fallNs)
+            val wantedBudget=(4_000_000L+p90-baseline).coerceIn(minBudgetNs,maxWaitNs)
+            budgetNs=if(wantedBudget>budgetNs) minOf(wantedBudget,budgetNs+1_000_000L)
+                else maxOf(wantedBudget,budgetNs-250_000L)
             val wantedOffset=baseline+budgetNs
             phaseOffset=if(phaseOffset==Long.MIN_VALUE)wantedOffset
-                else phaseOffset+(wantedOffset-phaseOffset).coerceIn(-tuning.phaseBackNs,tuning.phaseForwardNs)
+                else phaseOffset+(wantedOffset-phaseOffset).coerceIn(-500_000L,1_000_000L)
         }
         // Never delay an already stale frame just to reach a display slot.
         // The PTS timeline remains continuous even when phase is unavailable.

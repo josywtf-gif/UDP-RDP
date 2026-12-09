@@ -8,7 +8,7 @@ import org.json.JSONObject
 /** Exact dimensions and frame rate, not independent maxima from MediaCodec. */
 data class VideoMode(val mime:String,val width:Int,val height:Int,val fps:Int) {
     /** Startup-only Surface encoder throttle, separate from the negotiated FPS. */
-    val encoderMaxFps:Float get()=FixedFpsPolicy.forFps(fps)?.codec?.cap ?: (fps.toFloat()+1f)
+    val encoderMaxFps:Float get()=if(fps==60)70f else fps.toFloat()+1f
     /** W05-FPS-001: measured Qualcomm Surface path only. Unknown refresh or
      * unverified codec/configuration retains the existing startup throttle. */
     fun encoderMaxFpsForSource(codecName:String,physicalHz:Float?,vendorLowLatency:Boolean,async:Boolean):Float {

@@ -24,7 +24,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
     private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,usbSession:Boolean=false,private val error:(Throwable)->Unit) {
-    private val fpsTuning=FixedFpsPolicy.forFps(spec.fps)?.presentation
     private val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
     private val pacerWaitMs=FramePacer.resolveWaitMs(requestedPacerWaitMs,spec.fps,gamingPace,usbSession)
     private val allowPhase=ManualTuning.switchMode(phaseMode)!=ManualTuning.OFF
@@ -238,7 +237,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             awaitingKey=true
         }
         val legacy=spec.transport=="legacy"
-        val queue=ArrayBlockingQueue<DecodeUnit>(if(legacy)4 else (fpsTuning?.queueCapacity ?: if(spec.fps>=50)6 else 4))
+        val queue=ArrayBlockingQueue<DecodeUnit>(if(!legacy && spec.fps>=50)6 else 4)
         val rxPool=VideoBufferPool(maxCachedBytes=12*1024*1024,maxCached=10,maxLiveBytes=32*1024*1024)
         fun clearQueue(){
             val removed=ArrayList<DecodeUnit>(6);queue.drainTo(removed);removed.forEach{it.close()}
@@ -354,7 +353,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         now/1000-(m.sourcePtsUs+offsetForPacing) else -1L
                                     // Only bypass extra pacing when we have a credible old
                                     // capture timestamp or a locally delayed decoder output.
-                                    val late=captureAge in (fpsTuning?.lateUs ?: 75_000L)..2_000_000L || now-m.firstPacketNs>=budget.decodeQueueNs
+                                    val late=captureAge in 75_000L..2_000_000L || now-m.firstPacketNs>=budget.decodeQueueNs
                                     renderTiming.ready(now)
                                     pacer.updateRefreshRate(currentRefreshRate)
                                     // Existing PTS/phase pacer inside shared age budget.
@@ -422,9 +421,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     val size=data.remaining()+(prefix?.size ?: 0)
                     val start=System.nanoTime()
                     val key=unit.frame.flags and Wire.KEY!=0
-                    val wait=if(!legacy && fpsTuning!=null) {
-                        if(key)fpsTuning.keyInputWaitNs else fpsTuning.deltaInputWaitNs
-                    } else if(!legacy && spec.fps>=50) {
+                    val wait=if(!legacy && spec.fps>=50) {
                         if(key)40_000_000L else 25_000_000L
                     } else period.coerceIn(8_000_000L,25_000_000L)
                     val deadline=if(!legacy && !key) minOf(start+wait,budget.decodeDeadline(unit.arrivalNs,unit.firstPacketNs)) else start+wait
