@@ -960,12 +960,12 @@ class MainActivity: Activity() {
         main.space(10)
         presetStack=stack()
         main.full(presetStack)
-        val descriptions=listOf("Меньшая нагрузка на видеопоток — подходит для динамичных игр.", "Чёткое изображение и высокая частота кадров.", "Максимальная детализация: родное разрешение, либо до 2560×1440 при подгонке разрешения.")
-        val kinds=listOf("speed","balance","quality")
+        val descriptions=listOf("Автоматический вывод 30 или 60 FPS по устойчивой частоте источника. Битрейт 10 Мбит/с.", "Меньшая нагрузка на видеопоток — подходит для динамичных игр.", "Чёткое изображение и высокая частота кадров.", "Максимальная детализация: родное разрешение, либо до 2560×1440 при подгонке разрешения.")
+        val kinds=listOf("balance","speed","balance","quality")
         StreamQualityPreset.entries.forEachIndexed { index,preset ->
             val detail=addPreset(preset.label,descriptions[index],kinds[index],index)
             val values=line()
-            listOf(if(preset.resolution==StreamResolution.NATIVE)"Родное" else preset.resolution.label,preset.fps.toString()+" FPS",preset.mbps.toString()+" Мбит/с").forEachIndexed { i,value ->
+            listOf(if(preset.resolution==StreamResolution.NATIVE)"Родное" else preset.resolution.label,if(preset==StreamQualityPreset.AUTO)"30 / 60 FPS" else preset.fps.toString()+" FPS",preset.mbps.toString()+" Мбит/с").forEachIndexed { i,value ->
                 val chip=label(value,13f,Color.WHITE,true).apply {
                     gravity=Gravity.CENTER; background=shape(fieldColor,12);setPadding(dp(5),dp(10),dp(5),dp(10))
                 }
@@ -1121,8 +1121,8 @@ class MainActivity: Activity() {
         val settingsScroll=appOptions.parent as ElasticScrollView
         (settingsScroll.parent as LinearLayout).addView(footer,LinearLayout.LayoutParams(-1,-2))
 
-        val matching=selectedProfile()
-        selectedPreset=if(prefs.getBoolean("custom_preset_selected",false) || matching<0)StreamQualityPreset.entries.size else matching
+        selectedPreset=StreamQualityPreset.restore(resolution.selectedItemPosition,fps.selectedItemPosition,bitrate.progress+2,
+            prefs.getBoolean("custom_preset_selected",false),prefs.getBoolean("auto_preset_selected",false))?.ordinal ?: StreamQualityPreset.entries.size
         initializeCustomProfiles()
         if(selectedPreset==StreamQualityPreset.entries.size)restoreCustomSelection()
         renderPresets()
@@ -1350,9 +1350,6 @@ class MainActivity: Activity() {
     override fun onBackPressed() {
         if (page != 0) showPage(0) else super.onBackPressed()
     }
-    private fun selectedProfile():Int = StreamQualityPreset.entries.indexOfFirst {
-        it.resolutionIndex==resolution.selectedItemPosition && it.fpsIndex==fps.selectedItemPosition && it.mbps==bitrate.progress+2
-    }
     private fun applyPreset(preset:StreamQualityPreset) {
         // Quality fields follow the selected preset; other custom controls stay
         // untouched and their effective defaults are resolved only at START.
@@ -1391,7 +1388,8 @@ class MainActivity: Activity() {
         else projection.createScreenCaptureIntent()
     private fun save() {
         if(selectedPreset==StreamQualityPreset.entries.size)rememberCustom()
-        prefs.edit().putBoolean("custom_preset_selected",selectedPreset==StreamQualityPreset.entries.size).remove("ip").putInt("codec",codec.selectedItemPosition)
+        prefs.edit().putBoolean("custom_preset_selected",selectedPreset==StreamQualityPreset.entries.size)
+            .putBoolean("auto_preset_selected",selectedPreset==StreamQualityPreset.AUTO.ordinal).remove("ip").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
             .putBoolean("async_encoder_v70",asyncEncoder.isChecked).remove("probe_baseline").remove("qp_guard").remove("qp_guard_v2").putBoolean("video_qos",videoQos.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
@@ -1457,7 +1455,7 @@ class MainActivity: Activity() {
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
             .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[effective(transport)]).putExtra("codec",supported[effective(codec)]).putExtra("shortEdge",streamResolution.let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
-            .putExtra("fps",preset?.fps ?: selectedFps()).putExtra("bitrate",(preset?.mbps ?: (bitrate.progress+2))*1000000)
+            .putExtra("fps",preset?.fps ?: selectedFps()).putExtra("adaptiveFps",preset==StreamQualityPreset.AUTO).putExtra("bitrate",(preset?.mbps ?: (bitrate.progress+2))*1000000)
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",effective(asyncEncoder))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
             .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])

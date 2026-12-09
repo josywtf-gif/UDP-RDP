@@ -781,7 +781,7 @@ class StreamService:Service() {
         // Keep one VirtualDisplay per consent; a same-size Surface replacement
         // does not need another DisplayManager resize transaction.
         virtualWidth=width;virtualHeight=height;virtualDpi=dpi
-        spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
+        spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt(),adaptiveFps=i.getBooleanExtra("adaptiveFps",false) && fps==60)
         spec?.let { stream ->
             val configuredMode=when(runCatching { format.getInteger(MediaFormat.KEY_BITRATE_MODE) }.getOrNull()) {
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR -> "CBR"

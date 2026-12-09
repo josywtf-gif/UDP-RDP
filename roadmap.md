@@ -499,3 +499,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## BENCHMARK-UI-REMOVE-001 — WAITING_FOR_TEST (09.12.2026)
 
 - По запросу пользователя убрать запуск встроенного бенчмарка из настроек диагностики, удалить старое preference и ветку запуска из MainActivity. Обычная трансляция и сохранение логов неизменны. Внутренние диагностические классы и отдельный codec-probe не удаляются этой локальной UI-правкой. CI и проверка запуска pending. Отдельная задача AUTO-FPS после проверки; stable не изменять.
+
+
+## AUTO-FPS-30-60-001 — WAITING_FOR_TEST (09.12.2026)
+
+- User-approved separate preset first in list: 1080p CBR10, existing FIT, auto presentation 30/60 using existing FramePacer and optional compatible START field. Preserve encoder60 ceiling and all fixed presets/transport limits. CI, launch after benchmark removal, physical matched game 60→30→60, 40→30, logs and fixed profile Wi-Fi/USB smoke needed; no guarantee this fixes sender stalls. No stable promotion or next optimization until acceptance. See changelog.

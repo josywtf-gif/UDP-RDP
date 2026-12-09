@@ -4,6 +4,7 @@ package com.udprdp.common
  * Learn actual capture cadence from PTS, not network arrival times. */
 class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
     companion object {
+        const val SKIP_AUTO_FRAME=Long.MIN_VALUE
         const val AUTO_WAIT_MS=0
         const val DEFAULT_WAIT_MS=17
         const val USB_DEFAULT_WAIT_MS=15
@@ -99,7 +100,59 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
     private var fastRun=0
     var estimatedFps=0f
         private set
-    fun reset(){count=0;cursor=0;lastPts=-1;estimatedFps=0f;fastRun=0;lastDirect=false;resetTimeline()}
+    private fun resetCadence(){count=0;cursor=0;lastPts=-1;estimatedFps=0f;fastRun=0;lastDirect=false;resetTimeline()}
+    // Auto is opt-in. Observe all decoded source timestamps before selecting
+    // presentation slots. Never reduce the encoder cap or skip encoded references.
+    var autoFps=60
+        private set
+    var autoSourceFps=0
+        private set
+    private var autoLastPts=-1L
+    private var autoWindowStart=-1L
+    private var autoIntervals=0
+    private var autoStableUs=0L
+    private var autoOrigin=-1L
+    private var autoSlot=-1L
+    private fun resetAutoEvidence(ptsUs:Long=-1L) {
+        autoLastPts=ptsUs;autoWindowStart=ptsUs;autoIntervals=0;autoStableUs=0
+        autoSourceFps=0;autoOrigin=-1L;autoSlot=-1L
+    }
+    fun reset(){resetCadence();autoFps=60;resetAutoEvidence()}
+
+    /** One-second source-clock windows with 2s down / 3s up hysteresis.
+     * Return a bounded-pacer timestamp, or SKIP_AUTO_FRAME for a duplicate 30fps
+     * slot. No waiting or buffering here. This observes capture cadence,
+     * not the game's internal render counter. */
+    fun autoPresentationPts(ptsUs:Long):Long {
+        if(autoLastPts<0 || ptsUs-autoLastPts !in 1L..90_000L) {
+            resetAutoEvidence(ptsUs)
+        } else {
+            autoLastPts=ptsUs
+            autoIntervals++
+            val span=ptsUs-autoWindowStart
+            if(span>=1_000_000L) {
+                val measured=autoIntervals*1_000_000.0/span
+                autoSourceFps=kotlin.math.round(measured).toInt()
+                val qualifies=if(autoFps==60)measured in 28.0..42.0 else measured in 55.0..70.0
+                autoStableUs=if(qualifies)autoStableUs+span else 0L
+                val threshold=if(autoFps==60)2_000_000L else 3_000_000L
+                if(autoStableUs>=threshold) {
+                    autoFps=if(autoFps==60)30 else 60
+                    autoStableUs=0;autoOrigin=-1L;autoSlot=-1L
+                    resetCadence()
+                }
+                autoWindowStart=ptsUs;autoIntervals=0
+            }
+        }
+        if(autoFps==60)return ptsUs
+        if(autoOrigin<0)autoOrigin=ptsUs
+        // Round to the closest 30fps source-clock slot without accumulated
+        // integer rounding error. No repeating pictures or deferred queue.
+        val slot=((ptsUs-autoOrigin)*30+500_000L)/1_000_000L
+        if(slot<=autoSlot)return SKIP_AUTO_FRAME
+        autoSlot=slot
+        return autoOrigin+slot*1_000_000L/30
+    }
     fun target(now:Long,ptsUs:Long,vsyncNs:Long,balanced:Boolean,late:Boolean=false,remainingNs:Long=Long.MAX_VALUE):Long {
         val step=if(lastPts>=0)ptsUs-lastPts else 0L
         if(step<=0 || step>250_000) {

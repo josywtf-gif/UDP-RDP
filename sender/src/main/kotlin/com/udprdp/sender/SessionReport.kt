@@ -64,6 +64,7 @@ internal class SessionReport private constructor(
                 w.appendLine("UDP-RDP | Диагностика сессии")
                 w.appendLine("Начало: $date")
                 w.appendLine("Sender: ${Build.MANUFACTURER} ${Build.MODEL}; Android ${Build.VERSION.RELEASE}; версия ${app.packageManager.getPackageInfo(app.packageName,0).versionName ?: "?"}")
+                if(options.getBooleanExtra("adaptiveFps",false))w.appendLine("Пресет Авто: 30/60 FPS на выводе, согласованный максимум 60 FPS; drop на ТВ может включать намеренный пропуск декодированных кадров.")
                 w.appendLine("Запрошено: ${options.getStringExtra("transport") ?: "native"}; ${options.getStringExtra("codec")}; разрешение ${StreamResolution.fromShortEdge(options.getIntExtra("shortEdge",1080)).label}; ${options.getIntExtra("fps",60)} FPS; ${options.getIntExtra("bitrate",12000000)/1e6} Мбит/с")
                 w.appendLine("Filename: S=запрошенные настройки смартфона; TV=запрошенные настройки ТВ; E=фактическая конфигурация кодера; MIXED=параметр менялся; REQ=поток не согласован.")
                 w.appendLine("Filename flags: LL=low latency; NB=no B frames; RT=realtime; HR=headroom; QP=QP guard; A=async; AF=AF41; SV=SurfaceView; VS=balanced; WH=Wi-Fi high performance; M=mute; OSD=overlay; V=vendor latency; R=operating rate.")

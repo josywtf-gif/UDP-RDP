@@ -359,18 +359,37 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     // Existing PTS/phase pacer inside shared age budget.
                                     // Explicit >17 ms permits up to two source periods.
                                     val paced=(balanced || gamingPace) && !compatibility && !runtimeFallback
+                                    val auto=spec.adaptiveFps && spec.fps==60 && paced && m.sourcePtsUs>0 &&
+                                        (spec.isNativeUdp || spec.transport=="tcp")
+                                    val previousAutoFps=pacer.autoFps
+                                    val presentationPts=if(auto)pacer.autoPresentationPts(sourcePts) else sourcePts
+                                    if(auto) {
+                                        sourceCadence.set(pacer.autoSourceFps)
+                                        if(previousAutoFps!=pacer.autoFps)
+                                            android.util.Log.i("UDP-RDP","Auto FPS: ${previousAutoFps} -> ${pacer.autoFps}; source=${pacer.autoSourceFps}")
+                                    }
+                                    if(presentationPts==FramePacer.SKIP_AUTO_FRAME) {
+                                        synchronized(codecLock) {
+                                            if(picture.serial==codecSerial) {
+                                                d.releaseOutputBuffer(latest,false);dropped.incrementAndGet()
+                                            }
+                                        }
+                                        return true
+                                    }
+                                    val auto30=auto && pacer.autoFps==30
                                     val available=budget.pacingBudget(captureAge,now-m.firstPacketNs)
-                                    val gamePhase=(spec.isNativeUdp || spec.transport=="tcp") && spec.fps>=50 &&
+                                    val gamePhase=!auto30 && (spec.isNativeUdp || spec.transport=="tcp") && spec.fps>=50 &&
                                         (pacer.estimatedFps==0f || pacer.estimatedFps>=50f) &&
                                         VideoPresentationPolicy.matchesRefresh(spec.fps,currentRefreshRate)
-                                    wantsDisplayPhase=allowPhase && paced && (gamePhase || (balanced && pacer.estimatedFps in 23f..31f))
-                                    val phase=if(!wantsDisplayPhase)0L else if(gamePhase)displayVsyncNs
+                                    val autoPhase=auto30 && VideoPresentationPolicy.matchesRefresh(30,currentRefreshRate)
+                                    wantsDisplayPhase=allowPhase && paced && (gamePhase || autoPhase || (!auto30 && balanced && pacer.estimatedFps in 23f..31f))
+                                    val phase=if(!wantsDisplayPhase)0L else if(gamePhase || autoPhase)displayVsyncNs
                                         else DecoderRecoveryPolicy.filmPhase(pacer.estimatedFps,currentRefreshRate,displayVsyncNs)
-                                    val proposed=pacer.target(now,sourcePts,phase,paced,late,available)
+                                    val proposed=pacer.target(now,presentationPts,phase,paced,late,available)
                                     if(pacer.lastAligned)alignedFrames.incrementAndGet()
                                     val target=surfaceTimeline.target(now,if(paced)proposed else now)
                                     val timed=target>now+1_000_000L
-                                    sourceCadence.set(pacer.estimatedFps.toInt())
+                                    if(!auto)sourceCadence.set(pacer.estimatedFps.toInt())
                                     val didRelease=synchronized(codecLock) {
                                         if(picture.serial!=codecSerial)false // flush already reclaimed the index
                                         else if(m.epoch!=epoch.get() || !active.get() || !workers.get()) {
