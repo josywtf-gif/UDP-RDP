@@ -26,6 +26,23 @@ class LiveStreamTestPlanTest {
             assertTrue(q.largeMbps==0||q.largeMbps in 12..120)
         }
     }
+    @Test fun qualityDistinguishesCompletionAndFailures() {
+        val q=LiveTestQuality()
+        q.event("LocalQueueReset: startup")
+        assertNull(q.summary(true,0,0))
+        q.event("LIVE_TEST_BEGIN durationMs=1200000")
+        repeat(1199){q.sample(60.0,60.0,0.0,60)}
+        q.sample(20.0,30.0,0.0,60)
+        assertTrue(q.summary(true,0,0)!!.contains("status=NO_FLAGS"))
+        q.event("LocalQueueReset: key=false")
+        q.event("UdpSendFailure: key=false")
+        q.event("IDR request: local=true; networkLoss=false")
+        q.sample(17.0,60.0,8.0,60)
+        val result=q.summary(true,0,0)!!
+        assertTrue(result.contains("status=FAIL"))
+        assertTrue(result.contains("queueResets=1; sendFailures=1; localIdrRequests=1; senderDrops=8; severeSurfaceWindows=1"))
+        assertTrue(q.summary(true,0,1)!!.contains("status=INCOMPLETE"))
+    }
     @Test fun separateCategoriesAndReset() {
         val s=LiveTestFrameStats()
         s.record(false,false,1000,10,20,true)

@@ -888,7 +888,7 @@ class StreamService:Service() {
         val pool=VideoBufferPool()
         fun clearSendQueue():Int=sendQueue.clear()
         val sendEpoch=AtomicInteger()
-        val pendingKeyEpoch=AtomicInteger(-1)
+        val pendingKey=java.util.concurrent.atomic.AtomicReference<OutgoingVideo?>(null)
         val lastKeySentMs=AtomicLong()
         val keyCatchUpUntilNs=AtomicLong()
         fun catchUp(nowNs:Long):Boolean=guardEnabled && nowNs<keyCatchUpUntilNs.get()
@@ -896,7 +896,7 @@ class StreamService:Service() {
             budget.queuedRecovery(currentSpec.isNativeUdp,unit.recoveryAdmission,catchUp(nowNs))
         fun resetQueue(expectedEpoch:Int?=null):Int=synchronized(sendEpoch) {
             if(expectedEpoch!=null && sendEpoch.get()!=expectedEpoch)return@synchronized -1
-            sendEpoch.incrementAndGet();keyCatchUpUntilNs.set(0);clearSendQueue()
+            sendEpoch.incrementAndGet();pendingKey.set(null);keyCatchUpUntilNs.set(0);clearSendQueue()
         }
         val sendFailed=AtomicBoolean(false)
         // One recovery state replaces the previous reconnect boolean.
@@ -1054,7 +1054,7 @@ class StreamService:Service() {
                         logAt=now; frames=0; keys=0; maxKeyBytes=0; maxSendMs=0; maxQueueMs=0
                     }
                     } finally {
-                        if(unit.flags and Wire.KEY!=0)pendingKeyEpoch.compareAndSet(unit.epoch,-1)
+                        if(unit.flags and Wire.KEY!=0)pendingKey.compareAndSet(unit,null)
                         unit.close()
                     }
                 }
@@ -1106,7 +1106,7 @@ class StreamService:Service() {
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
                 val remotePending=currentSpec.isNativeUdp && remoteIdrRequests.hasPending(currentSpec.generation,revision)
-                val pendingKey=pendingKeyEpoch.get()==sendEpoch.get()
+                val keyInFlight=pendingKey.get()?.epoch==sendEpoch.get()
                 val localReset=needsKey && !syncOutstanding
                 val recovery=if(usbTcp)usbRecovery.get() else UsbVideoRecovery.CONNECTED
                 val usbReady=recovery==UsbVideoRecovery.CONNECTED || UsbSenderBridge.videoAcceptReady()
@@ -1115,8 +1115,8 @@ class StreamService:Service() {
                     usbReady &&
                     (!guardEnabled || firstSourceOutputGeneration==currentSpec.generation ||
                         (attachedAtMs>0 && now-attachedAtMs>=350)) &&
-                    (if(currentSpec.isNativeUdp)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,lastKeySentMs.get(),pendingKey,videoCongested,localReset)
-                        else !guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),pendingKey,videoCongested,localReset)) &&
+                    (if(currentSpec.isNativeUdp)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,lastKeySentMs.get(),keyInFlight,videoCongested,localReset)
+                        else !guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),keyInFlight,videoCongested,localReset)) &&
                     (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,freshUsbChannel) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get() || remotePending,pressure=videoCongested)) &&
                     (!freshUsbChannel || usbRecovery.compareAndSet(UsbVideoRecovery.NEEDS_REQUEST,UsbVideoRecovery.REQUESTED))) {
                     val localRequest=requestSync.getAndSet(false)
@@ -1222,7 +1222,9 @@ class StreamService:Service() {
                         // Keep a queued/in-flight IDR intact. If a dependent frame
                         // must be dropped, stop accepting the broken chain until
                         // a fresh IDR can be sent in a new epoch.
-                        if(key && pendingKeyEpoch.get()==epoch) {
+                        // UDP: preserve consecutive IDRs in FIFO order. Dropping the newer IDR
+                        // invalidates its following P pictures even if the older IDR succeeds.
+                        if(!currentSpec.isNativeUdp && key && pendingKey.get()?.epoch==epoch) {
                             needsKey=true;requestSync.set(true)
                             sourceDrops.incrementAndGet();queueDrops.incrementAndGet()
                             return@synchronized false
@@ -1241,7 +1243,6 @@ class StreamService:Service() {
                         }
                         val oldest=sendQueue.peek()
                         if(key) {
-                            pendingKeyEpoch.set(epoch)
                             if(payload.size>=64*1024)keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
                         }
                         // A single large delta AU can occupy several cadence slots too.
@@ -1253,6 +1254,7 @@ class StreamService:Service() {
                         }
                         val catchingUp=catchUp(enqueueNs)
                         var unit=OutgoingVideo(payload,if(key) Wire.KEY or Wire.CONFIG else 0,queuedNs,ptsUs,encUs,epoch,currentSpec.isNativeUdp && catchingUp)
+                        if(key)pendingKey.set(unit)
                         val limit=if(catchingUp)budget.recoveryQueueCapacity else 3
                         if((oldest!=null && enqueueNs-oldest.queuedNs>(if(reliableTcp)budget.tcpQueueAgeLimit(oldest.flags and Wire.KEY!=0,catchingUp) else budget.recoverySendAgeLimit(oldest.flags and Wire.KEY!=0,queuedRecovery(oldest,enqueueNs)))) ||
                             !sendQueue.offerWithin(unit,limit,
@@ -1260,7 +1262,7 @@ class StreamService:Service() {
                             if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("LocalQueueReset: key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
                             if(reliableTcp && reportEnabled)sessionReport?.noteEncoder("TcpQueueDrop: stage=producer; key=$key; bytes=${payload.size}; queued=${sendQueue.size()}; oldestUs=${oldest?.let{(enqueueNs-it.queuedNs)/1000L} ?: -1L}; recovery=$catchingUp",currentSpec.generation)
                             needsKey=true;syncOutstanding=false;requestSync.set(true)
-                            if(!key && pendingKeyEpoch.get()==epoch) {
+                            if(!key && pendingKey.get()?.epoch==epoch) {
                                 sourceDrops.incrementAndGet();queueDrops.incrementAndGet()
                                 return@synchronized false
                             }
@@ -1268,11 +1270,11 @@ class StreamService:Service() {
                             sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                             if(!key)return@synchronized false
                             epoch=sendEpoch.get()
-                            pendingKeyEpoch.set(epoch)
                             if(payload.size>=64*1024)keyCatchUpUntilNs.set(enqueueNs+budget.recoveryWindowNs)
                             unit=unit.copy(epoch=epoch,recoveryAdmission=currentSpec.isNativeUdp && catchUp(enqueueNs))
+                            pendingKey.set(unit)
                             if(!sendQueue.offer(unit)) {
-                                pendingKeyEpoch.compareAndSet(epoch,-1);keyCatchUpUntilNs.set(0)
+                                pendingKey.compareAndSet(unit,null);keyCatchUpUntilNs.set(0)
                                 sourceDrops.incrementAndGet();queueDrops.incrementAndGet()
                                 return@synchronized false
                             }

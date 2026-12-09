@@ -585,7 +585,7 @@ static void boundedLargeDeltaWakeCompensation(){
                 const auto duration=std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(int64_t(bytes)*8000000000LL/rate));
                 tx.finishBurst(compensate);
                 assert(tx.nextPacketBurst>=origin+duration);
-                assert(tx.nextPacketBurst>=start+duration-duration/2);
+                assert(tx.nextPacketBurst>=start);
                 assert(tx.nextPacketBurst<=start+duration);
                 if(!compensate)assert(tx.nextPacketBurst==start+duration);
                 assert(tx.burstBytes==0&&tx.burstPackets==0&&tx.burstRate==0&&tx.burstStarted==Clock::time_point{});
@@ -604,6 +604,11 @@ static void boundedLargeDeltaWakeCompensation(){
 }
 int main(){
     boundedLargeDeltaWakeCompensation();
+    // beta.268: reject only when the ideal pacing time cannot fit.
+    assert(largeDeltaFits(4000000,120000000,37856,0));
+    assert(!largeDeltaFits(4000000,80000000,37856,0));
+    assert(!largeDeltaFits(4000000,120000000,37856,10000));
+    assert(!largeDeltaFits(1500000,120000000,1000,1000));
     {Engine e;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==40&&e.largeDeltaMbps==80);
      e.setDeltaPacing(0,121);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
      e.tcp=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);

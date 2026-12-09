@@ -122,6 +122,12 @@ int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int norm
     if(requested>=12&&requested<=120)return requested;
     return large&&bitrate>0&&bitrate<=16000000?std::clamp(bitrate/1000000*5,12,60):0;
 }
+// Optimistic lower bound: the final batch needs no trailing pacing wait.
+// Never start a clean large AU that cannot fit even at the selected rate.
+bool largeDeltaFits(int64_t wireBits,int64_t rate,int64_t remainingUs,int64_t debtUs){
+    const int64_t finalBatchBits=4*int64_t(HEADER+rs::SHARD)*8;
+    return remainingUs>debtUs && std::max<int64_t>(0,wireBits-finalBatchBits)*1000000 <= rate*(remainingUs-debtUs);
+}
 int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
     const int64_t budgetUs=key?std::clamp<int64_t>(cadenceUs*3/4,12000,30000):std::clamp<int64_t>(cadenceUs*3/5,7000,24000);
     // Include repair overhead and leave room for encoder peaks, but avoid the 180/240 Mbps bursts.
@@ -379,9 +385,9 @@ struct Engine {
         // Charge elapsed work inside the burst, not an additional full sleep after it.
         const auto start=burstStarted==Clock::time_point{}?now:burstStarted;
         const auto duration=std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate)));
-        // Recover at most half a batch interval of scheduler overshoot, never
+        // Recover at most one batch interval of scheduler overshoot, never
         // advance the previous schedule or save idle time as burst credit.
-        const auto credit=compensateWake?duration/2:Clock::duration::zero();
+        const auto credit=compensateWake?duration:Clock::duration::zero();
         nextPacketBurst=std::max(nextPacketBurst,start-credit)+duration;
         burstBytes=0;burstPackets=0;burstRate=0;burstStarted={};
     }
@@ -550,14 +556,21 @@ struct Engine {
         const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         const bool capped=gentle && !(largeKey && !smooth && !adaptiveSmooth && !pressure && !slowCadence);
         const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
-        const int floorUs=pacingFloorUs(key,capped,n,bitrate,
+        int floorUs=pacingFloorUs(key,capped,n,bitrate,
             n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
+        const bool cleanLarge=!key&&!gentle&&n>=LARGE_DELTA_BYTES&&budgetUs>0;
+        const auto paceNow=Clock::now();
+        const auto remainingUs=std::chrono::duration_cast<std::chrono::microseconds>(deadline-paceNow).count();
+        const auto debtUs=std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-paceNow).count());
+        // Include elapsed CRC/setup and prior pacing debt; retain the hard rate ceiling.
+        if(cleanLarge)floorUs=int(std::max<int64_t>(1,std::min<int64_t>(floorUs,remainingUs-debtUs-2000)));
         const int largeDeadlineUs=autoLargeDeltaDeadlineUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs,cadenceUs);
         const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs,largeDeadlineUs);
         if(!key){
             if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
             else {txNormalDeltaFrames++;txNormalDeltaMaxMbps=std::max(txNormalDeltaMaxMbps,rate/1000000);}
         }
+        if(cleanLarge&&!largeDeltaFits(wireBits,rate,remainingUs,debtUs))return false;
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing deadline/FEC and interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
@@ -620,9 +633,10 @@ struct Engine {
                 break;
             }
             const bool ok=done==used;
-            // Only compensate an actual scheduled wait on eligible clean AUTO
-            // large P frames. Partial/blocked batches retain conservative pacing.
-            finishBurst(ok && waited && largeDeadlineUs>0 && Clock::now()>=socketPressureUntil);
+            // Compensate actual scheduled waits for clean large P frames,
+            // including diagnostic targets. Never advance the prior schedule.
+            // Partial/blocked batches retain conservative pacing.
+            finishBurst(ok && waited && cleanLarge && Clock::now()>=socketPressureUntil);
             used=0;return ok;
         };
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){

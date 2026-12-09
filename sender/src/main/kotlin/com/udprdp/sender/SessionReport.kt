@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import com.udprdp.common.SessionMetrics
+import com.udprdp.common.LiveTestQuality
 import com.udprdp.common.FramePacer
 import com.udprdp.common.ReportFileName
 import com.udprdp.common.StreamSpec
@@ -154,6 +155,8 @@ internal class SessionReport private constructor(
 
     private val start = SystemClock.elapsedRealtime()
     private val metrics = SessionMetrics.Accumulator()
+    private val liveQuality=LiveTestQuality()
+    private var actualFps=0
     private data class Finish(val reason:String,val at:Long,val callback:(String?)->Unit)
     private val events=ArrayBlockingQueue<()->Unit>(128)
     private val dropped=AtomicInteger()
@@ -170,6 +173,7 @@ internal class SessionReport private constructor(
     fun setStream(spec: StreamSpec,fit:Boolean,async:Boolean,qp:Boolean,vendor:Boolean,rate:Int,rateMode:String)=enqueue {
         if(failed || spec.generation == lastGeneration)return@enqueue
         lastGeneration = spec.generation
+        actualFps=spec.fps
         naming.stream(spec,fit,"A"+ReportFileName.flag(async)+"-QP"+ReportFileName.flag(qp)+"-V"+ReportFileName.flag(vendor)+"-R"+rate,rateMode)
         writeSafely {
             writer.appendLine("# Поток ${spec.generation}: ${spec.width}x${spec.height}, ${spec.fps} FPS, ${spec.codec}, ${spec.transport}, audio=${spec.audio}")
@@ -196,6 +200,7 @@ internal class SessionReport private constructor(
         val at=SystemClock.elapsedRealtime()-start
         enqueue {
             if(failed)return@enqueue
+            liveQuality.event(name)
             writeSafely { writer.appendLine("# Encoder $generation: $name; reportTms=$at") }
         }
     }
@@ -249,6 +254,7 @@ internal class SessionReport private constructor(
                 row.optDouble(index+4, Double.NaN).takeIf { it.isFinite() && it >= 0.0 && it <= 1e12 }
             }
             if(!metrics.add(seq, values)) continue
+            liveQuality.sample(values[2],values[97],values[14],actualFps)
             writeSafely {
                 writer.appendLine(listOf(seq.toString(), fmt(elapsed/1000.0), duration.toString(), generation.toString()).joinToString("; ") +
                     "; " + values.joinToString("; ") { fmt(it) })
@@ -295,6 +301,7 @@ internal class SessionReport private constructor(
                 writer.appendLine("Длительность на смартфоне: ${fmt((end.at-start)/1000.0)} с")
                 writer.appendLine("Причина окончания: ${end.reason}")
                 writer.appendLine("Report queue: dropped events=${dropped.get()}")
+                liveQuality.summary(end.reason.startsWith("LIVE_TEST_COMPLETE"),metrics.missing,dropped.get())?.let{writer.appendLine(it)}
                 writer.appendLine("Получено замеров: ${metrics.samples}; пропущено в последовательности: ${metrics.missing}")
                 writer.appendLine("Последняя неполная секунда и потерянные финальные UDP-замеры могут отсутствовать.")
                 if(metrics.samples == 0L) writer.appendLine("Нет телеметрии ТВ. Проверьте, что обновлены оба приложения.")
