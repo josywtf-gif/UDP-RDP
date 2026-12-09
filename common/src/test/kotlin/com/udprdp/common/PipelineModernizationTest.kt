@@ -96,6 +96,12 @@ class PipelineModernizationTest {
         assertTrue(b.replaceStalePrefix(true,59_440_000L))
         assertFalse(b.replaceStalePrefix(false,120_000_000L))
         assertFalse(PipelineBudget(30).replaceStalePrefix(true,120_000_000L))
+        val slot=1_000_000_000L/60
+        assertFalse(b.replaceStalePrefix(true,slot,true))
+        assertTrue(b.replaceStalePrefix(true,slot+1,true))
+        assertFalse(b.replaceStalePrefix(true,slot+1,false))
+        assertFalse(b.replaceStalePrefix(false,slot+1,true))
+        assertFalse(PipelineBudget(30).replaceStalePrefix(true,120_000_000L,true))
         val disposed=mutableListOf<Int>()
         val queue=OrderedPreparationQueue<Int>(b.recoveryQueueCapacity){disposed.add(it)}
         assertTrue(queue.offer(1));assertTrue(queue.offer(2))

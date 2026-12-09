@@ -71,6 +71,21 @@ class RemoteIdrRequestsTest {
         assertTrue(r.hasUnconfirmedRequest(2,1))
     }
 
+    @Test fun confirmedEpisodeDoesNotSuppressNewLossAfterKey() {
+        val r=RemoteIdrRequests()
+        // beta.267: episode 31 confirmed, new P AU failed 20ms later,
+        // new loss episode 32 requested 101ms after the confirmation.
+        assertTrue(r.offer(1,1,31,true,false,false))
+        assertFalse(r.offer(1,1,31,false,true,true))
+        assertNull(r.take(1,1))
+        assertTrue(r.offer(1,1,32,false,true,true))
+        assertFalse(r.offer(1,1,31,true,false,false))
+        assertEquals(true,r.take(1,1))
+        assertTrue(r.offer(1,1,32,true,false,false))
+        assertFalse(r.offer(1,1,32,false,true,true))
+        assertNull(r.take(1,1))
+    }
+
     @Test fun nativeCooldownProtectsLocalResetsWithoutChangingUsbPolicy() {
         assertFalse(SyncRequestPolicy.nativeRecoveryReady(1349,1000,0,false,false,true))
         assertTrue(SyncRequestPolicy.nativeRecoveryReady(1350,1000,0,false,false,true))

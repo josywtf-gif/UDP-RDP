@@ -1233,7 +1233,8 @@ class StreamService:Service() {
                             return@synchronized false
                         }
                         if(key && ((needsKey && queuedKeyEpoch==epoch) ||
-                            budget.replaceStalePrefix(currentSpec.transport=="native",sendQueue.peek()?.let { enqueueNs-it.queuedNs } ?: 0L))) {
+                            budget.replaceStalePrefix(currentSpec.transport=="native",sendQueue.peek()?.let { enqueueNs-it.queuedNs } ?: 0L,
+                                payload.size>=64*1024 && catchUp(enqueueNs)))) {
                             val discarded=resetQueue(epoch).coerceAtLeast(0)
                             sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)
                             epoch=sendEpoch.get()

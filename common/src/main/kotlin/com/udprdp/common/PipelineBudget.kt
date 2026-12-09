@@ -29,8 +29,9 @@ class PipelineBudget(fps:Int,maxPacingNs:Long=17_000_000L) {
     fun opensDeltaWindow(key:Boolean,bytes:Int,recovering:Boolean,queueEmpty:Boolean):Boolean =
         largeDelta(key,bytes) && !recovering && queueEmpty
     // A ready random-access AU can replace an old prefix without breaking its successors.
-    fun replaceStalePrefix(nativeFast:Boolean,oldestAgeNs:Long):Boolean =
-        nativeFast && period==1_000_000_000L/60 && oldestAgeNs>sendQueueNs
+    // During an existing burst window, reserve the next slot for a large key.
+    fun replaceStalePrefix(nativeFast:Boolean,oldestAgeNs:Long,largeKeyInRecovery:Boolean=false):Boolean =
+        nativeFast && period==1_000_000_000L/60 && oldestAgeNs>(if(largeKeyInRecovery)period else sendQueueNs)
     fun nativeSendBudgetUs(key:Boolean,recovering:Boolean,ageNs:Long,bytes:Int=0):Int {
         val large=recovering && largeDelta(key,bytes)
         val total=if(large)120_000_000L else if(key || recovering)recoveryWindowNs else sendQueueNs+32_000_000L
