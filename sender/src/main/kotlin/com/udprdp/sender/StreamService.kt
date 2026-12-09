@@ -643,14 +643,11 @@ class StreamService:Service() {
         val nativeLow=i.getStringExtra("transport") in listOf("native","native_smooth") &&
             i.getBooleanExtra("low",true) && i.getBooleanExtra("realtime",true)
         val preferredRate=ManualTuning.preferredOperatingRate(fps,wantsHeadroom,nativeLow || (usbSession && i.getBooleanExtra("low",true)))
-        val manualCap=ManualTuning.rate(i.getIntExtra("encoderCap",0),fps)
-        val manualRate=ManualTuning.rate(i.getIntExtra("encoderRate",0),fps).takeIf { it==fps || (it>fps &&
-            runCatching { vc.areSizeAndRateSupported(width,height,it.toDouble()) }.getOrDefault(false)) } ?: 0
-        val requestedOperatingRate=if(manualRate!=0)manualRate else if(preferredRate>fps &&
+        val requestedOperatingRate=if(preferredRate>fps &&
             runCatching { vc.areSizeAndRateSupported(width,height,preferredRate.toDouble()) }.getOrDefault(false)) preferredRate else fps
         var configuredOperatingRate=requestedOperatingRate
         // One startup candidate; all recovery configurations use the proven baseline.
-        var trySourceRate=reason=="negotiated_fixed" && !wantsHeadroom && manualRate==0
+        var trySourceRate=reason=="negotiated_fixed" && !wantsHeadroom
         val sourceRefreshHz=runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()
         var requestedEncoderCap=choice.mode.encoderMaxFps
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
@@ -707,7 +704,6 @@ class StreamService:Service() {
                 // Reuse the same key; reduced-format retry must never reintroduce it.
                 if(format.containsKey(MediaFormat.KEY_MAX_FPS_TO_ENCODER)) {
                     requestedEncoderCap=choice.mode.encoderMaxFpsForSource(c.canonicalName,sourceRefreshHz,vendorHint,async)
-                    if(manualCap!=0)requestedEncoderCap=manualCap.toFloat()
                     format.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,requestedEncoderCap)
                 }
                 if(trySourceRate && format.containsKey(MediaFormat.KEY_OPERATING_RATE) &&
@@ -794,7 +790,7 @@ class StreamService:Service() {
             }
             sessionReport?.setStream(stream,fitProfile!=null,callbacks!=null,qpConfigured,vendorLatencyConfigured,configuredOperatingRate,configuredMode)
         }
-        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; qpMinConfigured=${if(qpConfigured)qpMin else 0}; manualCap=$manualCap; manualRate=$manualRate; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; sourceRefreshHzAtConfigure=$sourceRefreshHz; maxFpsToEncoderRequested=$requestedEncoderCap; maxFpsToEncoderConfigured=${runCatching { format.getFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER) }.getOrNull()}; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
+        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; qpMinConfigured=${if(qpConfigured)qpMin else 0}; manualCap=0; manualRate=0; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; sourceRefreshHzAtConfigure=$sourceRefreshHz; maxFpsToEncoderRequested=$requestedEncoderCap; maxFpsToEncoderConfigured=${runCatching { format.getFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER) }.getOrNull()}; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
         sessionReport?.let { report ->
             val referenceKeys=if(Build.VERSION.SDK_INT>=31)runCatching {

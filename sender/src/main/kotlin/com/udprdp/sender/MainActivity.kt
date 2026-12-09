@@ -55,8 +55,6 @@ class MainActivity: Activity() {
     private lateinit var low: Switch
     private lateinit var noB: Switch
     private lateinit var realtime: Switch
-    private lateinit var encoderCap: SeekBar
-    private lateinit var encoderRate: SeekBar
     private lateinit var vendorLatency: Switch
     private lateinit var tvPhase: Switch
     private lateinit var audioTarget: SeekBar
@@ -1056,18 +1054,6 @@ class MainActivity: Activity() {
             if(!loadingCustomProfile)prefs.edit().putBoolean("tv_wifi_high",checked).apply()
             refreshSummary()
         }
-        val rateValues=listOf(ManualTuning.AUTO)+ManualTuning.rates
-        fun rateLabel(value:Int)="$value FPS"
-        val previousRate=if(prefs.getBoolean("encoder_headroom_v71",false))120 else 0
-        encoderCap=tuningSlider(experimental,"Encoder FPS CAP","speed","custom_encoder_cap",rateValues,format=::rateLabel,
-            description="Лимит FPS на входе кодера. Выше — запас для плавности, но больше нагрузка; ниже — риск пропусков. Ручная настройка для потока 60 FPS.",
-            stepReference={ VideoMode("",0,0,selectedFps()).encoderMaxFps.toInt() },
-            manualEnabled={selectedFps()==60},estimatedDefault=true)
-        encoderRate=tuningSlider(experimental,"Operating Rate","chip","custom_encoder_rate",rateValues,initial=previousRate,format=::rateLabel,
-            description="Резерв скорости кодера, не FPS потока. Выше — возможна меньшая задержка, но больше нагрев. Ручная настройка для потока 60 FPS при поддержке кодером.",
-            stepReference={ ManualTuning.preferredOperatingRate(selectedFps(),false,low.isChecked && (isUsb || (realtime.isChecked && transport.selectedItemPosition==0))) },
-            manualEnabled={selectedFps()==60},estimatedDefault=true)
-        if(!prefs.contains("custom_encoder_rate") && previousRate!=0)prefs.edit().putInt("custom_encoder_rate",previousRate).apply()
         prefs.edit().remove("encoder_headroom_v71").apply()
         vendorLatency=toggle(experimental,"Vendor Low Latency","custom_vendor_latency",true,manualMode=true)
         // Removed manual QP: discard obsolete overrides, retain the original automatic codec policy.
@@ -1476,8 +1462,6 @@ class MainActivity: Activity() {
             .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[effective(transport)]).putExtra("codec",supported[effective(codec)]).putExtra("shortEdge",streamResolution.let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",preset?.fps ?: selectedFps()).putExtra("bitrate",(preset?.mbps ?: (bitrate.progress+2))*1000000)
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",effective(asyncEncoder))
-            .putExtra("encoderCap",customTuning(encoderCap))
-            .putExtra("encoderRate",customTuning(encoderRate))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
             .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])
             .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
