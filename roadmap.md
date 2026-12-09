@@ -504,3 +504,12 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## AUTO-FPS-30-60-001 — WAITING_FOR_TEST (09.12.2026)
 
 - User-approved separate preset first in list: 1080p CBR10, existing FIT, auto presentation 30/60 using existing FramePacer and optional compatible START field. Preserve encoder60 ceiling and all fixed presets/transport limits. CI, launch after benchmark removal, physical matched game 60→30→60, 40→30, logs and fixed profile Wi-Fi/USB smoke needed; no guarantee this fixes sender stalls. No stable promotion or next optimization until acceptance. See changelog.
+
+
+## AUTO-FPS-30-60-001 — FAIL / REVERT (09.12.2026)
+
+- User approved removing Auto completely. Restore pre-Auto fixed modes, clear obsolete selection preference at save; preserve benchmark removal and custom profiles. CI and matched device validation pending. See AUTO-FPS-30-60-001-REVERT in changelog.
+
+## FIXED-1080P30 — baseline pending (09.12.2026)
+
+- Scope: existing custom 1080p / 30 FPS / CBR 10 Mbps with FIT as before, default tuning, Wi-Fi first. Accepted fixed 1080p60 behavior frozen; do not alter 60 path. Collect actual negotiated30 log after rollback CI and smoke, compare to prior Auto output only with the different pipeline explicitly noted. Then evaluate P0 unwanted output skips; P1 encoder source/output cadence; P2 FramePacer 33.33ms; P3 VSync; P4 normal P and P5 large P/IDR only if evidence; P6 latency and acceptance. One change at a time, no new queues/threads, no pacing-rate increase or 180ms-window expansion; no subsequent step until current test accepted. Other resolution/FPS profiles and stable channel untouched.
