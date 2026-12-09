@@ -491,3 +491,7 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## LARGE-DELTA-WINDOW-EARLY-WAKE-003 — WAITING_FOR_TEST (09.12.2026)
 
 - User-approved P0 continuation of LARGE-DELTA-WINDOW-WAKE-002 after beta.272 gaming log. Remove only the one-source-period queue-age prerequisite for the existing wake correction of ordinary clean AUTO P frames inside the immutable original 180ms window. No post-expiry admission/drain extension; all native guards, actual-wait requirement, rate ceilings, per-AU deadlines, FIFO capacity and recovery policy unchanged. No new worker, allocation or protocol. Hypothesis: avoid accumulating scheduling debt before the queue reaches one frame period. Per-batch overshoot and improvement not yet proven. Compare beta.269/272 and candidate with matched gaming/TEST20, local resets per minute, queue age, sender drops, receiver losses, RTT, audio and CPU; 30fps/USB smoke. CI and physical acceptance pending; stable channel unchanged. See changelog.
+
+## LARGE-DELTA-WINDOW-EARLY-WAKE-003-REVERT — WAITING_FOR_TEST (09.12.2026)
+
+- User approved exact rollback of beta.273 early-wake threshold and associated regression test to beta.272 blobs, preserving all other code and history. TEST20 beta.273 completed, quality FAIL; CI passed. Different workloads prevent attributing failure to this single change. No further encoder modifications until rollback CI and matched device test; P1 read-only encoder analysis is explicitly approved. No stable promotion.
