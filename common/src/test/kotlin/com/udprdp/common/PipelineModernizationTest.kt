@@ -56,12 +56,17 @@ class PipelineModernizationTest {
         assertEquals(0,b.nativeSendBudgetUs(false,true,120_000_000L,500000))
         assertEquals(45000,b.nativeSendBudgetUs(false,true,0,10000))
     }
-    @Test fun deltaWakeUsesOnlyOriginalLiveWindowAndBacklogged60Fps(){
+    @Test fun deltaWakeUsesOnlyOriginalLiveWindowBeforeBacklogBuilds(){
         val b=PipelineBudget(60)
         val until=1_180_000_000L
         val now=1_100_000_000L
-        assertEquals(until,b.deltaWakeDeadline(until,now,16_666_666L))
-        assertEquals(0L,b.deltaWakeDeadline(until,now,16_666_665L))
+        for(age in listOf(0L,1L,16_666_665L,16_666_666L,40_000_000L))
+            assertEquals(until,b.deltaWakeDeadline(until,now,age))
+        assertEquals(0L,b.deltaWakeDeadline(until,now,-1L))
+        assertEquals(until,b.deltaWakeDeadline(until,until-180_000_000L,0L))
+        assertEquals(until,b.deltaWakeDeadline(until,until-1L,0L))
+        assertEquals(0L,b.deltaWakeDeadline(until,until,0L))
+        assertEquals(0L,PipelineBudget(30).deltaWakeDeadline(until,now,0L))
         assertEquals(0L,b.deltaWakeDeadline(0L,now,40_000_000L))
         assertEquals(0L,b.deltaWakeDeadline(until,until,40_000_000L))
         assertEquals(0L,b.deltaWakeDeadline(until,until+1,40_000_000L))
