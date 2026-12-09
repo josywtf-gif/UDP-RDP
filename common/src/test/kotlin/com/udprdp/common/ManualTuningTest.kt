@@ -4,6 +4,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ManualTuningTest {
+    @Test fun customProfileKeysIsolateAllResolutionFpsPairs() {
+        val profiles=StreamResolution.entries.flatMap { res ->
+            StreamQualityPreset.streamFps.indices.map { ManualTuning.profile(res.ordinal,it) }
+        }
+        assertEquals(8,profiles.size)
+        assertEquals(8,profiles.map { it.key("custom_tv_pacer_wait_ms") }.toSet().size)
+        val settings=listOf("bitrate_v3","codec","custom_tv_pacer_wait_ms","custom_encoder_rate","custom_large_delta_mbps","low")
+        val stored=mutableMapOf<String,Int>()
+        profiles.forEachIndexed { index,profile ->
+            assertEquals(profile,ManualTuning.profile(profile.resolutionIndex,profile.fpsIndex))
+            settings.forEach { stored[profile.key(it)]=index+1 }
+        }
+        val reset=ManualTuning.profile(StreamResolution.HD.ordinal,0)
+        settings.forEach { stored[reset.key(it)]=0 }
+        profiles.forEachIndexed { index,profile ->
+            settings.forEach { assertEquals(if(profile==reset)0 else index+1,stored.getValue(profile.key(it))) }
+        }
+        assertEquals(30,reset.fps)
+        assertEquals(StreamResolution.HD,reset.resolution)
+        assertFalse(ManualTuning.isProfileSetting("resolution"))
+        assertFalse(ManualTuning.isProfileSetting("fps"))
+        settings.forEach { assertTrue(ManualTuning.isProfileSetting(it)) }
+        assertEquals(60,ManualTuning.profile(StreamResolution.FULL_HD.ordinal,99).fps)
+    }
     @Test fun presetsAlwaysUseExistingAutomaticPolicies() {
         for(value in listOf(-1,0,15,24,60,70,90,120)) {
             assertEquals(0,ManualTuning.forPreset(false,value))

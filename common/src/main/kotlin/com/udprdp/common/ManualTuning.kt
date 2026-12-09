@@ -2,6 +2,16 @@ package com.udprdp.common
 
 /** Explicit custom-only overrides. Zero retains the existing device/profile policy. */
 object ManualTuning {
+    /** Stable preference namespace: only the requested resolution and FPS select it. */
+    data class Profile(val resolution:StreamResolution,val fps:Int) {
+        val resolutionIndex:Int get()=resolution.ordinal
+        val fpsIndex:Int get()=StreamQualityPreset.streamFps.indexOf(fps)
+        fun key(setting:String):String="custom_profile_v1_${resolution.name}_${fps}_$setting"
+    }
+    fun profile(resolutionIndex:Int,fpsIndex:Int):Profile = Profile(
+        StreamResolution.entries[resolutionIndex.coerceIn(0,StreamResolution.entries.lastIndex)],
+        StreamQualityPreset.streamFps[StreamQualityPreset.normalizeFpsIndex(fpsIndex)])
+    fun isProfileSetting(id:String):Boolean=id!="resolution" && id!="fps"
     val rates=(60..120).toList()
     val audioTargets=(15..40).toList()
     val deltaPacingRates=(12..120).toList()

@@ -114,10 +114,12 @@ class MainActivity: Activity() {
     private lateinit var tvPacerWait: SeekBar
     private data class TuningBinding(val requested:()->Int,val refresh:()->Unit)
     private val tuningBindings=mutableMapOf<SeekBar,TuningBinding>()
-    private data class CustomSetting(val defaultValue:()->Int,val applyValue:(Int)->Unit) {
+    private data class CustomSetting(val id:String,val defaultValue:()->Int,val readValue:()->Int,val applyValue:(Int)->Unit) {
         fun reset()=applyValue(defaultValue())
     }
     private val customSettings=linkedMapOf<View,CustomSetting>()
+    private var activeCustomProfile:ManualTuning.Profile?=null
+    private var loadingCustomProfile=false
     private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
@@ -320,19 +322,62 @@ class MainActivity: Activity() {
         if(index==StreamQualityPreset.entries.size)closeSections(customBody)
         if(selectedPreset==StreamQualityPreset.entries.size)rememberCustom()
         selectedPreset=index
+        activeCustomProfile=null
         if(index in StreamQualityPreset.entries.indices)applyPreset(StreamQualityPreset.entries[index])
-        else {
-            resolution.setSelection(prefs.getInt("custom_resolution",resolution.selectedItemPosition).coerceIn(0,StreamResolution.entries.lastIndex))
-            fps.setSelection(StreamQualityPreset.normalizeFpsIndex(prefs.getInt("custom_fps",fps.selectedItemPosition)))
-            bitrate.progress=prefs.getInt("custom_mbps",bitrate.progress+2).coerceIn(2,50)-2
-        }
+        else restoreCustomSelection()
         refreshSummary()
         renderPresets(anchor)
         save()
     }
+    private fun currentCustomProfile()=ManualTuning.profile(resolution.selectedItemPosition,fps.selectedItemPosition)
+    private fun rememberedCustomProfile()=ManualTuning.profile(
+        prefs.getInt("custom_resolution",resolution.selectedItemPosition),
+        prefs.getInt("custom_fps",fps.selectedItemPosition))
+    private fun restoreCustomSelection() {
+        val profile=rememberedCustomProfile()
+        loadingCustomProfile=true
+        try {
+            resolution.setSelection(profile.resolutionIndex)
+            fps.setSelection(profile.fpsIndex)
+        } finally { loadingCustomProfile=false }
+        syncCustomProfile()
+    }
+    private fun storeCustomProfile(profile:ManualTuning.Profile,legacyBitrate:Int?=null) {
+        val edit=prefs.edit()
+        customSettings.values.forEach { setting ->
+            val value=if(setting.id=="bitrate_v3" && legacyBitrate!=null)legacyBitrate else setting.readValue()
+            edit.putInt(profile.key(setting.id),value)
+            if(setting.id=="bitrate_v3")edit.putInt("custom_mbps",value)
+        }
+        edit.putInt("custom_resolution",profile.resolutionIndex).putInt("custom_fps",profile.fpsIndex).apply()
+    }
+    private fun initializeCustomProfiles() {
+        // Before the old shared controls are restored, migrate them into exactly
+        // one remembered pair. Unvisited pairs use the normal reset policy.
+        if(prefs.getBoolean("custom_profiles_v1",false))return
+        if(selectedPreset==StreamQualityPreset.entries.size)storeCustomProfile(currentCustomProfile())
+        else if(prefs.contains("custom_resolution") && prefs.contains("custom_fps")) {
+            val profile=rememberedCustomProfile()
+            storeCustomProfile(profile,prefs.getInt("custom_mbps",StreamQualityPreset.forResolution(profile.resolution).mbps).coerceIn(2,50))
+        }
+        prefs.edit().putBoolean("custom_profiles_v1",true).apply()
+    }
+    private fun syncCustomProfile() {
+        val next=currentCustomProfile()
+        if(activeCustomProfile==next)return
+        activeCustomProfile?.let { storeCustomProfile(it) }
+        loadingCustomProfile=true
+        try {
+            customSettings.values.forEach { setting ->
+                setting.applyValue(prefs.getInt(next.key(setting.id),setting.defaultValue()))
+            }
+            activeCustomProfile=next
+        } finally { loadingCustomProfile=false }
+    }
     private fun rememberCustom() {
-        prefs.edit().putInt("custom_resolution",resolution.selectedItemPosition)
-            .putInt("custom_fps",fps.selectedItemPosition).putInt("custom_mbps",bitrate.progress+2).apply()
+        if(loadingCustomProfile || selectedPreset!=StreamQualityPreset.entries.size)return
+        syncCustomProfile()
+        activeCustomProfile?.let { storeCustomProfile(it) }
     }
     private fun renderPresets(anchor:View?=null) {
         presetBodies.forEachIndexed { index,_ ->
@@ -454,7 +499,7 @@ class MainActivity: Activity() {
         group.forEach { it.body.visibility=View.GONE }
     }
     private fun registerCustomSetting(root:LinearLayout,control:View,setting:CustomSetting) {
-        if(::customBody.isInitialized && sections[customBody]?.any { it.body===root }==true)
+        if(::customBody.isInitialized && sections[customBody]?.any { it.body===root }==true && ManualTuning.isProfileSetting(setting.id))
             customSettings[control]=setting
     }
     private fun effective(control:View,value:Int):Int =
@@ -466,7 +511,7 @@ class MainActivity: Activity() {
         StreamResolution.entries.getOrElse(resolution.selectedItemPosition){StreamResolution.FULL_HD}).mbps
     private fun tuningSlider(root:LinearLayout,title:String,kind:String,id:String,values:List<Int>,initial:Int=0,
         format:(Int)->String,description:String,resetValue:()->Int={ManualTuning.AUTO},
-        stepReference:()->Int={values.first { it>0 }},changed:()->Unit={},
+        stepReference:()->Int={values.first { it>0 }},changed:()->Unit={refreshSummary()},
         manualEnabled:()->Boolean={true},estimatedDefault:Boolean=false):SeekBar {
         // All six numerical settings use the same framed card as other settings.
         val card=settingCard()
@@ -515,10 +560,10 @@ class MainActivity: Activity() {
             if(Build.VERSION.SDK_INT>=30)control.stateDescription=value.text
             updating=false
         }
-        fun setValue(next:Int) {
-            if(next !in values)return
+        fun setValue(value:Int) {
+            val next=value.takeIf { it in values } ?: resetValue()
             requested=next
-            prefs.edit().putInt(id,next).apply()
+            if(!loadingCustomProfile)prefs.edit().putInt(id,next).apply()
             refreshValue()
             changed()
         }
@@ -543,7 +588,7 @@ class MainActivity: Activity() {
             background=if(reset)shape(Color.rgb(42,56,48),24) else shape(Color.TRANSPARENT,24,controlOutline)
             foreground=pressOverlay(24)
         }
-        val setting=CustomSetting(resetValue,::setValue)
+        val setting=CustomSetting(id,resetValue,{requested},::setValue)
         registerCustomSetting(root,control,setting)
         val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title,reset=true,action=setting::reset)
         heading.addView(reset,LinearLayout.LayoutParams(dp(38),dp(38)).apply { leftMargin=dp(6) })
@@ -642,8 +687,8 @@ class MainActivity: Activity() {
             }
             override fun onNothingSelected(parent: AdapterView<*>?) { refreshSummary() }
         }
-        registerCustomSetting(root,field,CustomSetting({ default.coerceIn(0,values.lastIndex.coerceAtLeast(0)) }) {
-            if(values.isNotEmpty())field.setSelection(it)
+        registerCustomSetting(root,field,CustomSetting(id,{ default.coerceIn(0,values.lastIndex.coerceAtLeast(0)) },{field.selectedItemPosition}) {
+            if(values.isNotEmpty())field.setSelection(it.coerceIn(0,values.lastIndex))
         })
         return field
     }
@@ -671,9 +716,6 @@ class MainActivity: Activity() {
                 addState(intArrayOf(),switchShape(Color.rgb(68,76,72),52,28))
             }
         }
-        if(manualMode)control.setOnCheckedChangeListener { _,checked ->
-            prefs.edit().putInt(id,if(checked)ManualTuning.AUTO else ManualTuning.OFF).apply()
-        }
         row.addView(control,LinearLayout.LayoutParams(-2,-2).apply { leftMargin=dp(8) })
         clickableCard(item,16) { if(control.isEnabled)control.performClick() }
         mirrorControlPress(item,control)
@@ -691,7 +733,11 @@ class MainActivity: Activity() {
             if(id!="fit_display_resolution_v1")item.full(label(note,12f,mutedColor).apply { gravity=Gravity.CENTER })
         }
         root.full(item);root.space(8)
-        registerCustomSetting(root,control,CustomSetting({ if(default)1 else 0 }) { control.isChecked=it!=0 })
+        registerCustomSetting(root,control,CustomSetting(id,{ if(default)1 else 0 },{if(control.isChecked)1 else 0}) { control.isChecked=it!=0 })
+        if(control in customSettings)control.setOnCheckedChangeListener { _,checked ->
+            if(manualMode && !loadingCustomProfile)prefs.edit().putInt(id,if(checked)ManualTuning.AUTO else ManualTuning.OFF).apply()
+            refreshSummary()
+        }
         return control
     }
     private fun settingInfo(id:String):Pair<String,String> = when(id) {
@@ -1008,7 +1054,10 @@ class MainActivity: Activity() {
         videoQos = toggle(network, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
         val experimental=section(options,"Экспериментально","Тонкая настройка кодера, кадров, сети и звука")
         tvWifi=toggle(experimental,"Wi-Fi High Performance","tv_wifi_high",false)
-        tvWifi.setOnCheckedChangeListener { _,checked -> prefs.edit().putBoolean("tv_wifi_high",checked).apply() }
+        tvWifi.setOnCheckedChangeListener { _,checked ->
+            if(!loadingCustomProfile)prefs.edit().putBoolean("tv_wifi_high",checked).apply()
+            refreshSummary()
+        }
         val rateValues=listOf(ManualTuning.AUTO)+ManualTuning.rates
         fun rateLabel(value:Int)="$value FPS"
         val previousRate=if(prefs.getBoolean("encoder_headroom_v71",false))120 else 0
@@ -1043,20 +1092,19 @@ class MainActivity: Activity() {
         audioTarget=tuningSlider(experimental,"Цель аудиобуфера","audio","custom_audio_target",listOf(0)+ManualTuning.audioTargets,
             format={ "$it мс" },
             description="Минимальная цель аудиобуфера. Меньше — ниже задержка, риск треска; больше — устойчивее звук. Адаптация до 40 мс с учётом AudioTrack.",stepReference={AudioPlayoutBudget.MIN_TARGET/48})
-        // Automatic marker follows the selected mode and relevant switches.
-        listOf(low,realtime,tvLow,tvBalanced).forEach { control ->
-            control.setOnCheckedChangeListener { _,_ -> refreshSummary() }
-        }
         options.addView(button("Сбросить настройки") {
             if(!canChangeConnection() || fitPermissionStage!=0) {
                 Toast.makeText(this,"Сначала завершите трансляцию",Toast.LENGTH_SHORT).show()
             } else AlertDialog.Builder(this)
-                .setTitle("Сбросить свои параметры?")
-                .setMessage("Все параметры этого меню вернутся к значениям по умолчанию. Общие настройки и способ подключения сохранятся.")
+                .setTitle("Сбросить настройки профиля?")
+                .setMessage("Настройки выбранного разрешения и FPS вернутся к значениям по умолчанию. Разрешение, FPS, другие профили и общие настройки сохранятся.")
                 .setNegativeButton("Отмена",null)
                 .setPositiveButton("Сбросить") { _,_ ->
                     if(canChangeConnection() && fitPermissionStage==0 && selectedPreset==StreamQualityPreset.entries.size) {
-                        customSettings.values.forEach { it.reset() }
+                        syncCustomProfile()
+                        loadingCustomProfile=true
+                        try { customSettings.values.forEach { it.reset() } }
+                        finally { loadingCustomProfile=false }
                         refreshSummary()
                         save()
                     }
@@ -1102,6 +1150,8 @@ class MainActivity: Activity() {
 
         val matching=selectedProfile()
         selectedPreset=if(prefs.getBoolean("custom_preset_selected",false) || matching<0)StreamQualityPreset.entries.size else matching
+        initializeCustomProfiles()
+        if(selectedPreset==StreamQualityPreset.entries.size)restoreCustomSelection()
         renderPresets()
         setContentView(screen)
         screen.requestApplyInsets()
@@ -1177,10 +1227,12 @@ class MainActivity: Activity() {
         }
     }
     private fun refreshSummary() {
+        if(loadingCustomProfile)return
         val fit=::fitDisplay.isInitialized && fitDisplay.isChecked
         qualityResolutionLabel?.text=if(fit)"до 1440p" else "Родное"
         if (!::customSummary.isInitialized || !::codec.isInitialized || !::resolution.isInitialized ||
             !::fps.isInitialized || !::bitrate.isInitialized || !::transport.isInitialized) return
+        rememberCustom()
         val selected=StreamResolution.entries.getOrNull(resolution.selectedItemPosition)
         val res=if(fit && selected!=null)DisplayFitProfile.fromShortEdge(selected.shortEdge).let { (if(selected.shortEdge==0 || selected.shortEdge==1440)"до " else "")+"${it.width}×${it.height}" } else selected?.label ?: "—"
         val rate = fps.selectedItem?.toString() ?: "—"
