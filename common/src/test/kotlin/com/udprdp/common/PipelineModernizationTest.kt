@@ -79,6 +79,39 @@ class PipelineModernizationTest {
             assertEquals(180_000_000L,b.recoveryWindowNs)
         }
     }
+    @Test fun expiredLargeDeltaWindowDrainsOnlyOriginalHealthyPrefix(){
+        val b=PipelineBudget(60)
+        val until=1_180_000_000L
+        val now=1_230_000_000L
+        val originalHead=now-96_479_000L // beta.269 reset at 398.056s
+        assertTrue(b.continuesDeltaDrain(true,until,now,originalHead,true))
+        assertTrue(b.continuesDeltaDrain(true,until,now,now-120_000_000L,true))
+        assertFalse(b.continuesDeltaDrain(true,until,now,now-120_000_001L,true))
+        assertFalse(b.continuesDeltaDrain(true,until,now,until,true))
+        assertFalse(b.continuesDeltaDrain(true,until,now,until+1,true))
+        assertFalse(b.continuesDeltaDrain(true,until,now,null,true))
+        assertFalse(b.continuesDeltaDrain(true,until,now,originalHead,false))
+        assertFalse(b.continuesDeltaDrain(false,until,now,originalHead,true))
+        assertFalse(b.continuesDeltaDrain(true,until,until-1,originalHead,true))
+        assertFalse(PipelineBudget(30).continuesDeltaDrain(true,until,now,originalHead,true))
+        data class Au(val queuedNs:Long,val recovery:Boolean)
+        val q=OrderedPreparationQueue<Au>(b.recoveryQueueCapacity){}
+        for(i in 0..5)assertTrue(q.offer(Au(originalHead+i*1_000_000L,true)))
+        for(i in 0..1) {
+            val head=q.peek()!!
+            assertTrue(b.continuesDeltaDrain(true,until,now,head.queuedNs,head.recovery))
+            assertTrue(q.offerWithin(Au(now+i,true),b.recoveryQueueCapacity))
+        }
+        assertFalse(q.offerWithin(Au(now+2,true),b.recoveryQueueCapacity))
+        repeat(6){q.poll(0,java.util.concurrent.TimeUnit.MILLISECONDS)}
+        val tail=q.peek()!!
+        assertFalse(b.continuesDeltaDrain(true,until,now+1,tail.queuedNs,tail.recovery))
+        assertEquals(120_000_000L,b.recoverySendAgeLimit(false,true))
+        assertEquals(90000,b.nativeSendBudgetUs(false,true,0,128*1024))
+        assertEquals(0,b.nativeSendBudgetUs(false,true,120_000_000L,128*1024))
+        assertEquals(180_000_000L,b.recoveryWindowNs)
+        assertEquals(8,b.recoveryQueueCapacity)
+    }
     @Test fun softRttHintDoesNotDelayLargeRecoveryKeyButCongestionStillWins(){
         for(fps in listOf(30,60)) for(congested in listOf(false,true))
             for(smooth in listOf(false,true)) for(recovery in listOf(false,true))

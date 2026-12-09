@@ -472,3 +472,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## BETA268-P0-P1 — WAITING_FOR_TEST (09.12.2026)
 
 - Согласованный пакет P0/P1.1–P1.4 в beta: исправление последовательных IDR, дедлайн и pacing больших AU, проверка качества TEST20. См. BETA268-P0-P1 в changelog. Не считать завершение теста PASS; CI и физическая приёмка отдельно. Стабильный канал не изменять.
+
+
+## LARGE-DELTA-DRAIN-001 — WAITING_FOR_TEST (09.12.2026)
+
+- User-approved local UDP60 correction after beta.269 gaming log: bounded drain of original LargeDeltaWindow FIFO prefix after timer expiry, without renewing timer or increasing physical capacity/per-AU deadlines. See changelog. CI and matched gaming validation required; do not promote stable or start unrelated optimization on this evidence alone.
