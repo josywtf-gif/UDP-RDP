@@ -130,7 +130,7 @@ class Updater(private val activity: Activity, private val asset: String) {
         val content=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL }
         val scroll=ScrollView(activity).apply {
             isVerticalScrollBarEnabled=false
-            addView(content,ScrollView.LayoutParams(-1,-2))
+            addView(content,FrameLayout.LayoutParams(-1,-2))
         }
         panel.addView(scroll,LinearLayout.LayoutParams(-1,-2))
         content.addView(ImageView(activity).apply {

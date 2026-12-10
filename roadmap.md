@@ -554,3 +554,9 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 - Base beta `295750abb74cbc3744e67e40f83f06a4af0efe6b`, CI 48365491570 completed success. User requests SCM-style About dialog and inline update capsule, preserving UDP-RDP colors. Shared existing Updater now owns one dialog for sender/receiver; remove separate update shortcuts, retain beta switch, version, contacts, existing release selection, APK size/package/version/signature checks and permission flow. Use SCM enter/exit animation timings, existing green/gray palette, optional API31+ system blur, scrollable content and DPAD focus. Preserve cancellation; no new dependencies or permanent workers; no streaming, codec, Wi-Fi, ADB USB, 30/60 or stable-channel changes.
 - New CI and device UI/update tests pending; verify open/close/back, landscape, TV DPAD, beta switch, no-update, download/cancel/reopen/install and permission flow, Wi-Fi/USB smoke. Revert ABOUT-UPDATE-UI-001 if regression. Previous transport acceptance remains open.
+
+
+## 2026-12-10 — ABOUT-UPDATE-UI-001-FIX1 — WAITING_FOR_TEST
+
+- Base `2f400b28ab8507761d33441126b8a9ec9f757466`: CI [48499246188](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48499246188) FAIL at :common:compileReleaseKotlin, Updater.kt:133 unresolved ScrollView.LayoutParams. Native FEC/transport, Opus and retention tests passed; unified APK and Kotlin tests not confirmed.
+- Fix only the layout parameter type to FrameLayout.LayoutParams (ScrollView inherits FrameLayout). No behavior, palette, animation, updater policy, streaming or dependency changes. Repeat existing CI and device checks; new CI pending. No stable promotion.
