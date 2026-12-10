@@ -114,7 +114,7 @@ class Updater(private val activity: Activity, private val asset: String) {
         val panel=LinearLayout(activity).apply {
             orientation=LinearLayout.VERTICAL
             background=Ui.shape(activity,Ui.cardFill,24,Ui.outline)
-            setPadding(dp(18),dp(18),dp(18),dp(16))
+            setPadding(dp(18),dp(16),dp(18),dp(16))
         }
         fun gap(parent:LinearLayout,n:Int) { parent.addView(View(activity),LinearLayout.LayoutParams(1,dp(n))) }
         fun button(label:String,primary:Boolean=false,action:()->Unit)=Button(activity).apply {
@@ -126,7 +126,7 @@ class Updater(private val activity: Activity, private val asset: String) {
             if(bold)typeface=android.graphics.Typeface.DEFAULT_BOLD
         }
         panel.addView(Ui.text(activity,"О программе",22f).apply { typeface=android.graphics.Typeface.DEFAULT_BOLD })
-        gap(panel,10)
+        gap(panel,6)
         val content=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL }
         val scroll=ScrollView(activity).apply {
             isVerticalScrollBarEnabled=false
@@ -136,21 +136,17 @@ class Updater(private val activity: Activity, private val asset: String) {
         content.addView(ImageView(activity).apply {
             setImageDrawable(activity.applicationInfo.loadIcon(activity.packageManager))
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        },LinearLayout.LayoutParams(dp(76),dp(76)))
-        content.addView(centered("UDP-RDP",28f,true))
+        },LinearLayout.LayoutParams(dp(64),dp(64)))
+        content.addView(centered("UDP-RDP",26f,true))
         val version=aboutVersion(activity).apply {
             background=Ui.shape(activity,Ui.field,18,Ui.outline)
             setPadding(dp(12),dp(4),dp(12),dp(4))
         }
         content.addView(version,LinearLayout.LayoutParams(-1,-2))
-        gap(content,8)
-        content.addView(centered("Разработал josywtf",16f,true))
-        content.addView(centered("Локальная трансляция экрана",13f).apply { setTextColor(Ui.muted) })
-        gap(content,8)
+        gap(content,6)
         channel=channelSwitch(activity) { reset() }
         content.addView(channel!!,LinearLayout.LayoutParams(-1,-2))
-        content.addView(Ui.text(activity,"При выключении — только стабильные обновления. Установленная бета не понижается.",12f).apply { setTextColor(Ui.muted) })
-        gap(content,10)
+        gap(content,8)
         val box=FrameLayout(activity).apply {
             background=Ui.shape(activity,Ui.accent,24)
             foreground=Ui.pressOverlay(activity,24)
@@ -186,17 +182,15 @@ class Updater(private val activity: Activity, private val asset: String) {
         gap(content,8)
         content.addView(LinearLayout(activity).apply {
             orientation=LinearLayout.HORIZONTAL
-            addView(button("4PDA") { openLink("https://4pda.to/forum/index.php?showuser=11268484") },
-                LinearLayout.LayoutParams(0,-2,1f).apply { rightMargin=dp(4) })
-            addView(button("GitHub") { openLink("https://github.com/"+UpdateChannel.REPOSITORY) },
-                LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(4) })
+            addView(Ui.iconButton(activity,R.drawable.ui_4pda,"4PDA") { openLink("https://4pda.to/forum/index.php?showuser=11268484") },
+                LinearLayout.LayoutParams(0,dp(48),1f).apply { rightMargin=dp(4) })
+            addView(Ui.iconButton(activity,R.drawable.ui_github,"GitHub") { openLink("https://github.com/"+UpdateChannel.REPOSITORY) },
+                LinearLayout.LayoutParams(0,dp(48),1f).apply { leftMargin=dp(4);rightMargin=dp(4) })
+            addView(Ui.iconButton(activity,R.drawable.ui_telegram,"Telegram") { openLink("http://t.me/josywtf") },
+                LinearLayout.LayoutParams(0,dp(48),1f).apply { leftMargin=dp(4) })
         },LinearLayout.LayoutParams(-1,-2))
-        gap(content,8)
-        content.addView(button("Telegram") { openLink("http://t.me/josywtf") },LinearLayout.LayoutParams(-1,-2))
-        gap(panel,12)
-        val close=button("Закрыть") { dialog.dismiss() }
-        panel.addView(close,LinearLayout.LayoutParams(-1,-2))
         dialog.setContentView(panel)
+        dialog.setCancelable(true)
         dialog.setCanceledOnTouchOutside(true)
         dialog.setOnDismissListener {
             if(aboutDialog===dialog) {
@@ -223,7 +217,7 @@ class Updater(private val activity: Activity, private val asset: String) {
         }
         dialog.show()
         dialog.window?.setLayout(width,height)
-        close.requestFocus()
+        box.requestFocus()
     }
     fun destroy() {
         cancelDownload?.set(true)

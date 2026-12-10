@@ -560,3 +560,9 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 - Base `2f400b28ab8507761d33441126b8a9ec9f757466`: CI [48499246188](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48499246188) FAIL at :common:compileReleaseKotlin, Updater.kt:133 unresolved ScrollView.LayoutParams. Native FEC/transport, Opus and retention tests passed; unified APK and Kotlin tests not confirmed.
 - Fix only the layout parameter type to FrameLayout.LayoutParams (ScrollView inherits FrameLayout). No behavior, palette, animation, updater policy, streaming or dependency changes. Repeat existing CI and device checks; new CI pending. No stable promotion.
+
+
+## 2026-12-10 — ABOUT-COMPACT-002 — WAITING_FOR_TEST
+
+- Base beta `47a27fab03fc11ff7f3a210c8016d90530ff469e`, CI [48500098941](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48500098941) completed success; user screenshot beta.284 confirms dialog renders on phone. User requests compact About: remove author, description, beta explanation and Close button; retain outside tap and Back dismissal. Use three monochrome vector shortcuts in one row (4PDA stylized 4, GitHub, Telegram), reuse Ui.iconButton including accessibility descriptions and TV focus state; focus update capsule initially. Slightly reduce icon size and spacing; existing green/gray colors, window animation, blur, beta selection, update and cancellation logic unchanged. No dependencies or transport edits.
+- New CI pending; verify phone and TV compact layout, landscape scroll, DPAD navigation, all three links and Back/outside dismissal; prior updater/transport device checks remain open. No stable promotion.
