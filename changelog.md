@@ -829,3 +829,9 @@
 
 - Base beta `47a27fab03fc11ff7f3a210c8016d90530ff469e`, CI [48500098941](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48500098941) completed success; user screenshot beta.284 confirms dialog renders on phone. User requests compact About: remove author, description, beta explanation and Close button; retain outside tap and Back dismissal. Use three monochrome vector shortcuts in one row (4PDA stylized 4, GitHub, Telegram), reuse Ui.iconButton including accessibility descriptions and TV focus state; focus update capsule initially. Slightly reduce icon size and spacing; existing green/gray colors, window animation, blur, beta selection, update and cancellation logic unchanged. No dependencies or transport edits.
 - New CI pending; verify phone and TV compact layout, landscape scroll, DPAD navigation, all three links and Back/outside dismissal; prior updater/transport device checks remain open. No stable promotion.
+
+
+## 2026-12-10 — ABOUT-NO-CANCEL-003 — WAITING_FOR_TEST
+
+- Base beta `6df210fa2ae97d159b3ddbcf4fe7954a02fdb5a7`, CI [48511536063](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48511536063) completed success. User requests removing the visible Cancel download button. Delete its view, refresh/dismiss bindings and now-unused local button factory; preserve progress capsule and dialog size, outside tap/Back dismissal and existing download/install policy. While the Activity remains alive, dismissing About does not cancel download; reopening restores current progress. Retain existing lifecycle cancellation in destroy(), APK validation and partial-file cleanup. No dependencies, palette, animation, transport, or stable-channel changes.
+- New CI pending; device test: start download, confirm no extra button or resize, dismiss/reopen About, verify progress and explicit Install state, plus existing error and lifecycle cleanup checks. Previous device acceptance remains open.

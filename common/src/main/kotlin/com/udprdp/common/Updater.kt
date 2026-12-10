@@ -66,7 +66,6 @@ class Updater(private val activity: Activity, private val asset: String) {
     private var updateText:TextView?=null
     private var progress:ProgressBar?=null
     private var channel:Switch?=null
-    private var cancelButton:Button?=null
     private var displayedPhase:Phase?=null
     private fun dp(n:Int)=Ui.dp(activity,n)
     private fun refresh() {
@@ -95,8 +94,6 @@ class Updater(private val activity: Activity, private val asset: String) {
         // Keep focus on the capsule for TV users; busy presses are ignored.
         box.alpha=if(phase==Phase.CHECKING).8f else 1f
         channel?.isEnabled=phase!=Phase.CHECKING && !loading
-        cancelButton?.visibility=if(loading)View.VISIBLE else View.GONE
-        cancelButton?.isEnabled=cancelDownload?.get()!=true
     }
     private fun reset() {
         phase=Phase.IDLE;candidate=null;percent=0;pending=false;refresh()
@@ -117,10 +114,6 @@ class Updater(private val activity: Activity, private val asset: String) {
             setPadding(dp(18),dp(16),dp(18),dp(16))
         }
         fun gap(parent:LinearLayout,n:Int) { parent.addView(View(activity),LinearLayout.LayoutParams(1,dp(n))) }
-        fun button(label:String,primary:Boolean=false,action:()->Unit)=Button(activity).apply {
-            text=label;Ui.styleButton(activity,this,primary);isFocusable=true
-            setOnClickListener { action() }
-        }
         fun centered(label:String,size:Float,bold:Boolean=false)=Ui.text(activity,label,size).apply {
             gravity=Gravity.CENTER
             if(bold)typeface=android.graphics.Typeface.DEFAULT_BOLD
@@ -177,8 +170,6 @@ class Updater(private val activity: Activity, private val asset: String) {
         }
         content.addView(box,LinearLayout.LayoutParams(-1,dp(50)))
         capsule=box;progress=bar;updateText=title
-        cancelButton=button("Отменить загрузку") { cancelDownload?.set(true);refresh() }
-        content.addView(cancelButton!!,LinearLayout.LayoutParams(-1,-2))
         gap(content,8)
         content.addView(LinearLayout(activity).apply {
             orientation=LinearLayout.HORIZONTAL
@@ -195,7 +186,7 @@ class Updater(private val activity: Activity, private val asset: String) {
         dialog.setOnDismissListener {
             if(aboutDialog===dialog) {
                 aboutDialog=null;capsule=null;updateText=null;progress=null
-                channel=null;cancelButton=null;displayedPhase=null
+                channel=null;displayedPhase=null
             }
         }
         aboutDialog=dialog;refresh()
