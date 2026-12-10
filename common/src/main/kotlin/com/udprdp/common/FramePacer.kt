@@ -6,7 +6,7 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
     companion object {
         const val AUTO_WAIT_MS=0
         const val DEFAULT_WAIT_MS=17
-        const val USB_DEFAULT_WAIT_MS=15
+        const val USB_DEFAULT_WAIT_MS=12
         const val MAX_WAIT_MS=30
 
         // Zero or invalid values select the historical session-specific policy.
@@ -14,8 +14,8 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
         fun resolveWaitMs(requested:Int,fps:Int,gamingPace:Boolean,usb:Boolean=false):Int =
             normalizeWaitMs(requested).takeIf { it!=AUTO_WAIT_MS } ?: run {
                 val tuning=FixedFpsPolicy.forFps(fps)?.presentation
-                if(gamingPace && fps==60)tuning?.gamingWaitMs ?: 14
-                else if(usb)tuning?.usbWaitMs ?: USB_DEFAULT_WAIT_MS
+                if(usb)tuning?.usbWaitMs ?: USB_DEFAULT_WAIT_MS
+                else if(gamingPace && fps==60)tuning?.gamingWaitMs ?: 14
                 else if(gamingPace)tuning?.gamingWaitMs ?: DEFAULT_WAIT_MS
                 else tuning?.defaultWaitMs ?: DEFAULT_WAIT_MS
             }

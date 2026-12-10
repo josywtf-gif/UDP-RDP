@@ -11,7 +11,7 @@ class FixedFpsPolicyTest {
         assertNull(FixedFpsPolicy.forFps(90))
         for(fps in listOf(24,30,60,90,120)) {
             val period=1_000_000_000L/fps
-            for(waitMs in listOf(14,15,17,30)) {
+            for(waitMs in listOf(12,14,15,17,30)) {
                 val budget=PipelineBudget(fps,waitMs*1_000_000L)
                 assertEquals((period*2).coerceIn(20_000_000L,45_000_000L),budget.sendQueueNs)
                 assertEquals((period*4).coerceIn(40_000_000L,120_000_000L),budget.keyQueueNs)
@@ -28,8 +28,8 @@ class FixedFpsPolicyTest {
                     assertEquals(expected,budget.pacingBudget(age,local))
                 }
             }
-            for(gaming in listOf(false,true))for(usb in listOf(false,true))for(request in listOf(0,15,30,31)) {
-                val expected=if(request in 1..30)request else if(gaming&&fps==60)14 else if(usb)15 else 17
+            for(gaming in listOf(false,true))for(usb in listOf(false,true))for(request in listOf(0,12,15,30,31)) {
+                val expected=if(request in 1..30)request else if(usb)12 else if(gaming&&fps==60)14 else 17
                 assertEquals(expected,FramePacer.resolveWaitMs(request,fps,gaming,usb))
             }
             assertEquals(if(fps==60)70f else fps+1f,VideoMode("video/avc",1920,1080,fps).encoderMaxFps,0f)

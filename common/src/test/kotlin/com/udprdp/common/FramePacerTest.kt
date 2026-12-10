@@ -2,9 +2,9 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class FramePacerTest {
-    @Test fun sessionCapDefaultsPreserveOldPolicyAndCustomIsBounded() {
+    @Test fun usbDefaultIs12WifiDefaultsUnchangedAndCustomIsBounded() {
         for(fps in listOf(30,60,90,120))for(gaming in listOf(false,true))for(usb in listOf(false,true)) {
-            val expected=if(gaming && fps==60)14 else if(usb)15 else 17
+            val expected=if(usb)12 else if(gaming && fps==60)14 else 17
             for(value in listOf(Int.MIN_VALUE,-1,0,31,Int.MAX_VALUE))
                 assertEquals(expected,FramePacer.resolveWaitMs(value,fps,gaming,usb))
             for(value in 1..30)assertEquals(value,FramePacer.resolveWaitMs(value,fps,gaming,usb))
