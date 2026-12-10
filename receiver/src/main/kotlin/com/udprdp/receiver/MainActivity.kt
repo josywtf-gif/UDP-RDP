@@ -337,12 +337,10 @@ class MainActivity:Activity() {
             setTextColor(Ui.muted);setPadding(0,Ui.dp(this@MainActivity,3),0,0)
         })
         header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
-        val update=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_refresh,"Проверить обновления") { updater.check() }
-        header.addView(update,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))
-        if(AppModeNavigation.isUnified(this)) {
-            val settings=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки") { showRoleSettings() }
-            header.addView(settings,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)).apply { leftMargin=Ui.dp(this@MainActivity,8) })
+        val settings=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки") {
+            if(AppModeNavigation.isUnified(this))showRoleSettings() else updater.showAbout()
         }
+        header.addView(settings,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))
         page.addView(header,LinearLayout.LayoutParams(-1,-2))
         val center=FrameLayout(this)
         val card=LinearLayout(this).apply {
@@ -380,12 +378,12 @@ class MainActivity:Activity() {
         setContentView(root)
         homeAmbient.setAnimating(homeResumed && session==null && ValueAnimator.areAnimatorsEnabled())
         updateBeaconPulse()
-        update.requestFocus()
+        settings.requestFocus()
     }
     private fun showRoleSettings() {
         val settings=AlertDialog.Builder(this).setTitle("Настройки")
             .setMessage("Режим работы: Приём")
-            .setNeutralButton("О программе"){_,_->Updater.showAbout(this)}
+            .setNeutralButton("О программе"){_,_->updater.showAbout()}
             .setNegativeButton("Закрыть",null)
             .setPositiveButton("Сменить режим") { _,_->
                 AppModeNavigation.confirmSwitch(this,AppMode.SEND,
@@ -524,6 +522,7 @@ class MainActivity:Activity() {
     private val telemetryWorker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(4),
         { task -> Thread(task,"receiver-telemetry") },ThreadPoolExecutor.DiscardOldestPolicy())
     override fun onDestroy(){
+        updater.destroy()
         replyWorker.shutdownNow();telemetryWorker.shutdownNow()
         super.onDestroy()
     }

@@ -44,7 +44,6 @@ class MainActivity: Activity() {
     private var discoveryStarted=false
     private var lanBrowse=false
     private lateinit var updater: Updater
-    private var aboutDialog: Dialog? = null
     private lateinit var codec: Spinner
     private lateinit var transport: Spinner
     private lateinit var resolution: Spinner
@@ -818,64 +817,6 @@ class MainActivity: Activity() {
         }
     }
 
-    private fun showAboutDialog() {
-        if(isFinishing || isDestroyed || aboutDialog?.isShowing==true)return
-        val dialog=Dialog(this)
-        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        fun openLink(url:String) {
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(this,"Не найдено приложение для открытия ссылки",Toast.LENGTH_SHORT).show()
-            }
-        }
-        val content=stack().apply {
-            background=shape(Ui.panel,24,borderColor)
-            elevation=dp(18).toFloat()
-            setPadding(dp(20),dp(19),dp(20),dp(20))
-            full(label("О программе",22f,Color.WHITE,true))
-            space(12)
-            full(Updater.aboutVersion(this@MainActivity))
-            space(8)
-            full(Updater.channelSwitch(this@MainActivity))
-            full(label("При выключении — только стабильные обновления. Установленная бета не понижается.",12f,mutedColor))
-            space(12)
-            full(label("Разработал josywtf",15f,Color.WHITE,true))
-            space(14)
-            full(line().apply {
-                addView(button("4PDA") { openLink("https://4pda.to/forum/index.php?showuser=11268484") },
-                    LinearLayout.LayoutParams(0,-2,1f).apply { rightMargin=dp(4) })
-                addView(button("GitHub") { openLink("https://github.com/josywtf-gif/UDP-RDP") },
-                    LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(4) })
-            })
-            space(8)
-            full(button("Telegram") { openLink("http://t.me/josywtf") })
-            space(12)
-            full(button("Закрыть",true) { dialog.dismiss() })
-        }
-        // Keep space around the card for a soft elevation shadow, even on small displays.
-        val scroll=ScrollView(this).apply {
-            clipChildren=false
-            clipToPadding=false
-            isVerticalScrollBarEnabled=false
-            setPadding(dp(24),dp(24),dp(24),dp(24))
-            addView(content,FrameLayout.LayoutParams(-1,-2))
-        }
-        dialog.setContentView(scroll)
-        dialog.setCanceledOnTouchOutside(true)
-        dialog.setOnDismissListener { if(aboutDialog===dialog)aboutDialog=null }
-        aboutDialog=dialog
-        dialog.show()
-        dialog.window?.apply {
-            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setDimAmount(0.42f)
-            setLayout(minOf(dp(440),this@MainActivity.window.decorView.width.takeIf { it>0 }
-                ?: resources.displayMetrics.widthPixels),WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.CENTER)
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         updater = Updater(this, AppModeNavigation.APK_ASSET)
@@ -1113,9 +1054,7 @@ class MainActivity: Activity() {
             background=panelScrim(bottom=true)
             setPadding(dp(18),dp(8),dp(18),dp(16))
         }
-        footer.full(button("О программе") { showAboutDialog() })
-        footer.space(8)
-        footer.full(button("Проверить обновления",true) { updater.check() })
+        footer.full(button("О программе") { updater.showAbout() })
         // Keep the footer in the same measured column, outside the scroll viewport.
         // No overlay can cover the last setting or consume swipes over it.
         val settingsScroll=appOptions.parent as ElasticScrollView
@@ -1335,7 +1274,7 @@ class MainActivity: Activity() {
     override fun onStop() { discoveryStarted=false;UsbSenderBridge.activity(false);handler.removeCallbacks(refreshTask);syncDiscovery();found.clear();super.onStop() }
     override fun onPause() { foregroundPage=false;ambient.setAnimating(false);save(); super.onPause() }
     override fun onDestroy() {
-        aboutDialog?.dismiss();aboutDialog=null
+        updater.destroy()
         presetMotion.finish();connectionMotion.finish();sectionMotions.values.forEach { it.finish() }
         home.animate().cancel();appSettings.animate().cancel()
         if(isFinishing && !StreamService.running && !StreamService.cleaningUp && pendingUntil<=SystemClock.elapsedRealtime()) {
