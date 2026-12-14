@@ -23,7 +23,9 @@ class ModeLauncherActivity:Activity() {
     private var navigating=false
     private fun dp(value:Int)=Ui.dp(this,value)
     override fun onCreate(state:Bundle?) {
+        Ui.prepare(this)
         super.onCreate(state)
+        Ui.systemBars(this)
         val mode=AppModeNavigation.current(this)
         if(mode!=null){AppModeNavigation.open(this,mode);return}
         choosing=true
@@ -40,9 +42,9 @@ class ModeLauncherActivity:Activity() {
         center.addView(page,FrameLayout.LayoutParams(width,-2,Gravity.CENTER))
         fun heading(value:String,size:Float,color:Int,bold:Boolean=false)=Ui.text(this,value,size).apply {
             gravity=Gravity.CENTER;setTextColor(color)
-            if(bold)typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)
+            typeface=Ui.typography(bold)
         }
-        page.addView(heading("UDP-RDP",28f,Color.WHITE,true))
+        page.addView(heading("UDP-RDP",28f,Ui.foreground,true))
         page.addView(heading("Выберите режим работы",20f,Ui.mint,true))
         page.addView(heading("Как вы хотите использовать это устройство?",13f,Ui.muted))
         val send=modeCard(AppMode.SEND,R.drawable.mode_send,
@@ -73,7 +75,7 @@ class ModeLauncherActivity:Activity() {
             orientation=LinearLayout.VERTICAL
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             addView(Ui.text(this@ModeLauncherActivity,mode.label,19f).apply {
-                typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL);setPadding(0,0,0,0)
+                typeface=Ui.typography(true);setPadding(0,0,0,0)
             })
             addView(Ui.text(this@ModeLauncherActivity,description,13f).apply {
                 setTextColor(Ui.muted);setPadding(0,dp(4),0,0)

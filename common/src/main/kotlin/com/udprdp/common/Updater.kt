@@ -36,14 +36,14 @@ class Updater(private val activity: Activity, private val asset: String) {
             val shown=if(beta)version.substringBefore("-beta.")+" ("+version.substringAfter("-beta.")+")" else version
             addView(Ui.text(a,"Версия $shown",14f).apply{setTextColor(Ui.muted)},LinearLayout.LayoutParams(0,-2,1f))
             if(beta)addView(Ui.text(a,"beta",14f).apply{
-                setTextColor(Color.rgb(255,169,64))
-                typeface=android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(Ui.betaText)
+                typeface=Ui.typography(true)
                 contentDescription="Предупреждение: установлена бета-сборка"
                 setPadding(Ui.dp(a,8),0,0,0)
             })
         }
         fun channelSwitch(a:Activity,onChange:()->Unit)=Switch(a).apply {
-            text="Бета сборка";textSize=15f;setTextColor(Color.WHITE)
+            text="Бета сборка";textSize=15f;setTextColor(Ui.foreground)
             minHeight=Ui.dp(a,48);setPadding(Ui.dp(a,12),Ui.dp(a,4),Ui.dp(a,12),Ui.dp(a,4))
             background=Ui.itemBackground(a)
             thumbTintList=ColorStateList.valueOf(Color.WHITE)
@@ -116,9 +116,9 @@ class Updater(private val activity: Activity, private val asset: String) {
         fun gap(parent:LinearLayout,n:Int) { parent.addView(View(activity),LinearLayout.LayoutParams(1,dp(n))) }
         fun centered(label:String,size:Float,bold:Boolean=false)=Ui.text(activity,label,size).apply {
             gravity=Gravity.CENTER
-            if(bold)typeface=android.graphics.Typeface.DEFAULT_BOLD
+            if(bold)typeface=Ui.typography(true)
         }
-        panel.addView(Ui.text(activity,"О программе",22f).apply { typeface=android.graphics.Typeface.DEFAULT_BOLD })
+        panel.addView(Ui.text(activity,"О программе",22f).apply { typeface=Ui.typography(true) })
         gap(panel,6)
         val content=LinearLayout(activity).apply { orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER_HORIZONTAL }
         val scroll=ScrollView(activity).apply {
@@ -155,6 +155,7 @@ class Updater(private val activity: Activity, private val asset: String) {
         }
         box.addView(bar,FrameLayout.LayoutParams(-1,-1))
         val title=centered("",15f,true).apply {
+            setTextColor(Ui.onAccent)
             setSingleLine(true);ellipsize=android.text.TextUtils.TruncateAt.END
             setPadding(dp(8),0,dp(8),0)
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -210,6 +211,7 @@ class Updater(private val activity: Activity, private val asset: String) {
         dialog.window?.setLayout(width,height)
         box.requestFocus()
     }
+    fun canChangeAppearance()=phase==Phase.IDLE && !pending
     fun destroy() {
         cancelDownload?.set(true)
         aboutDialog?.dismiss()

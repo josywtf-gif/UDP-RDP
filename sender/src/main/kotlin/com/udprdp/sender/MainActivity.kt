@@ -78,12 +78,12 @@ class MainActivity: Activity() {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t -> t.equals(mime,true) } }
         }
     }
-    private val panelColor = Ui.cardFill
-    private val borderColor = Ui.outline
-    private val mutedColor = Ui.muted
-    private val accentColor = Ui.accent
-    private val fieldColor = Ui.field
-    private val brightAccent = Ui.mint
+    private val panelColor get() = Ui.cardFill
+    private val borderColor get() = Ui.outline
+    private val mutedColor get() = Ui.muted
+    private val accentColor get() = Ui.accent
+    private val fieldColor get() = Ui.field
+    private val brightAccent get() = Ui.mint
     private val ambient=AmbientBackground()
     private var statusInset=0
     private val headerBars=mutableListOf<LinearLayout>()
@@ -207,12 +207,12 @@ class MainActivity: Activity() {
     }
     private fun shape(color: Int, radius: Int = 18, stroke: Int? = null) =
         Ui.shape(this,color,radius,stroke)
-    private fun label(value: String, size: Float = 14f, color: Int = Color.WHITE, bold: Boolean = false) =
+    private fun label(value: String, size: Float = 14f, color: Int = Ui.foreground, bold: Boolean = false) =
         TextView(this).apply {
             text = value
             textSize = size
             setTextColor(color)
-            if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Ui.typography(bold)
         }
     private fun LinearLayout.space(height: Int) {
         addView(View(this@MainActivity), LinearLayout.LayoutParams(1, dp(height)))
@@ -224,7 +224,7 @@ class MainActivity: Activity() {
         val body = stack().apply {
             background = shape(panelColor, 20, borderColor)
             setPadding(dp(16), dp(15), dp(16), dp(16))
-            full(label(title, 17f, Color.WHITE, true))
+            full(label(title, 17f, Ui.foreground, true))
             if (description != null) {
                 space(4)
                 full(label(description, 13f, mutedColor))
@@ -283,7 +283,7 @@ class MainActivity: Activity() {
         val head=line()
         head.addView(SettingArt(this,kind),LinearLayout.LayoutParams(dp(42),dp(42)).apply { rightMargin=dp(9) })
         head.addView(stack().apply {
-            full(label(title,15f,Color.WHITE,true))
+            full(label(title,15f,Ui.foreground,true))
             if(description.isNotBlank()){space(3);full(label(description,12f,mutedColor))}
         },LinearLayout.LayoutParams(0,-2,1f))
         return head
@@ -297,7 +297,7 @@ class MainActivity: Activity() {
     private fun addPreset(title:String,description:String,kind:String,index:Int):LinearLayout {
         val outer=stack().apply { background=shape(panelColor,20,borderColor);setPadding(dp(14),dp(5),dp(14),dp(8)) }
         val header=line().apply { minimumHeight=dp(52) }
-        val name=label(title,17f,Color.WHITE,true)
+        val name=label(title,17f,Ui.foreground,true)
         val arrow=label("⌄",22f,mutedColor).apply { gravity=Gravity.CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         header.addView(name,LinearLayout.LayoutParams(0,-2,1f))
         header.addView(arrow,LinearLayout.LayoutParams(dp(32),dp(44)))
@@ -384,7 +384,7 @@ class MainActivity: Activity() {
         presetBodies.forEachIndexed { index,_ ->
             val selected=index==selectedPreset
             presetCards[index].background=shape(panelColor,20,if(selected)accentColor else borderColor)
-            presetHeads[index].setTextColor(if(selected)brightAccent else Color.WHITE)
+            presetHeads[index].setTextColor(if(selected)brightAccent else Ui.foreground)
             presetArrows[index].rotation=if(selected)180f else 0f
             // Keep selection visual and local: ViewGroup.setSelected propagates to descendants.
         }
@@ -402,7 +402,7 @@ class MainActivity: Activity() {
             val card=stack().apply { setPadding(dp(14),dp(5),dp(14),dp(8)) }
             val head=line().apply { minimumHeight=dp(52) }
             head.addView(SettingArt(this,kinds[index]),LinearLayout.LayoutParams(dp(42),dp(42)).apply { rightMargin=dp(9) })
-            val name=label(title,17f,Color.WHITE,true)
+            val name=label(title,17f,Ui.foreground,true)
             head.addView(name,LinearLayout.LayoutParams(0,-2,1f))
             val mark=label("○",22f,mutedColor).apply { gravity=Gravity.CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
             head.addView(mark,LinearLayout.LayoutParams(dp(32),dp(44)))
@@ -425,7 +425,7 @@ class MainActivity: Activity() {
         connectionCards.forEachIndexed { index,card ->
             val selected=index==connectionMode
             card.background=shape(panelColor,20,if(selected)accentColor else borderColor)
-            connectionNames[index].setTextColor(if(selected)brightAccent else Color.WHITE)
+            connectionNames[index].setTextColor(if(selected)brightAccent else Ui.foreground)
             connectionMarks[index].text=if(selected)"✓" else "○"
             connectionMarks[index].setTextColor(if(selected)brightAccent else mutedColor)
             if(Build.VERSION.SDK_INT>=30)card.stateDescription=if(selected)"Выбрано" else "Не выбрано"
@@ -451,14 +451,14 @@ class MainActivity: Activity() {
         }
         val heading = line()
         val words = stack().apply {
-            full(label(title,17f,Color.WHITE,true))
+            full(label(title,17f,Ui.foreground,true))
             space(3);full(label(description,12f,mutedColor))
         }
         heading.addView(words,LinearLayout.LayoutParams(0,-2,1f))
         val body = AccordionPanel(this).apply { visibility=View.GONE }
         val arrow=ImageView(this).apply {
             setImageResource(com.udprdp.common.R.drawable.ui_chevron)
-            setColorFilter(Color.WHITE)
+            setColorFilter(Ui.foreground)
             scaleType=ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(12),dp(12),dp(12),dp(12))
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -529,7 +529,7 @@ class MainActivity: Activity() {
             scaleType=ImageView.ScaleType.CENTER_INSIDE
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         },LinearLayout.LayoutParams(dp(24),dp(24)).apply { rightMargin=dp(8) })
-        heading.addView(label(title,15f,Color.WHITE,true),LinearLayout.LayoutParams(0,-2,1f))
+        heading.addView(label(title,15f,Ui.foreground,true),LinearLayout.LayoutParams(0,-2,1f))
         val value=label("",20f,brightAccent,true).apply { gravity=Gravity.CENTER }
         val automatic=ManualTuning.AUTO in values
         val numericValues=values.filter { it!=ManualTuning.AUTO }
@@ -582,11 +582,11 @@ class MainActivity: Activity() {
             override fun onStartTrackingTouch(s:SeekBar) {}
             override fun onStopTrackingTouch(s:SeekBar) {}
         })
-        val controlOutline=Color.rgb(80,89,84)
+        val controlOutline=Ui.controlOutline
         fun icon(icon:Int,description:String,reset:Boolean=false,action:()->Unit)=Ui.iconButton(this,icon,description,action).apply {
             setPadding(dp(10),dp(10),dp(10),dp(10))
             setColorFilter(if(reset)brightAccent else mutedColor)
-            background=if(reset)shape(Color.rgb(42,56,48),24) else shape(Color.TRANSPARENT,24,controlOutline)
+            background=if(reset)shape(Ui.resetFill,24) else shape(Color.TRANSPARENT,24,controlOutline)
             foreground=pressOverlay(24)
         }
         val setting=CustomSetting(id,resetValue,{requested},::setValue)
@@ -606,8 +606,8 @@ class MainActivity: Activity() {
         // Keep the native SeekBar (touch, keyboard, accessibility and existing
         // progress listener), replacing only its track and thumb drawables.
         val track=LayerDrawable(arrayOf(
-            shape(Color.rgb(52,63,57),2),
-            ClipDrawable(shape(Color.rgb(239,243,240),2),Gravity.START,ClipDrawable.HORIZONTAL)
+            shape(Ui.track,2),
+            ClipDrawable(shape(Ui.sliderFill,2),Gravity.START,ClipDrawable.HORIZONTAL)
         )).apply {
             setId(0,android.R.id.background)
             setId(1,android.R.id.progress)
@@ -618,7 +618,7 @@ class MainActivity: Activity() {
         }
         fun knob(outline:Int)=GradientDrawable().apply {
             shape=GradientDrawable.OVAL
-            setColor(Color.BLACK);setSize(dp(22),dp(22));setStroke(dp(1),outline)
+            setColor(Ui.sliderThumb);setSize(dp(22),dp(22));setStroke(dp(1),outline)
         }
         control.apply {
             background=null
@@ -666,7 +666,7 @@ class MainActivity: Activity() {
                         gravity=Gravity.CENTER_VERTICAL;minHeight=dp(48)
                     }
                 override fun getDropDownView(position:Int,convertView:View?,parent:android.view.ViewGroup):View =
-                    label(getItem(position).orEmpty(),15f,if(position==this@spinnerField.selectedItemPosition) accentColor else Color.WHITE).apply {
+                    label(getItem(position).orEmpty(),15f,if(position==this@spinnerField.selectedItemPosition) accentColor else Ui.foreground).apply {
                         gravity=Gravity.CENTER_VERTICAL;minHeight=dp(52)
                         setPadding(dp(16),dp(9),dp(16),dp(9))
                         background=Ui.itemBackground(this@MainActivity,position==this@spinnerField.selectedItemPosition)
@@ -709,12 +709,12 @@ class MainActivity: Activity() {
             thumbTintList=null;trackTintList=null
             thumbDrawable=StateListDrawable().apply {
                 addState(intArrayOf(-android.R.attr.state_enabled),InsetDrawable(switchShape(mutedColor,22,22),dp(2)))
-                addState(intArrayOf(),InsetDrawable(switchShape(Color.WHITE,22,22),dp(2)))
+                addState(intArrayOf(),InsetDrawable(switchShape(Ui.onAccent,22,22),dp(2)))
             }
             trackDrawable=StateListDrawable().apply {
                 addState(intArrayOf(-android.R.attr.state_enabled),switchShape(borderColor,52,28))
                 addState(intArrayOf(android.R.attr.state_checked),switchShape(accentColor,52,28))
-                addState(intArrayOf(),switchShape(Color.rgb(68,76,72),52,28))
+                addState(intArrayOf(),switchShape(Ui.switchOff,52,28))
             }
         }
         row.addView(control,LinearLayout.LayoutParams(-2,-2).apply { leftMargin=dp(8) })
@@ -790,7 +790,7 @@ class MainActivity: Activity() {
     // The top and bottom chrome share one translucent palette; only the fade direction changes.
     private fun panelScrim(bottom:Boolean=false)=GradientDrawable().apply {
         orientation=if(bottom)GradientDrawable.Orientation.BOTTOM_TOP else GradientDrawable.Orientation.TOP_BOTTOM
-        setColors(intArrayOf(Color.argb(144,8,11,10),Color.argb(128,8,11,10),Color.argb(96,8,11,10),Color.argb(0,8,11,10)),
+        setColors(intArrayOf(144,128,96,0).map { (it shl 24) or (Ui.ink and 0xFFFFFF) }.toIntArray(),
             floatArrayOf(0f,0.42f,0.74f,1f))
     }
     private fun header(parent:FrameLayout,body:LinearLayout,title:String,subtitle:String,buttonText:String,callback:()->Unit) {
@@ -807,13 +807,15 @@ class MainActivity: Activity() {
                 LinearLayout.LayoutParams(dp(48),dp(48)).apply { rightMargin=dp(12) })
         }
         val titles=stack().apply {
-            full(label(title,25f,Color.WHITE,true))
+            full(label(title,25f,Ui.foreground,true))
             if(subtitle.isNotBlank()) { space(3);full(label(subtitle,12f,mutedColor)) }
         }
         bar.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
         if(buttonText=="⚙")bar.addView(
             headerButton(com.udprdp.common.R.drawable.ui_settings,"Настройки"),
             LinearLayout.LayoutParams(dp(48),dp(48)))
+        if(buttonText!="⚙")bar.addView(Ui.themeButton(this) { changeAppearance() },
+            LinearLayout.LayoutParams(dp(48),dp(48)).apply { leftMargin=dp(12) })
         overlay.full(bar)
         overlay.space(24)
         parent.addView(overlay,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
@@ -824,7 +826,18 @@ class MainActivity: Activity() {
         }
     }
 
+    private var appearanceChanging=false
+    private fun changeAppearance() {
+        if(appearanceChanging)return
+        if(!canChangeConnection() || fitPermissionStage!=0 || DisplayPowerController.restoring || !updater.canChangeAppearance()) {
+            Toast.makeText(this,"Сначала завершите трансляцию или обновление",Toast.LENGTH_SHORT).show();return
+        }
+        appearanceChanging=true
+        save()
+        Ui.toggleTheme(this)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
+        Ui.prepare(this)
         super.onCreate(savedInstanceState)
         updater = Updater(this, AppModeNavigation.APK_ASSET)
         migrateQualitySettings()
@@ -862,6 +875,7 @@ class MainActivity: Activity() {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
         }
+        Ui.systemBars(this)
         screen.setOnApplyWindowInsetsListener { view,insets ->
             val left:Int;val top:Int;val right:Int;val bottom:Int
             if(Build.VERSION.SDK_INT>=30) {
@@ -904,7 +918,7 @@ class MainActivity: Activity() {
         connection.full(status)
         devices=stack()
         connection.full(devices)
-        main.full(label("Пресеты",19f,Color.WHITE,true))
+        main.full(label("Пресеты",19f,Ui.foreground,true))
         main.space(10)
         presetStack=stack()
         main.full(presetStack)
@@ -914,7 +928,7 @@ class MainActivity: Activity() {
             val detail=addPreset(preset.label,descriptions[index],kinds[index],index)
             val values=line()
             listOf(if(preset.resolution==StreamResolution.NATIVE)"Родное" else preset.resolution.label,preset.fps.toString()+" FPS",preset.mbps.toString()+" Мбит/с").forEachIndexed { i,value ->
-                val chip=label(value,13f,Color.WHITE,true).apply {
+                val chip=label(value,13f,Ui.foreground,true).apply {
                     gravity=Gravity.CENTER; background=shape(fieldColor,12);setPadding(dp(5),dp(10),dp(5),dp(10))
                 }
                 if(preset==StreamQualityPreset.QUALITY && i==0)qualityResolutionLabel=chip
@@ -961,12 +975,12 @@ class MainActivity: Activity() {
             background=shape(panelColor,20,borderColor)
             setPadding(dp(16),dp(8),dp(16),dp(10))
             addView(stack().apply {
-                full(label("Режим работы",17f,Color.WHITE,true))
+                full(label("Режим работы",17f,Ui.foreground,true))
                 space(3);full(label("Отправка · Сменить режим",12f,mutedColor))
             },LinearLayout.LayoutParams(0,-2,1f))
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(com.udprdp.common.R.drawable.ui_chevron)
-                setColorFilter(Color.WHITE);rotation=-90f
+                setColorFilter(Ui.foreground);rotation=-90f
                 scaleType=ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(12),dp(12),dp(12),dp(12))
                 importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -1052,7 +1066,7 @@ class MainActivity: Activity() {
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
         prefs.edit().remove("live_stream_test").apply()
         val advice=settingCard()
-        advice.full(label("Для стабильной работы рекомендуется:",15f,Color.WHITE,true))
+        advice.full(label("Для стабильной работы рекомендуется:",15f,Ui.foreground,true))
         advice.space(5)
         advice.full(label("• Отключите Miracast / Беспроводной дисплей на ТВ (Настройки → Приложения → Принудительно остановить, если доступно).\n\n• Перед трансляцией в 60 FPS установите 60 Гц в настройках экрана смартфона.\n\n• Добавьте UDP-RDP в исключения энергосбережения на смартфоне и ТВ, если доступно.",12f,mutedColor))
         appOptions.full(advice);appOptions.space(12)
@@ -1087,6 +1101,13 @@ class MainActivity: Activity() {
         setContentView(screen)
         screen.requestApplyInsets()
         screen.requestFocus()
+        if(savedInstanceState?.getBoolean("appearanceChanging")==true) {
+            page=2;home.visibility=View.GONE;appSettings.visibility=View.VISIBLE
+            val scroll=appOptions.parent as ScrollView
+            val position=savedInstanceState?.getInt("appearanceScroll") ?: 0
+            scroll.post { scroll.scrollTo(0,position) }
+            Ui.reveal(appSettings)
+        }
         pendingAddress=savedInstanceState?.getString("pendingAddress")
         captureRequested=savedInstanceState?.getBoolean("captureRequested") ?: false
         usbLaunchConnection=savedInstanceState?.getString("usbLaunchConnection").takeIf { captureRequested && isUsb && pendingAddress==UsbTunnel.HOST }
@@ -1117,9 +1138,9 @@ class MainActivity: Activity() {
         val entering=if(next==0)home else appSettings
         if(ValueAnimator.areAnimatorsEnabled()) {
             entering.alpha=0f
-            entering.translationX=dp(if(next==2)24 else -24).toFloat()
+            entering.translationX=dp(if(next==2)16 else -16).toFloat()
             entering.animate().alpha(1f).translationX(0f).setDuration(220L)
-                .setInterpolator(AccelerateDecelerateInterpolator()).start()
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         }
         refreshSummary()
         refreshConnection()
@@ -1130,7 +1151,7 @@ class MainActivity: Activity() {
             background=shape(fieldColor,16,borderColor)
             setPadding(dp(12),dp(8),dp(8),dp(8))
         }
-        val nameView=label(name,14f,Color.WHITE,true)
+        val nameView=label(name,14f,Ui.foreground,true)
         val detail=label("Доступен",12f,mutedColor)
         val info=stack().apply { full(nameView);space(3);full(detail) }
         row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
@@ -1264,6 +1285,8 @@ class MainActivity: Activity() {
     }
 
     override fun onSaveInstanceState(outState:Bundle) {
+        outState.putBoolean("appearanceChanging",appearanceChanging)
+        if(appearanceChanging)outState.putInt("appearanceScroll",(appOptions.parent as ScrollView).scrollY)
         outState.putString("pendingAddress",pendingAddress)
         outState.putBoolean("captureRequested",captureRequested)
         outState.putString("usbLaunchConnection",usbLaunchConnection)

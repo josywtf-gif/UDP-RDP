@@ -39,6 +39,7 @@ class MainActivity:Activity() {
     private lateinit var updater:Updater
     private val homeAmbient=AmbientBackground()
     private var homeResumed=false
+    private var appearanceChanging=false
     private var beaconGlow:View?=null
     private var beaconPulse:ValueAnimator?=null
     private fun updateBeaconPulse() {
@@ -245,6 +246,7 @@ class MainActivity:Activity() {
         }
     }
     override fun onCreate(state:Bundle?) {
+        Ui.prepare(this)
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updater=Updater(this,AppModeNavigation.APK_ASSET)
@@ -293,6 +295,7 @@ class MainActivity:Activity() {
     }
     private fun fullscreen(on:Boolean) {
         window.decorView.systemUiVisibility=if(on) (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY) else 0
+        if(!on)Ui.systemBars(this)
     }
     private var requestedDisplayFps=0
     @Suppress("DEPRECATION")
@@ -330,7 +333,7 @@ class MainActivity:Activity() {
         }
         val title=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         title.addView(Ui.text(this,"UDP-RDP",27f).apply {
-            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
+            typeface=Ui.typography(true)
             setPadding(0,0,0,0)
         })
         title.addView(Ui.text(this,"Локальная трансляция экрана",13f).apply {
@@ -340,6 +343,15 @@ class MainActivity:Activity() {
         val settings=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки") {
             if(AppModeNavigation.isUnified(this))showRoleSettings() else updater.showAbout()
         }
+        val theme=Ui.themeButton(this) {
+            if(appearanceChanging)Unit
+            else if(session==null && !closingSession && drainingSessions.get()==0 && updater.canChangeAppearance()) {
+                appearanceChanging=true
+                Ui.toggleTheme(this)
+            }
+            else android.widget.Toast.makeText(this,"Сначала завершите трансляцию или обновление",android.widget.Toast.LENGTH_SHORT).show()
+        }
+        header.addView(theme,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)).apply { rightMargin=Ui.dp(this@MainActivity,10) })
         header.addView(settings,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))
         page.addView(header,LinearLayout.LayoutParams(-1,-2))
         val center=FrameLayout(this)
@@ -350,6 +362,7 @@ class MainActivity:Activity() {
         }
         val logo=ImageView(this).apply {
             setImageResource(com.udprdp.receiver.R.drawable.beacon_wifi)
+            if(Ui.isLight)setColorFilter(Ui.mint)
             scaleType=ImageView.ScaleType.FIT_CENTER
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -368,8 +381,8 @@ class MainActivity:Activity() {
         }
         card.addView(iconBox,LinearLayout.LayoutParams(haloSize,haloSize))
         card.addView(Ui.text(this,"Готов к подключению",24f).apply {
-            gravity=Gravity.CENTER;setTextColor(Color.WHITE)
-            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
+            gravity=Gravity.CENTER;setTextColor(Ui.foreground)
+            typeface=Ui.typography(true)
         },LinearLayout.LayoutParams(-1,-2))
         center.addView(card,FrameLayout.LayoutParams(Ui.dp(this,360),-2,Gravity.CENTER))
         beaconGlow=glow
@@ -697,7 +710,7 @@ class MainActivity:Activity() {
         }
         val indicator=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
-            background=Ui.shape(this@MainActivity,0xE61B201E.toInt(),20,Ui.outline)
+            background=Ui.shape(this@MainActivity,if(Ui.isLight)Ui.cardFill else 0xE61B201E.toInt(),20,Ui.outline)
             setPadding(Ui.dp(this@MainActivity,28),Ui.dp(this@MainActivity,20),Ui.dp(this@MainActivity,28),Ui.dp(this@MainActivity,20))
         }
         val progress=ProgressBar(this).apply { isIndeterminate=true;indeterminateTintList=ColorStateList.valueOf(Ui.mint) }

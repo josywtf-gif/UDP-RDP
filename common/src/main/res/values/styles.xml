@@ -24,4 +24,32 @@
         <item name="android:colorControlNormal">#AEB7B2</item>
         <item name="android:colorControlActivated">#79D7AE</item>
     </style>
+
+    <style name="AppThemeLight" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowBackground">#F0F4F1</item>
+        <item name="android:colorBackground">#F0F4F1</item>
+        <item name="android:colorAccent">#176B47</item>
+        <item name="android:colorControlNormal">#4F6359</item>
+        <item name="android:colorControlActivated">#176B47</item>
+        <item name="android:textColorPrimary">#17251E</item>
+        <item name="android:textColorSecondary">#4F6359</item>
+        <item name="android:navigationBarColor">#F0F4F1</item>
+        <item name="android:statusBarColor">#F0F4F1</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:alertDialogTheme">@style/UdpDialogThemeLight</item>
+    </style>
+    <style name="UdpDialogThemeLight" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:colorAccent">#176B47</item>
+        <item name="android:textColorPrimary">#17251E</item>
+        <item name="android:textColorSecondary">#4F6359</item>
+        <item name="android:colorControlNormal">#4F6359</item>
+        <item name="android:colorControlActivated">#176B47</item>
+    </style>
+
 </resources>

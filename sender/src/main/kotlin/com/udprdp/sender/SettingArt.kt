@@ -1,6 +1,7 @@
 package com.udprdp.sender
 
 import android.content.Context
+import com.udprdp.common.Ui
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -12,11 +13,11 @@ import kotlin.math.min
 /** Lightweight, local vector illustrations. No bitmaps, network or animation loop. */
 internal class SettingArt(context:Context, private val kind:String):View(context) {
     private val p=Paint(Paint.ANTI_ALIAS_FLAG)
-    private val dark=Color.rgb(29,30,31)
-    private val grey=Color.rgb(74,76,80)
-    private val outline=Color.rgb(140,145,147)
+    private val dark=if(Ui.isLight)Color.rgb(209,222,215) else Color.rgb(29,30,31)
+    private val grey=if(Ui.isLight)Color.rgb(136,157,145) else Color.rgb(74,76,80)
+    private val outline=if(Ui.isLight)Ui.controlOutline else Color.rgb(140,145,147)
     private val green=Color.rgb(43,150,108)
-    private val mint=Color.rgb(122,208,166)
+    private val mint=if(Ui.isLight)Ui.mint else Color.rgb(122,208,166)
     private val blue=Color.rgb(25,57,79)
     private val white=Color.rgb(229,233,231)
     private val gold=Color.rgb(232,187,115)
