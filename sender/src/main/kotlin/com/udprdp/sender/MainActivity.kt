@@ -54,6 +54,8 @@ class MainActivity: Activity() {
     private lateinit var low: Switch
     private lateinit var noB: Switch
     private lateinit var realtime: Switch
+    private lateinit var encoderCap: SeekBar
+    private lateinit var encoderRate: SeekBar
     private lateinit var vendorLatency: Switch
     private lateinit var tvPhase: Switch
     private lateinit var audioTarget: SeekBar
@@ -339,7 +341,12 @@ class MainActivity: Activity() {
     private fun storeCustomProfile(profile:ManualTuning.Profile,legacyBitrate:Int?=null) {
         val edit=prefs.edit()
         customSettings.values.forEach { setting ->
-            val value=if(setting.id=="bitrate_v3" && legacyBitrate!=null)legacyBitrate else setting.readValue()
+            val value=when {
+                setting.id=="bitrate_v3" && legacyBitrate!=null -> legacyBitrate
+                legacyBitrate!=null && setting.id=="custom_encoder_cap_v2" -> ManualTuning.defaultEncoderCap(profile.fps)
+                legacyBitrate!=null && setting.id=="custom_encoder_rate_v2" -> ManualTuning.defaultEncoderRate(profile.fps)
+                else -> setting.readValue()
+            }
             edit.putInt(profile.key(setting.id),value)
             if(setting.id=="bitrate_v3")edit.putInt("custom_mbps",value)
         }
@@ -506,7 +513,7 @@ class MainActivity: Activity() {
     private fun tuningSlider(root:LinearLayout,title:String,kind:String,id:String,values:List<Int>,initial:Int=0,
         format:(Int)->String,description:String,resetValue:()->Int={ManualTuning.AUTO},
         stepReference:()->Int={values.first { it>0 }},changed:()->Unit={refreshSummary()},
-        manualEnabled:()->Boolean={true},estimatedDefault:Boolean=false):SeekBar {
+        manualEnabled:()->Boolean={true},estimatedDefault:Boolean=false,minimumValue:()->Int={0}):SeekBar {
         // All six numerical settings use the same framed card as other settings.
         val card=settingCard()
         val heading=line()
@@ -543,7 +550,7 @@ class MainActivity: Activity() {
             // may be below the 60 FPS manual range; display it without allowing
             // an unsupported manual override.
             shownValues=if(!enabled && reference<numericValues.first())
-                (reference..numericValues.last()).toList() else numericValues
+                (reference..numericValues.last()).toList() else numericValues.filter { it>=minimumValue() }
             val display=ManualTuning.displayedValue(requested,reference,enabled)
             val position=shownValues.indexOf(display).coerceAtLeast(0)
             updating=true
@@ -555,7 +562,7 @@ class MainActivity: Activity() {
             updating=false
         }
         fun setValue(value:Int) {
-            val next=value.takeIf { it in values } ?: resetValue()
+            val next=value.takeIf { it in values && it>=minimumValue() } ?: resetValue()
             requested=next
             if(!loadingCustomProfile)prefs.edit().putInt(id,next).apply()
             refreshValue()
@@ -590,10 +597,10 @@ class MainActivity: Activity() {
         card.space(6);card.full(value);card.space(6)
         val adjustments=line()
         val minus=icon(com.udprdp.common.R.drawable.ui_chevron,"Уменьшить: "+title) {
-            setValue(ManualTuning.stepValue(numericValues,requested,stepReference(),-1))
+            setValue(ManualTuning.stepValue(shownValues,requested,stepReference(),-1))
         }.apply { rotation=90f }
         val plus=icon(com.udprdp.common.R.drawable.ui_chevron,"Увеличить: "+title) {
-            setValue(ManualTuning.stepValue(numericValues,requested,stepReference(),1))
+            setValue(ManualTuning.stepValue(shownValues,requested,stepReference(),1))
         }.apply { rotation=-90f }
 
         // Keep the native SeekBar (touch, keyboard, accessibility and existing
@@ -994,6 +1001,18 @@ class MainActivity: Activity() {
             if(!loadingCustomProfile)prefs.edit().putBoolean("tv_wifi_high",checked).apply()
             refreshSummary()
         }
+        // New scoped keys deliberately ignore overrides saved before removal of these controls.
+        val rateValues=listOf(ManualTuning.AUTO)+ManualTuning.rates
+        encoderCap=tuningSlider(experimental,"Encoder FPS CAP","speed","custom_encoder_cap_v2",rateValues,
+            initial=ManualTuning.defaultEncoderCap(selectedFps()),format={ "$it FPS" },
+            description="Лимит FPS на входе кодера. Настройка только выбранного профиля; выше — больше нагрузка.",
+            resetValue={ManualTuning.defaultEncoderCap(selectedFps())},
+            stepReference={ManualTuning.defaultEncoderCap(selectedFps())},minimumValue={selectedFps()})
+        encoderRate=tuningSlider(experimental,"Operating Rate","chip","custom_encoder_rate_v2",rateValues,
+            initial=ManualTuning.defaultEncoderRate(selectedFps()),format={ "$it FPS" },
+            description="Запас производительности кодера, не FPS потока. Применяется при поддержке кодером.",
+            resetValue={ManualTuning.defaultEncoderRate(selectedFps())},
+            stepReference={ManualTuning.defaultEncoderRate(selectedFps())},minimumValue={selectedFps()})
         prefs.edit().remove("encoder_headroom_v71").apply()
         vendorLatency=toggle(experimental,"Vendor Low Latency","custom_vendor_latency",true,manualMode=true)
         // Removed manual QP: discard obsolete overrides, retain the original automatic codec policy.
@@ -1398,6 +1417,8 @@ class MainActivity: Activity() {
             .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[effective(transport)]).putExtra("codec",supported[effective(codec)]).putExtra("shortEdge",streamResolution.let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",preset?.fps ?: selectedFps()).putExtra("bitrate",(preset?.mbps ?: (bitrate.progress+2))*1000000)
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",effective(asyncEncoder))
+            .putExtra("encoderCap",customTuning(encoderCap))
+            .putExtra("encoderRate",customTuning(encoderRate))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
             .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])
             .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)

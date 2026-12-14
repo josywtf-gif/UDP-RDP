@@ -10,7 +10,7 @@ class ManualTuningTest {
         }
         assertEquals(8,profiles.size)
         assertEquals(8,profiles.map { it.key("custom_tv_pacer_wait_ms") }.toSet().size)
-        val settings=listOf("bitrate_v3","codec","custom_tv_pacer_wait_ms","custom_vendor_latency","custom_audio_target","low")
+        val settings=listOf("bitrate_v3","codec","custom_tv_pacer_wait_ms","custom_vendor_latency","custom_audio_target","low","custom_encoder_cap_v2","custom_encoder_rate_v2")
         val stored=mutableMapOf<String,Int>()
         profiles.forEachIndexed { index,profile ->
             assertEquals(profile,ManualTuning.profile(profile.resolutionIndex,profile.fpsIndex))
@@ -46,9 +46,32 @@ class ManualTuningTest {
     }
     @Test fun ratesRespectRequestedFpsAndStep() {
         for(fps in listOf(30,60,90,120))for(value in -1..130) {
-            val expected=if(fps==60 && value in 60..120)value else 0
+            val expected=if(fps in listOf(30,60) && value in fps..120)value else 0
             assertEquals(expected,ManualTuning.rate(value,fps))
         }
+    }
+    @Test fun fixedEncoderDefaultsAndIndependentProfileReset() {
+        val profiles=StreamResolution.entries.flatMap { res ->
+            StreamQualityPreset.streamFps.indices.map { ManualTuning.profile(res.ordinal,it) }
+        }
+        val cap="custom_encoder_cap_v2";val rate="custom_encoder_rate_v2"
+        val saved=mutableMapOf<String,Int>()
+        profiles.forEach { p ->
+            assertEquals(if(p.fps==30)31 else 70,ManualTuning.defaultEncoderCap(p.fps))
+            assertEquals(if(p.fps==30)45 else 90,ManualTuning.defaultEncoderRate(p.fps))
+            saved[p.key(cap)]=p.fps
+            saved[p.key(rate)]=p.fps+5
+        }
+        val selected=profiles.first { it.resolution==StreamResolution.FULL_HD && it.fps==60 }
+        saved[selected.key(cap)]=ManualTuning.defaultEncoderCap(selected.fps)
+        saved[selected.key(rate)]=ManualTuning.defaultEncoderRate(selected.fps)
+        profiles.forEach { p ->
+            assertEquals(if(p==selected)70 else p.fps,saved.getValue(p.key(cap)))
+            assertEquals(if(p==selected)90 else p.fps+5,saved.getValue(p.key(rate)))
+        }
+        assertEquals(0,ManualTuning.forPreset(false,70))
+        assertEquals(0,ManualTuning.forPreset(false,90))
+        assertEquals(60,ManualTuning.stepValue(ManualTuning.rates.filter { it>=60 },60,70,-1))
     }
     @Test fun deltaPacingTargetsRespectBoundsAndAutoReferences() {
         for(value in -1..130)assertEquals(if(value in 12..120)value else 0,ManualTuning.deltaPacing(value))

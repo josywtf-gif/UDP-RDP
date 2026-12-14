@@ -12,7 +12,7 @@ object ManualTuning {
         StreamResolution.entries[resolutionIndex.coerceIn(0,StreamResolution.entries.lastIndex)],
         StreamQualityPreset.streamFps[StreamQualityPreset.normalizeFpsIndex(fpsIndex)])
     fun isProfileSetting(id:String):Boolean=id!="resolution" && id!="fps"
-    val rates=(60..120).toList()
+    val rates=(30..120).toList()
     val audioTargets=(15..40).toList()
     val deltaPacingRates=(12..120).toList()
     fun deltaPacing(value:Int):Int = value.takeIf { it in deltaPacingRates } ?: AUTO
@@ -22,7 +22,9 @@ object ManualTuning {
          else if(mbps<=16) mbps*3 else minOf(mbps*4,maxOf(60,mbps*2))).coerceIn(12,120)
     const val AUTO=0
     const val OFF=-1
-    fun rate(value:Int,fps:Int):Int = value.takeIf { fps==60 && it in rates } ?: AUTO
+    fun rate(value:Int,fps:Int):Int = value.takeIf { FixedFpsPolicy.forFps(fps)!=null && it>=fps && it in rates } ?: AUTO
+    fun defaultEncoderCap(fps:Int):Int = FixedFpsPolicy.forFps(fps)?.codec?.cap?.toInt() ?: fps+1
+    fun defaultEncoderRate(fps:Int):Int = preferredOperatingRate(fps,false,true)
     fun audioTarget(value:Int):Int = value.takeIf { it in audioTargets } ?: AUTO
     fun switchMode(value:Int):Int = if(value==OFF)OFF else AUTO
     fun forPreset(custom:Boolean,value:Int,defaultValue:Int=AUTO):Int = if(custom)value else defaultValue
