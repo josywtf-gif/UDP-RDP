@@ -35,8 +35,10 @@
 | --- | --- | ---: | ---: |
 | Скорость | 720p | 60 | 6 Мбит/с |
 | Баланс | 1080p | 60 | 10 Мбит/с |
-| Качество | Родное / до 1440p при подгонке | 30 | 14 Мбит/с |
+| Качество | Родное / до 1440p при подгонке | 30 | 12 Мбит/с |
 | Свои параметры | На выбор | 30/60 | 2–50 Мбит/с |
+
+Целевой битрейт новых и сброшенных профилей (Мбит/с): 720p — 4/6, 1080p — 7/10, 1440p и родное — 12/18 для 30/60 FPS соответственно. Сохранённые ручные значения не меняются.
 
 Разрешение зависит от пропорций исходного экрана и возможностей аппаратных кодеков. Родное разрешение не масштабируется вверх. Программа не снижает целевой битрейт и разрешение динамически для компенсации сетевых потерь.
 
@@ -112,8 +114,10 @@ Choose a role on first launch. The app remembers your choice and opens the corre
 | --- | --- | ---: | ---: |
 | Speed | 720p | 60 | 6 Mbps |
 | Balance | 1080p | 60 | 10 Mbps |
-| Quality | Native / up to 1440p with display fitting | 30 | 14 Mbps |
+| Quality | Native / up to 1440p with display fitting | 30 | 12 Mbps |
 | Custom | Selectable | 30/60 | 2–50 Mbps |
+
+Default target bitrates for new and reset profiles (Mbps): 720p — 4/6, 1080p — 7/10, 1440p and native — 12/18 for 30/60 FPS respectively. Saved manual values are preserved.
 
 Resolution depends on the source aspect ratio and hardware codec capabilities. Native resolution is never upscaled. The application does not dynamically lower the target bitrate or resolution to compensate for network loss.
 

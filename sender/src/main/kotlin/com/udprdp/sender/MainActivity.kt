@@ -359,7 +359,7 @@ class MainActivity: Activity() {
         if(selectedPreset==StreamQualityPreset.entries.size)storeCustomProfile(currentCustomProfile())
         else if(prefs.contains("custom_resolution") && prefs.contains("custom_fps")) {
             val profile=rememberedCustomProfile()
-            storeCustomProfile(profile,prefs.getInt("custom_mbps",StreamQualityPreset.forResolution(profile.resolution).mbps).coerceIn(2,50))
+            storeCustomProfile(profile,prefs.getInt("custom_mbps",StreamQualityPreset.defaultBitrate(profile.resolution,profile.fps)).coerceIn(2,50))
         }
         prefs.edit().putBoolean("custom_profiles_v1",true).apply()
     }
@@ -508,8 +508,8 @@ class MainActivity: Activity() {
     private fun effective(control:Spinner):Int=effective(control,control.selectedItemPosition)
     private fun effective(control:Switch):Boolean=effective(control,if(control.isChecked)1 else 0)!=0
     private fun selectedFps():Int=StreamQualityPreset.streamFps.getOrElse(fps.selectedItemPosition){60}
-    private fun defaultBitrate():Int=StreamQualityPreset.forResolution(
-        StreamResolution.entries.getOrElse(resolution.selectedItemPosition){StreamResolution.FULL_HD}).mbps
+    private fun defaultBitrate():Int=StreamQualityPreset.defaultBitrate(
+        StreamResolution.entries.getOrElse(resolution.selectedItemPosition){StreamResolution.FULL_HD},selectedFps())
     private fun tuningSlider(root:LinearLayout,title:String,kind:String,id:String,values:List<Int>,initial:Int=0,
         format:(Int)->String,description:String,resetValue:()->Int={ManualTuning.AUTO},
         stepReference:()->Int={values.first { it>0 }},changed:()->Unit={refreshSummary()},
@@ -1358,13 +1358,13 @@ class MainActivity: Activity() {
             if(next!=null)edit.putInt("resolution",next.resolutionIndex).putInt("fps",next.fpsIndex).putInt("bitrate_v3",next.mbps)
             edit.putBoolean("fixed_presets_v1",true).apply()
         }
-        if(!prefs.getBoolean("preset_bitrates_v2",false)) {
+        if(!prefs.getBoolean("preset_bitrates_v3",false)) {
             val current=prefs.getInt("bitrate_v3",StreamQualityPreset.BALANCE.mbps)
             val migrated=StreamQualityPreset.migrateBitrate(
                 prefs.getInt("resolution",StreamQualityPreset.BALANCE.resolutionIndex),
                 prefs.getInt("fps",StreamQualityPreset.BALANCE.fpsIndex),current,
                 prefs.getBoolean("custom_preset_selected",false))
-            prefs.edit().putInt("bitrate_v3",migrated).putBoolean("preset_bitrates_v2",true).apply()
+            prefs.edit().putInt("bitrate_v3",migrated).putBoolean("preset_bitrates_v2",true).putBoolean("preset_bitrates_v3",true).apply()
         }
     }
     private fun captureIntent():Intent =
