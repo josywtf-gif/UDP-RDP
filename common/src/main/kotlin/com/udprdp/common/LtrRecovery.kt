@@ -14,11 +14,22 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
         // mask representation for slot 0; never infer success from setParameters.
         const val USE_VALUE=1
         const val WAIT_MS=120L
+        // At most a short successor wait within the existing recovery budget.
+        const val SUCCESSOR_WAIT_MS=25L
+        fun nativeGap(lost:Int,hasFrame:Boolean,eligible:Boolean,now:Long,pendingSince:Long):GapAction {
+            if(pendingSince>=0L) {
+                if(!eligible || lost!=0 || now-pendingSince !in 0 until SUCCESSOR_WAIT_MS)return GapAction.IDR
+                return if(hasFrame)GapAction.TRY else GapAction.WAIT
+            }
+            if(lost!=1 || !eligible)return GapAction.IDR
+            return if(hasFrame)GapAction.TRY else GapAction.WAIT
+        }
         const val MARK_VALUE=0
         // Let the existing recovery deadline and decoder pipeline settle before
         // replacing the only reference. This is not a periodic mark timer.
         const val RENEW_AFTER_MS=500L
     }
+    enum class GapAction { WAIT, TRY, IDR }
     private var headers:AvcLtrHeaders?=null
     private var candidatePts=Long.MIN_VALUE
     private var anchorPts=Long.MIN_VALUE
@@ -82,23 +93,16 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
         log("LTR recovery requested; slot=0; anchorPtsUs="+anchorPts+"; timeoutMs="+WAIT_MS)
         return true
     }
-    /** Test availability uses the same one-attempt/confirmed-anchor gate as real recovery. */
-    @Synchronized fun canTest()= !attempted && deadline==0L && anchorPts!=Long.MIN_VALUE
-    /** Check without consuming the reference state: the successor, not this omitted AU,
-     * must subsequently prove the same exact hole as a real network loss. */
-    @Synchronized fun canTestDrop(data:ByteBuffer,epoch:Int):Boolean {
-        if(!canTest() || epoch!=generation)return false
-        val p=headers?.picture(data) ?: return false
-        return !p.idr && !p.marksZero && !p.changesReference && p.num==(lastNum+1)%p.modulus
-    }
+    /** Only an unconsumed output-confirmed reference can authorize recovery. */
+    @Synchronized fun canRecover()= !attempted && deadline==0L && anchorPts!=Long.MIN_VALUE
     /** A real one-AU hole: the next complete P must prove exactly one skipped
      * frame_num. Sender must independently verify the same decoded anchor. */
-    @Synchronized fun beginGap(successor:ByteBuffer,epoch:Int,now:Long):Boolean {
-        if(!canTest() || epoch!=generation)return false
+    @Synchronized fun beginGap(successor:ByteBuffer,epoch:Int,now:Long,lossAt:Long=now):Boolean {
+        if(!canRecover() || epoch!=generation || now-lossAt !in 0 until WAIT_MS)return false
         val p=headers?.picture(successor) ?: return false
         if(p.idr || p.marksZero || p.changesReference || p.num!=(lastNum+2)%p.modulus)return false
         lastNum=(lastNum+1)%p.modulus
-        return start(now)
+        return start(lossAt)
     }
     @Synchronized fun remoteAnchor():Long? = anchorPts.takeIf { requested && deadline!=0L && !failed && it!=Long.MIN_VALUE }
     /** An ACK only authorizes inspection; never confirms decoded recovery. */
@@ -160,19 +164,3 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
     }
 }
 
-/** One manually armed omission, with a bounded wait for an eligible picture.
- * Only the RX worker consumes/completes it; UI may arm it once. */
-class LtrTestGate {
-    private val state=java.util.concurrent.atomic.AtomicLong(0)
-    fun arm(now:Long)=state.compareAndSet(0L,now+2000L)
-    fun armed(now:Long)=state.get()>now
-    fun expire(now:Long):Boolean {
-        val deadline=state.get()
-        return deadline>0L && deadline<=now && state.compareAndSet(deadline,0L)
-    }
-    fun take(now:Long):Boolean {
-        val deadline=state.get()
-        return deadline>now && state.compareAndSet(deadline,-1L)
-    }
-    fun complete(){state.compareAndSet(-1L,0L)}
-}

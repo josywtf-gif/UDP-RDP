@@ -680,3 +680,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — LTR-RENEW-001 — WAITING_FOR_TEST
 
 - beta.305 unified CI PASS; controlled Wi-Fi recovery 2/2 (81/68 ms) and user reports no visible disruption; pixel integrity not instrumentally measured. USB physical test explicitly deferred, not PASS. User authorizes Wi-Fi on-demand renewal after each recovery: existing slot zero, one MARK after USE evidence and 500ms minimum, exact parsed P mark and decoder output before rearm, existing IDR fallback. No periodic renewal before first loss, no USB transport/policy, queues, timing, protocol or stable changes. New CI and repeated same-GOP TV tests pending. See changelog.
+
+
+## 2026-12-15 — LTR-REAL-GAP-001 — WAITING_FOR_TEST
+
+- User-approved final removal of runtime synthetic loss and fix for isolated native loss reported without successor. beta.306 CI PASS, 15 controlled recoveries/renewals, six real expirations, minor stutters reported; exact branch for individual losses unobserved. Reuse existing recovery with bounded 25ms successor wait inside unchanged 120ms total deadline; no buffering/new workers, sender/USB policy unchanged. Real-gap regression tests, CI and future normal gameplay acceptance pending; no forced omission or pre-change retest. See changelog. Local send failure/large P-frame handling remains separate.

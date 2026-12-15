@@ -73,35 +73,33 @@ class LtrRecoveryTest {
         rx.invalidate()
         assertFalse(rx.authorizeRemote(100,131))
     }
-    @Test fun manualOmissionRequiresConfirmedAnchorAndDoesNotAdvanceReference() {
+    @Test fun realNativeLossWaitsForOneCompleteSuccessorWithinBudget() {
         val g=LtrRecovery{}
         g.key(config,nal(idr),100,1)
-        assertFalse(g.canTest())
-        assertFalse(g.canTestDrop(nal(p1),1))
+        assertEquals(LtrRecovery.GapAction.IDR,LtrRecovery.nativeGap(1,false,g.canRecover(),100,-1))
         g.decoded(100,1)
-        assertTrue(g.canTest())
-        assertFalse(g.canTestDrop(nal(idr),1))
-        assertFalse(g.canTestDrop(nal(p1),2))
-        assertFalse(g.canTestDrop(nal(p2),1))
-        assertTrue(g.canTestDrop(nal(p1),1))
-        assertTrue(g.canTestDrop(nal(p1),1))
-        assertTrue(g.beginGap(nal(p2),1,10))
-        assertFalse(g.canTest())
-        assertFalse(g.canTestDrop(nal(p1),1))
+        assertEquals(LtrRecovery.GapAction.TRY,LtrRecovery.nativeGap(1,true,g.canRecover(),100,-1))
+        assertEquals(LtrRecovery.GapAction.WAIT,LtrRecovery.nativeGap(1,false,g.canRecover(),100,-1))
+        assertEquals(LtrRecovery.GapAction.WAIT,LtrRecovery.nativeGap(0,false,g.canRecover(),110,100))
+        assertEquals(LtrRecovery.GapAction.TRY,LtrRecovery.nativeGap(0,true,g.canRecover(),124,100))
+        assertTrue(g.beginGap(nal(p2),1,124,100))
+        assertTrue(g.authorizeRemote(100,125))
+        assertFalse(g.expired(219))
+        assertTrue(g.expired(220)) // total deadline from native loss, not successor
     }
-    @Test fun manualOmissionGateIsOneShotAndExpires() {
-        val gate=LtrTestGate()
-        assertTrue(gate.arm(10))
-        assertFalse(gate.arm(11))
-        assertTrue(gate.armed(12))
-        assertTrue(gate.take(12))
-        assertFalse(gate.take(13))
-        assertFalse(gate.arm(13))
-        gate.complete()
-        assertTrue(gate.arm(20))
-        assertFalse(gate.take(2020))
-        assertTrue(gate.expire(2020))
-        assertTrue(gate.arm(2021))
+    @Test fun realNativeLossNeverDefersMultipleOrUnprovenHoles() {
+        val gap=LtrRecovery.Companion
+        assertEquals(LtrRecovery.GapAction.IDR,gap.nativeGap(2,false,true,100,-1))
+        assertEquals(LtrRecovery.GapAction.IDR,gap.nativeGap(1,true,true,110,100))
+        assertEquals(LtrRecovery.GapAction.IDR,gap.nativeGap(0,false,true,125,100))
+        assertEquals(LtrRecovery.GapAction.IDR,gap.nativeGap(0,true,true,125,100))
+        assertEquals(LtrRecovery.GapAction.IDR,gap.nativeGap(0,true,false,110,100))
+        val g=LtrRecovery{}
+        g.key(config,nal(idr),100,1);g.decoded(100,1)
+        assertFalse(g.beginGap(nal(p1),1,110,100))
+        assertFalse(g.beginGap(nal(p2),2,110,100))
+        assertFalse(g.beginGap(nal(p2),1,220,100))
+        assertTrue(g.canRecover())
     }
     @Test fun renewedAnchorAllowsSecondRecoveryOnlyAfterDecodedMark() {
         val rx=LtrRecovery(renewable=true){}
@@ -123,7 +121,7 @@ class LtrRecoveryTest {
         assertTrue(tx.healthy(nal(use3),103,8))
         assertTrue(rx.candidate(nal(use3),103,1))
         assertTrue(rx.decoded(103,1))
-        assertFalse(rx.canTest())
+        assertFalse(rx.canRecover())
         assertFalse(tx.takeRenewal(510,8))
         assertFalse(tx.takeRenewal(511,9))
         assertTrue(tx.takeRenewal(511,8))
@@ -131,12 +129,12 @@ class LtrRecoveryTest {
         assertFalse(tx.allowRemoteUse(100,8)) // MARK command is not proof
         assertTrue(tx.healthy(nal(mark4),104,8))
         assertTrue(rx.healthy(nal(mark4),104,1))
-        assertFalse(rx.canTest())
+        assertFalse(rx.canRecover())
         assertFalse(rx.decoded(104,9))
-        assertFalse(rx.canTest())
+        assertFalse(rx.canRecover())
         assertFalse(tx.allowRemoteUse(100,8)) // overwritten identity
         assertFalse(rx.decoded(104,1)) // confirms anchor, not recovery
-        assertTrue(rx.canTest())
+        assertTrue(rx.canRecover())
         assertTrue(tx.healthy(nal("41eab91045ffdbd3"),105,8))
         assertTrue(tx.healthy(nal(next6),106,8))
         assertTrue(rx.beginGap(nal(next6),1,1000))
@@ -147,7 +145,7 @@ class LtrRecoveryTest {
         assertFalse(rx.candidate(nal(next6),106,1))
         assertTrue(rx.candidate(nal(use7),107,1))
         assertTrue(rx.decoded(107,1))
-        assertFalse(rx.canTest())
+        assertFalse(rx.canRecover())
     }
     @Test fun markBeforeRecoveryOutputCannotRearmAndLegacyPolicyStaysStrict() {
         for(renewable in listOf(false,true)){
@@ -159,7 +157,7 @@ class LtrRecoveryTest {
             assertTrue(rx.candidate(nal("41e6b91045ffdbd3"),103,1))
             if(!renewable)assertTrue(rx.decoded(103,1))
             assertFalse(rx.healthy(nal("41e84a8fcf1a3771"),104,1))
-            assertFalse(rx.canTest())
+            assertFalse(rx.canRecover())
             assertFalse(rx.decoded(104,1))
         }
     }

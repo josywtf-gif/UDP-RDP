@@ -100,7 +100,6 @@ class MainActivity:Activity() {
     private var playback:Playback?=null
     private var sessionAudio:SessionAudio?=null
     private var playbackToken=0L
-    private val ltrTestBuild by lazy { Ui.version(this).contains("-beta.") }
     private var compatibilityAttempt=false
     private var largeInputRequested=false
     private var decoderHistory=""
@@ -932,21 +931,6 @@ class MainActivity:Activity() {
             syncBeacons()
             if(session==null && playbackToken==token)showHome()
         }
-    }
-    // In the experimental beta stream, OK/Enter is a local, one-shot test.
-    // Do not steal focus or change the home screen, dialogs or ordinary sessions.
-    override fun dispatchKeyEvent(event:KeyEvent):Boolean {
-        if(ltrTestBuild && session!=null && spec?.ltr==true && !probeOnly &&
-            dialog?.isShowing!=true &&
-            (event.keyCode==KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode==KeyEvent.KEYCODE_ENTER)) {
-            if(event.action==KeyEvent.ACTION_UP && !event.isCanceled) {
-                val armed=playback?.requestLtrTest()==true
-                Toast.makeText(this,if(armed)"Тест LTR: пропуск одного P-кадра" else
-                    "Тест LTR недоступен: дождитесь нового опорного кадра",Toast.LENGTH_SHORT).show()
-            }
-            return true
-        }
-        return super.dispatchKeyEvent(event)
     }
     @Deprecated("Legacy Back callback for TV remotes")
     override fun onBackPressed() {

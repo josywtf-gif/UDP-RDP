@@ -23,7 +23,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,usbSession:Boolean=false,private val requestRemoteLtr:(Long)->Unit={},private val reportRemoteLtr:(String)->Unit={},private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,private val usbSession:Boolean=false,private val requestRemoteLtr:(Long)->Unit={},private val reportRemoteLtr:(String)->Unit={},private val error:(Throwable)->Unit) {
     private val ltr=if(spec.ltr)LtrRecovery(renewable=spec.isNativeUdp && !usbSession,log=reportRemoteLtr) else null
     fun acknowledgeRemoteLtr(anchor:Long) {
         if(active.get())ltr?.authorizeRemote(anchor,SystemClock.elapsedRealtime())
@@ -59,10 +59,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private var inlineConfig=compatibility
     private val recoveryRequested=AtomicBoolean(false)
     fun requestRecovery() { recoveryRequested.set(true) }
-    private val ltrTest=if(spec.ltr)LtrTestGate() else null
-    fun requestLtrTest():Boolean =
-        active.get() && ready && lastFrameReleasedMs>0L && !awaitingKey &&
-            ltr?.canTest()==true && ltrTest?.arm(SystemClock.elapsedRealtime())==true
     class InputCapacityFailure(required:Int,capacity:Int):IllegalStateException("Decoder input too small: required=$required; capacity=$capacity")
     class DecoderFailure(val stage:String,val rendered:Boolean,cause:Throwable):
         IllegalStateException("$stage: "+describe(cause),cause)
@@ -653,12 +649,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 repairs.addAndGet(n);repairedWindow+=n
             }
             var lastNativeId:Int?=null
-            var testOmitted=false
+            // A native expiry may be reported before a complete successor is available.
+            var pendingGapAt=-1L
             while(active.get() && workers.get()) {
                 if(recoveryRequested.getAndSet(false))recover()
                 synchronized(epoch) { consumeInputReset() }
                 val now=SystemClock.elapsedRealtime()
-                if(ltrTest?.expire(now)==true)reportRemoteLtr("LTR TEST cancelled: no eligible P AU in 2000ms")
                 val retryMs=when { spec.transport=="tcp"->750L;spec.isNativeUdp->600L;else->300L }
                 synchronized(epoch) {
                     consumeInputReset()
@@ -781,47 +777,39 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 if(n!=null) {
                     val frame=n.receivePooled(rxPool)
                     val feedback=n.takeFeedback()
-                    val actualLost=(feedback ushr 32).toInt()
+                    val lost=(feedback ushr 32).toInt()
                     val fixed=feedback and 0xffffffffL
                     if(fixed>0){repairs.addAndGet(fixed.toInt());repairedWindow+=fixed}
-                    if(!testOmitted && actualLost==0 && frame!=null && ltrTest?.armed(now)==true &&
-                        lastNativeId?.let { frame.id-it==1 }==true &&
-                        frame.flags and (Wire.KEY or Wire.DISCONTINUITY)==0) {
-                        val testAt=SystemClock.elapsedRealtime()
-                        val omitted=synchronized(epoch) {
-                            consumeInputReset()
-                            !waitingKey && ltr?.canTestDrop(frame.data,epoch.get())==true && ltrTest?.take(testAt)==true
-                        }
-                        if(omitted) {
-                            testOmitted=true
-                            // Keep lastNativeId at the preceding AU. The next actual
-                            // successor enters the existing exact-hole recovery path.
-                            val droppedId=frame.id
-                            frame.close()
-                            reportRemoteLtr("LTR TEST omitted P AU id=$droppedId; after assembly/FEC; synthetic")
-                            continue
-                        }
-                    }
-                    val testGap=testOmitted && (frame!=null || actualLost>0)
-                    val lost=actualLost+if(testGap)1 else 0
-                    if(lost>0){
-                        losses.addAndGet(lost)
-                        // TCP EOF/reset yields no successor and must use IDR.
-                        // Only an exact single hole with a complete P successor
-                        // may preserve decoder reference state.
+                    if(lost>0)losses.addAndGet(lost)
+                    if(lost>0 || pendingGapAt>=0L){
                         synchronized(epoch) {
                             consumeInputReset()
                             val previous=lastNativeId
-                            val started=spec.ltr && !waitingKey && lost==1 && frame!=null && previous!=null &&
-                                frame.id-previous==2 && frame.flags and (Wire.KEY or Wire.DISCONTINUITY)==0 &&
-                                ltr?.beginGap(frame.data,epoch.get(),SystemClock.elapsedRealtime())==true
-                            networkGap(started)
-                            if(started)ltr?.remoteAnchor()?.let(requestRemoteLtr)
-                            if(testGap)reportRemoteLtr("LTR TEST successor: actualLost=$actualLost; LTR attempted=$started")
+                            val gapNow=SystemClock.elapsedRealtime()
+                            val eligible=spec.ltr && !waitingKey && previous!=null && ltr?.canRecover()==true
+                            // Only negotiated Wi-Fi LTR may defer an isolated loss.
+                            // USB EOF/reset, non-LTR and multi-loss keep immediate IDR.
+                            val action=if(spec.isNativeUdp && !usbSession && spec.ltr)
+                                LtrRecovery.nativeGap(lost,frame!=null,eligible,gapNow,pendingGapAt)
+                            else if(lost>0 && frame!=null && eligible && lost==1)
+                                LtrRecovery.GapAction.TRY
+                            else LtrRecovery.GapAction.IDR
+                            if(action==LtrRecovery.GapAction.WAIT) {
+                                if(pendingGapAt<0L)pendingGapAt=gapNow
+                            } else {
+                                val lossAt=if(pendingGapAt>=0L)pendingGapAt else gapNow
+                                val totalLost=lost+if(pendingGapAt>=0L)1 else 0
+                                pendingGapAt=-1L
+                                val started=action==LtrRecovery.GapAction.TRY && frame!=null && previous!=null &&
+                                    frame.id-previous==2 && frame.flags and (Wire.KEY or Wire.DISCONTINUITY)==0 &&
+                                    ltr?.beginGap(frame.data,epoch.get(),gapNow,lossAt)==true
+                                networkGap(started)
+                                if(started)ltr?.remoteAnchor()?.let(requestRemoteLtr)
+                                if(spec.ltr)reportRemoteLtr("LTR real gap: lost=$totalLost; successor=${frame?.id}; previous=$previous; action=$action; attempted=$started; waitMs=${gapNow-lossAt}")
+                                if(frame==null)lastNativeId=null
+                            }
                         }
-                        if(frame==null)lastNativeId=null
                     }
-                    if(testGap){testOmitted=false;ltrTest?.complete()}
                     if(frame!=null)lastNativeId=frame.id
                     accept(frame)
                 } else {
