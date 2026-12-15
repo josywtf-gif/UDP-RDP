@@ -122,6 +122,7 @@ class MainActivity: Activity() {
     private lateinit var saveReport: Switch
     private lateinit var fitDisplay: Switch
     private var qualityResolutionLabel:TextView?=null
+    private val presetBitrateLabels=mutableListOf<TextView>()
     private var changingFitDisplay=false
     // 0 = idle; 1 = geometry permission; 2 = stream permission.
     private var fitPermissionStage=0
@@ -745,8 +746,8 @@ class MainActivity: Activity() {
         "codec" -> "Аппаратное сжатие видео. HEVC эффективнее при одинаковом битрейте, если поддерживается устройствами." to "chip"
         "resolution" -> "Размер изображения без растяжения и увеличения выше родного." to "quality"
         "fps" -> "Целевая частота кадров; фактическая зависит от источника." to "speed"
-        "bitrate" -> "Целевой битрейт кодера фиксируется на выбранном значении. UDP адаптирует защиту от потерь и темп отправки, не снижая битрейт." to "network"
-        "mode" -> "CBR поддерживает выбранную цель, VBR меняет объём данных по сложности сцены. Цель не снижается автоматически при перегрузке сети." to "network"
+        "bitrate" -> "В Wi-Fi RTP выбранное значение — верхняя граница. При устойчивой перегрузке битрейт плавно снижается не более чем на 2 Мбит/с. USB и TCP используют фиксированное значение." to "network"
+        "mode" -> "CBR поддерживает текущую цель, VBR меняет объём данных по сложности сцены. В Wi-Fi RTP целевой битрейт плавно адаптируется в заданном диапазоне." to "network"
         "key_interval_v4" -> "Период ключевых кадров. По запросу — экспериментальный GOP без регулярных IDR; аварийное восстановление сохраняется." to "frames"
         "low" -> "Запрашивает режим минимальной задержки аппаратного кодера." to "speed"
         "noB" -> "Убирает переупорядочивание B-кадров при поддержке кодером." to "frames"
@@ -932,6 +933,7 @@ class MainActivity: Activity() {
                     gravity=Gravity.CENTER; background=shape(fieldColor,12);setPadding(dp(5),dp(10),dp(5),dp(10))
                 }
                 if(preset==StreamQualityPreset.QUALITY && i==0)qualityResolutionLabel=chip
+                if(i==2)presetBitrateLabels.add(chip)
                 values.addView(chip,LinearLayout.LayoutParams(0,-2,1f).apply { if(i>0)leftMargin=dp(6) })
             }
             detail.full(values);detail.space(6)
@@ -1185,13 +1187,21 @@ class MainActivity: Activity() {
         if (!::customSummary.isInitialized || !::codec.isInitialized || !::resolution.isInitialized ||
             !::fps.isInitialized || !::bitrate.isInitialized || !::transport.isInitialized) return
         rememberCustom()
+        val adaptive=!isUsb && effective(transport)==0
+        StreamQualityPreset.entries.forEachIndexed { index,preset ->
+            presetBitrateLabels.getOrNull(index)?.text=if(isUsb)"${preset.mbps} Мбит/с"
+                else "${StreamQualityPreset.wifiBitrateRange(preset.wifiMbps*1_000_000).first/1_000_000}–${preset.wifiMbps} Мбит/с"
+        }
         val selected=StreamResolution.entries.getOrNull(resolution.selectedItemPosition)
         val res=if(fit && selected!=null)DisplayFitProfile.fromShortEdge(selected.shortEdge).let { (if(selected.shortEdge==0 || selected.shortEdge==1440)"до " else "")+"${it.width}×${it.height}" } else selected?.label ?: "—"
         val rate = fps.selectedItem?.toString() ?: "—"
         val coding = codec.selectedItem?.toString()?.substringBefore(" /") ?: "Нет кодека"
         val network = listOf("Adaptive RTP / RS FEC", "TCP · тест")
             .getOrElse(transport.selectedItemPosition) { "—" }
-        customSummary.text = "$res · $rate FPS · $coding\n${bitrate.progress + 2} Мбит/с · $network"
+        val upper=bitrate.progress+2
+        val floor=StreamQualityPreset.wifiBitrateRange(upper*1_000_000).first/1_000_000
+        val bitrateText=if(adaptive && floor<upper)"$floor–$upper" else upper.toString()
+        customSummary.text = "$res · $rate FPS · $coding\n$bitrateText Мбит/с · $network"
         tuningBindings.values.forEach { it.refresh() }
     }
     private fun refreshConnection() {
@@ -1440,6 +1450,7 @@ class MainActivity: Activity() {
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
             .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[effective(transport)]).putExtra("codec",supported[effective(codec)]).putExtra("shortEdge",streamResolution.let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",preset?.fps ?: selectedFps()).putExtra("bitrate",(preset?.mbps ?: (bitrate.progress+2))*1000000)
+            .putExtra("wifiBitrateCeiling",(preset?.wifiMbps ?: (bitrate.progress+2))*1000000)
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",effective(asyncEncoder))
             .putExtra("encoderCap",customTuning(encoderCap))
             .putExtra("encoderRate",customTuning(encoderRate))

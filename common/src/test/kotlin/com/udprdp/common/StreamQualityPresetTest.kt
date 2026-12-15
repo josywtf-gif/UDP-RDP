@@ -48,6 +48,41 @@ class StreamQualityPresetTest {
         assertEquals(14,StreamQualityPreset.migrateBitrate(StreamResolution.NATIVE.ordinal,1,14,false))
         assertEquals(14,StreamQualityPreset.migrateBitrate(StreamResolution.QHD.ordinal,0,14,false))
     }
+    @Test fun wifiRangesAlwaysUseSelectedCeilingAndCodecFloor() {
+        val p=StreamQualityPreset
+        assertEquals(listOf(7,10,14),StreamQualityPreset.entries.map{it.wifiMbps})
+        for(upper in 2..50) {
+            assertEquals(maxOf(2,upper-2)*1_000_000..upper*1_000_000,p.wifiBitrateRange(upper*1_000_000))
+        }
+        assertEquals(15_000_000..17_000_000,p.wifiBitrateRange(17_000_000))
+        assertEquals(9_000_000..10_000_000,p.wifiBitrateRange(10_000_000,9_000_000))
+        assertEquals(10_000_000..10_000_000,p.wifiBitrateRange(10_000_000,10_000_000))
+    }
+    @Test fun bitratePressureIsSustainedAndRecoverySlow() {
+        val p=LinkPressure.Bitrate(8_000_000..10_000_000)
+        var current=10_000_000
+        fun tick(at:Long,pressure:Boolean,smooth:Boolean=pressure,ready:Boolean=true):Int? {
+            val next=p.next(at,ready,pressure,smooth,current)
+            if(next!=null)current=next
+            return next
+        }
+        for(at in 0L..1500L step 250)assertNull(tick(at,true))
+        for(at in 1750L..3000L step 250)assertNull(tick(at,false))
+        for(at in 3250L..5000L step 250)assertNull(tick(at,true))
+        assertEquals(9_500_000,tick(5250,true))
+        for(at in 5500L..6000L step 250)assertNull(tick(at,true))
+        assertEquals(9_000_000,tick(6250,true))
+        for(at in 6500L..11000L step 250)tick(at,true)
+        assertEquals(8_000_000,current)
+        for(at in 11250L..13000L step 250)assertNull(tick(at,false,true))
+        for(at in 13250L..23000L step 250)assertNull(tick(at,false))
+        assertEquals(8_250_000,tick(23250,false))
+        for(at in 23500L..26000L step 250)assertNull(tick(at,false))
+        assertEquals(8_500_000,tick(26250,false))
+        assertNull(tick(50000,false))
+        assertNull(tick(50250,false,ready=false))
+        assertNull(tick(50500,true))
+    }
     @Test fun fixedQualityAndUiMapping() {
         assertEquals(listOf("Скорость","Баланс","Качество"),StreamQualityPreset.entries.map{it.label})
         assertEquals(listOf(StreamResolution.HD,StreamResolution.FULL_HD,StreamResolution.NATIVE),StreamQualityPreset.entries.map{it.resolution})

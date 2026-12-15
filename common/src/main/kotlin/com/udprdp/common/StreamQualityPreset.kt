@@ -7,6 +7,7 @@ enum class StreamQualityPreset(val label:String,val resolution:StreamResolution,
     BALANCE("Баланс",StreamResolution.FULL_HD,60,10),
     QUALITY("Качество",StreamResolution.NATIVE,30,12);
 
+    val wifiMbps:Int get()=when(this){SPEED->7;BALANCE->10;QUALITY->14}
     val resolutionIndex:Int get()=resolution.ordinal
     val fpsIndex:Int get()=streamFps.indexOf(fps)
 
@@ -29,6 +30,11 @@ enum class StreamQualityPreset(val label:String,val resolution:StreamResolution,
         // Explicit QHD uses the existing quality profile, like native 1440p fit.
         fun forResolution(resolution:StreamResolution):StreamQualityPreset =
             entries.firstOrNull { it.resolution==resolution } ?: QUALITY
+
+        /** One rule for every resolution and FPS. The caller validates the selected
+         * target against the codec; the floor may be higher if the codec requires it. */
+        fun wifiBitrateRange(selected:Int,codecMin:Int=2_000_000):IntRange =
+            maxOf(2_000_000,codecMin,selected-2_000_000).coerceAtMost(selected)..selected
 
         /** Default for a new/reset custom profile; native retains the QHD policy. */
         fun defaultBitrate(resolution:StreamResolution,fps:Int):Int = when(forResolution(resolution)) {

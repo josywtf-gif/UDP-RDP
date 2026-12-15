@@ -33,14 +33,14 @@
 
 | Пресет | Разрешение | FPS | Битрейт |
 | --- | --- | ---: | ---: |
-| Скорость | 720p | 60 | 6 Мбит/с |
-| Баланс | 1080p | 60 | 10 Мбит/с |
-| Качество | Родное / до 1440p при подгонке | 30 | 12 Мбит/с |
+| Скорость | 720p | 60 | Wi-Fi 5–7 / USB 6 Мбит/с |
+| Баланс | 1080p | 60 | Wi-Fi 8–10 / USB 10 Мбит/с |
+| Качество | Родное / до 1440p при подгонке | 30 | Wi-Fi 12–14 / USB 12 Мбит/с |
 | Свои параметры | На выбор | 30/60 | 2–50 Мбит/с |
 
 Целевой битрейт новых и сброшенных профилей (Мбит/с): 720p — 4/6, 1080p — 7/10, 1440p и родное — 12/18 для 30/60 FPS соответственно. Сохранённые ручные значения не меняются.
 
-Разрешение зависит от пропорций исходного экрана и возможностей аппаратных кодеков. Родное разрешение не масштабируется вверх. Программа не снижает целевой битрейт и разрешение динамически для компенсации сетевых потерь.
+Разрешение зависит от пропорций исходного экрана и возможностей аппаратных кодеков. Родное разрешение не масштабируется вверх. В Wi-Fi RTP выбранный целевой битрейт — верхняя граница, нижняя на 2 Мбит/с меньше (не ниже 2 Мбит/с и минимума кодера). При устойчивой перегрузке цель плавно снижается, при стабильной связи восстанавливается. Возможности кодера могут сузить диапазон. USB/TCP сохраняют фиксированный битрейт. Разрешение и FPS не меняются динамически.
 
 ### Дополнительные настройки
 
@@ -112,14 +112,14 @@ Choose a role on first launch. The app remembers your choice and opens the corre
 
 | Preset | Resolution | FPS | Bitrate |
 | --- | --- | ---: | ---: |
-| Speed | 720p | 60 | 6 Mbps |
-| Balance | 1080p | 60 | 10 Mbps |
-| Quality | Native / up to 1440p with display fitting | 30 | 12 Mbps |
+| Speed | 720p | 60 | Wi-Fi 5–7 / USB 6 Mbps |
+| Balance | 1080p | 60 | Wi-Fi 8–10 / USB 10 Mbps |
+| Quality | Native / up to 1440p with display fitting | 30 | Wi-Fi 12–14 / USB 12 Mbps |
 | Custom | Selectable | 30/60 | 2–50 Mbps |
 
 Default target bitrates for new and reset profiles (Mbps): 720p — 4/6, 1080p — 7/10, 1440p and native — 12/18 for 30/60 FPS respectively. Saved manual values are preserved.
 
-Resolution depends on the source aspect ratio and hardware codec capabilities. Native resolution is never upscaled. The application does not dynamically lower the target bitrate or resolution to compensate for network loss.
+Resolution depends on the source aspect ratio and hardware codec capabilities. Native resolution is never upscaled. For Wi-Fi RTP the selected target is the ceiling, with a floor 2 Mbps below it (not below 2 Mbps or the encoder minimum). Sustained pressure reduces the target gradually; stable feedback restores it. Codec limits may narrow the range. USB/TCP retain a fixed target. Resolution and FPS are not dynamically changed.
 
 ### Advanced settings
 
