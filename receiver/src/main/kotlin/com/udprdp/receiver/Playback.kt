@@ -25,6 +25,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
     private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,usbSession:Boolean=false,private val error:(Throwable)->Unit) {
     private val fpsTuning=FixedFpsPolicy.forFps(spec.fps)?.presentation
+    private val confirmRecoveryOnInput=DecodeRecoveryGate.requiresInputConfirmation(spec.isNativeUdp,usbSession && spec.transport=="tcp",spec.fps)
     private val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
     private val pacerWaitMs=FramePacer.resolveWaitMs(requestedPacerWaitMs,spec.fps,gamingPace,usbSession)
     private val allowPhase=ManualTuning.switchMode(phaseMode)!=ManualTuning.OFF
@@ -229,11 +230,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         // earlier valid references. Its eventual input success must not confirm
         // a newer recovery episode.
         var recoveryId=1L
-        var pendingRecoveryKeyId:Int?=null
         fun invalidateKeyRecovery() {
-            if(spec.isNativeUdp) {
-                if(!awaitingKey || pendingRecoveryKeyId!=null)recoveryId++
-                pendingRecoveryKeyId=null
+            if(confirmRecoveryOnInput) {
+                val hadPending=epoch.invalidateRecoveryKey()
+                if(spec.isNativeUdp && (!awaitingKey || hadPending))recoveryId++
             }
             awaitingKey=true
         }
@@ -505,10 +505,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         submitted.incrementAndGet();lastInputMs=SystemClock.elapsedRealtime()
                         if(key){
                             needKey=false;oversizedKeys=0
-                            if(spec.isNativeUdp)synchronized(epoch) {
-                                if(unit.epoch==epoch.get() && pendingRecoveryKeyId==unit.frame.id) {
-                                    pendingRecoveryKeyId=null;awaitingKey=false
-                                    requestKey(false,false,false,false,recoveryId,true)
+                            if(confirmRecoveryOnInput)synchronized(epoch) {
+                                if(epoch.confirmRecoveryKey(unit.epoch,unit.frame.id)) {
+                                    awaitingKey=false
+                                    if(spec.isNativeUdp)requestKey(false,false,false,false,recoveryId,true)
                                 }
                             }
                         }
@@ -602,8 +602,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 transferred=true
                 if(key) {
                     waitingKey=false;pendingResync=false;firstRecovery=true
-                    if(spec.isNativeUdp) {
-                        if(awaitingKey && pendingRecoveryKeyId==null)pendingRecoveryKeyId=frame.id
+                    if(confirmRecoveryOnInput) {
+                        if(awaitingKey)epoch.queueRecoveryKey(frame.id)
                     } else awaitingKey=false
                 }
                 }
