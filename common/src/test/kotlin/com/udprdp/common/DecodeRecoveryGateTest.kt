@@ -21,10 +21,15 @@ class DecodeRecoveryGateTest {
             assertEquals(fps==60,DecodeRecoveryGate.requiresInputConfirmation(false,true,fps))
         }
     }
-    @Test fun queuedKeyMustMatchSuccessfulInputAndConfirmOnlyOnce(){
+    @Test fun queuedKeyRequiresMatchingInputAndOutputAndConfirmsOnlyOnce(){
         val g=DecodeRecoveryGate()
         g.queueRecoveryKey(10)
         g.queueRecoveryKey(11)
+        assertFalse(g.confirmRecoveryKey(0,11))
+        assertFalse(g.confirmRecoveryKey(0,10))
+        assertFalse(g.markRecoveryKeySubmitted(0,11))
+        assertTrue(g.markRecoveryKeySubmitted(0,10))
+        assertFalse(g.markRecoveryKeySubmitted(0,10))
         assertFalse(g.confirmRecoveryKey(0,11))
         assertTrue(g.confirmRecoveryKey(0,10))
         assertFalse(g.confirmRecoveryKey(0,10))
@@ -33,15 +38,22 @@ class DecodeRecoveryGateTest {
     @Test fun gapAndInputFailureCannotConfirmStaleRecoveryKey(){
         val g=DecodeRecoveryGate()
         g.queueRecoveryKey(10)
+        assertTrue(g.markRecoveryKeySubmitted(0,10))
         assertTrue(g.invalidateRecoveryKey())
         g.queueRecoveryKey(11)
         assertFalse(g.confirmRecoveryKey(0,10))
+        assertFalse(g.markRecoveryKeySubmitted(0,10))
+        assertTrue(g.markRecoveryKeySubmitted(0,11))
         assertTrue(g.fail(0))
+        assertFalse(g.confirmRecoveryKey(0,11))
         assertTrue(g.invalidateRecoveryKey())
         assertTrue(g.consume())
         g.queueRecoveryKey(12)
         assertFalse(g.confirmRecoveryKey(0,12))
         assertFalse(g.confirmRecoveryKey(1,11))
+        assertFalse(g.confirmRecoveryKey(1,12))
+        assertFalse(g.markRecoveryKeySubmitted(0,12))
+        assertTrue(g.markRecoveryKeySubmitted(1,12))
         assertTrue(g.confirmRecoveryKey(1,12))
     }
     @Test fun explicitRecoverySupersedesOldNotice(){

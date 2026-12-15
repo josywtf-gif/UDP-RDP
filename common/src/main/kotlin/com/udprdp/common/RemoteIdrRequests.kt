@@ -1,7 +1,8 @@
 package com.udprdp.common
 
 /** One remote UDP recovery episode per decoder generation. Confirmation means
- * the receiver submitted a usable key AU to MediaCodec, not panel presentation.
+ * at least a usable key AU submitted to MediaCodec (older peers); updated
+ * receivers wait for matching decoder output, not panel presentation.
  * A later episode is never closed by an older or reordered confirmation. */
 class RemoteIdrRequests {
     private var generation=-1

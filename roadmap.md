@@ -617,3 +617,12 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — LTR-PROBE-001 — WAITING_FOR_TEST
 
 - Target LTR-first for compatible codecs, remove routine IDRs only after proving correct recovery and no quality degradation; IDR mandatory at startup, flush/recreation, reconnect, configuration change or absent/invalid reference. First isolated probe: actual mark/use metadata, intact vs omitted-frame pixel comparison, smartphone/TV decode. Then generation-scoped acknowledged reference identity, integrate existing recovery and feedback, preserve fallback; no incompatible protocol change without approval. Both Wi-Fi and USB, no extra software queues/workers. Prior beta.294 device gate remains open; no production LTR enabled yet.
+
+
+## 2026-12-15 — LTR-PROBE-001-PHONE — FAIL (recovery)
+
+- Qualcomm LTR parameter acceptance and reference syntax observed, but gap-decoded pixel hashes did not match intact samples. Do not enable LTR or remove routine IDRs. User prefers normal APK testing; no additional standalone probe task requested. See changelog.
+
+## 2026-12-15 — RECOVERY-OUTPUT-CONFIRM-001 — WAITING_FOR_TEST
+
+- Direct normal APK correctness prerequisite: match existing recovery key identity to actual decoder output before UDP recovery acknowledgement, preserving watchdog input-progress and all existing transport, codec and FPS policies. IDR remains active; no LTR runtime activation. CI, Wi-Fi60/30 and USB60/30 matched gameplay, recovery and stop/reconnect comparison pending. No new protocol, settings or diagnostics. Revert this specific commit if regression; later LTR work requires verified recovery and agreed compatible feedback design.
