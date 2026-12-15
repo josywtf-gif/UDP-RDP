@@ -254,7 +254,7 @@ public final class ProbeActivity extends Activity {
         append("ZIP saved");
     }
     private void importZip(Uri uri,Surface surface) throws Exception {
-        // Accept only the six named samples and report.txt; no arbitrary paths.
+        // Accept only the named codec/mode samples and report.txt; no arbitrary paths.
         java.util.Set<String> seen=new java.util.HashSet<>();
         long total=0;
         try(InputStream raw=getContentResolver().openInputStream(uri)){
@@ -282,7 +282,8 @@ public final class ProbeActivity extends Activity {
             CodecProbe.notCancelled();
             File f=new File(incoming,name);
             append("PHONE SAMPLE "+name+" sha256="+hash(f));
-            try{CodecProbe.decode(f,null,surface,this::append);}
+            try{CodecProbe.decode(f,null,surface,this::append);
+                if(mode.equals("ltr")||mode.equals("baseline"))CodecProbe.decodeGap(f,null,surface,this::append); }
             catch(InterruptedException e){throw e;}
             catch(Exception e){append("DECODE "+name+" FAILED: "+e);}
             count++;

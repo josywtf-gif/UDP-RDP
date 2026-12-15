@@ -96,13 +96,25 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "        val update=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_refresh,\"Проверить обновления\") { updater.check() }\n        header.addView(update,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))\n",
+    "a": "        val settings=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,\"Настройки\") {\n            if(AppModeNavigation.isUnified(this))showRoleSettings() else updater.showAbout()\n        }\n        val theme=Ui.themeButton(this) {\n            if(appearanceChanging)Unit\n            else if(session==null && !closingSession && drainingSessions.get()==0 && updater.canChangeAppearance()) {\n                appearanceChanging=true\n                Ui.toggleTheme(this)\n            }\n            else android.widget.Toast.makeText(this,\"Сначала завершите трансляцию или обновление\",android.widget.Toast.LENGTH_SHORT).show()\n        }\n        header.addView(theme,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)).apply { rightMargin=Ui.dp(this@MainActivity,10) })\n        header.addView(settings,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))\n",
     "b": "",
     "count": 1
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "        update.requestFocus()",
+    "a": "            .setNeutralButton(\"О программе\"){_,_->updater.showAbout()}\n",
+    "b": "",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        updater.destroy()\n",
+    "b": "",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        settings.requestFocus()",
     "b": "        root.isFocusable=true;root.requestFocus()",
     "count": 1
   },

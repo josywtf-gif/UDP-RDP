@@ -612,3 +612,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 - Base beta.293 CI PASS; user-authorized correctness follow-up. Enforce the existing 150 ms partial TCP AU deadline even when late bytes are readable, using the existing reset/loss feedback. USB and optional Wi-Fi TCP only, 30/60 FPS; no UDP, encoder, pacing, queue, protocol or UI changes. Eight regression scenarios plus recovery on a fresh socket; see changelog.
 - Candidate CI and device comparison pending. Prior USB fixes and cleanup still require hardware acceptance; no subsequent media tuning before PASS. Single-commit revert if regression.
+
+
+## 2026-12-15 — LTR-PROBE-001 — WAITING_FOR_TEST
+
+- Target LTR-first for compatible codecs, remove routine IDRs only after proving correct recovery and no quality degradation; IDR mandatory at startup, flush/recreation, reconnect, configuration change or absent/invalid reference. First isolated probe: actual mark/use metadata, intact vs omitted-frame pixel comparison, smartphone/TV decode. Then generation-scoped acknowledged reference identity, integrate existing recovery and feedback, preserve fallback; no incompatible protocol change without approval. Both Wi-Fi and USB, no extra software queues/workers. Prior beta.294 device gate remains open; no production LTR enabled yet.
