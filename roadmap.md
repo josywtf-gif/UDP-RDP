@@ -607,3 +607,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 - First bounded cleanup after initial project-wide audit: remove orphaned, unexported TEST20 Activity and unreachable test-only code in production sender/report/plan; retain standard session logs and isolated codec-probe scene/tools. Net 340 source/test lines removed. Base beta.292 CI PASS; hardware acceptance still open. Adapter comparison 80/82 unchanged; two pre-existing obsolete UI anchors block separate probe generation. See changelog.
 - New release CI and normal Wi-Fi/USB smoke pending. Follow-up separately: repair existing probe UI anchors; TCP partial AU age enforcement; updater permission return; lifecycle ownership; prove legacy/diagnostic-only code reachability before removal. No transport/codec/pacing tuning until accepted. Single-commit revert if regression.
+
+## 2026-12-15 — TCP-PARTIAL-DEADLINE-P1 — WAITING_FOR_TEST
+
+- Base beta.293 CI PASS; user-authorized correctness follow-up. Enforce the existing 150 ms partial TCP AU deadline even when late bytes are readable, using the existing reset/loss feedback. USB and optional Wi-Fi TCP only, 30/60 FPS; no UDP, encoder, pacing, queue, protocol or UI changes. Eight regression scenarios plus recovery on a fresh socket; see changelog.
+- Candidate CI and device comparison pending. Prior USB fixes and cleanup still require hardware acceptance; no subsequent media tuning before PASS. Single-commit revert if regression.

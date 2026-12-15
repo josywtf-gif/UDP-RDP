@@ -932,10 +932,11 @@ struct Engine {
             if(!sameHost(from,peer)||fcntl(c,F_SETFL,fcntl(c,F_GETFL,0)|O_NONBLOCK)<0){close(c);return nullptr;}
             client=c;fcntl(client,F_SETFD,FD_CLOEXEC);int size=64*1024;setsockopt(client,SOL_SOCKET,SO_RCVBUF,&size,sizeof(size));
         }
-        pollfd p{client,POLLIN,0};if(poll(&p,1,2)<=0){
-            if(partial!=Clock::time_point{}&&Clock::now()-partial>150ms)resetClient(true);
-            return nullptr;
-        }
+        pollfd p{client,POLLIN,0};const int ready=poll(&p,1,2);
+        // An expired partial AU must not become valid just because the
+        // remaining bytes are now readable.
+        if(partial!=Clock::time_point{}&&Clock::now()-partial>150ms){resetClient(true);return nullptr;}
+        if(ready<=0)return nullptr;
         auto deadline=Clock::now()+3ms;
         while(Clock::now()<deadline){
             bool header=headRead<tcpHeader.size();
@@ -944,7 +945,9 @@ struct Engine {
             ssize_t n=recv(client,dst,remain,MSG_DONTWAIT);
             if(n==0){resetClient(true);return nullptr;}
             if(n<0){if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)return nullptr;resetClient(true);return nullptr;}
-            if(partial==Clock::time_point{})partial=Clock::now();
+            const auto receivedAt=Clock::now();
+            if(partial==Clock::time_point{})partial=receivedAt;
+            else if(receivedAt-partial>150ms){resetClient(true);return nullptr;}
             if(header){
                 headRead+=size_t(n);if(headRead<tcpHeader.size())continue;
                 auto* b=tcpHeader.data();uint32_t size=u32(b+28),flags=u32(b+12);

@@ -555,6 +555,45 @@ static void tcpFailureDiagnostics(){
     assert(tx.tcpBytesRemaining==-1&&tx.tcpWouldBlock==0&&tx.tcpOutq==-1);
     close(pair[1]);
 }
+static void tcpPartialAssemblyDeadline(){
+    // Exercise both split header and split body using real stream sockets.
+    // Backdate the existing first-byte timestamp instead of sleeping.
+    for(size_t prefix:{size_t(12),size_t(38)})for(bool expired:{false,true})for(bool tailReady:{false,true}){
+        Engine rx;rx.tcp=true;rx.receiver=true;rx.token=123;
+        int pair[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+        rx.client=pair[0];
+        uint8_t bytes[40]{};
+        p32(bytes,TCP_MAGIC);p32(bytes+4,rx.token);p32(bytes+8,1);
+        p32(bytes+12,KEY);p64(bytes+16,1000);p32(bytes+24,0);p32(bytes+28,4);
+        bytes[36]=1;bytes[37]=2;bytes[38]=3;bytes[39]=4;
+        p32(bytes+32,crc32(bytes+36,4));
+        assert(send(pair[1],bytes,prefix,MSG_NOSIGNAL)==ssize_t(prefix));
+        assert(!rx.receiveTcp());
+        assert(rx.partial!=Clock::time_point{}&&rx.losses==0);
+        assert(rx.headRead==std::min(prefix,size_t(36))&&rx.bodyRead==(prefix>36?prefix-36:0));
+        if(expired)rx.partial=Clock::now()-200ms;
+        if(tailReady)assert(send(pair[1],bytes+prefix,sizeof(bytes)-prefix,MSG_NOSIGNAL)==ssize_t(sizeof(bytes)-prefix));
+        auto frame=rx.receiveTcp();
+        if(expired){
+            assert(!frame&&rx.client==-1&&rx.losses==1&&rx.packets==0);
+            assert(rx.headRead==0&&rx.bodyRead==0&&rx.partial==Clock::time_point{});
+            // A new connection can submit a fresh key without stale bytes.
+            close(pair[1]);assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+            rx.client=pair[0];p32(bytes+8,2);
+            assert(send(pair[1],bytes,sizeof(bytes),MSG_NOSIGNAL)==ssize_t(sizeof(bytes)));
+            auto fresh=rx.receiveTcp();
+            assert(fresh&&fresh->id==2&&fresh->data==std::vector<uint8_t>({1,2,3,4}));
+            assert(rx.losses==1&&rx.packets==1);
+        }else if(tailReady){
+            assert(frame&&frame->id==1&&frame->data==std::vector<uint8_t>({1,2,3,4}));
+            assert(rx.client>=0&&rx.losses==0&&rx.packets==1);
+        }else{
+            assert(!frame&&rx.client>=0&&rx.losses==0&&rx.packets==0);
+            assert(rx.partial!=Clock::time_point{});
+        }
+        close(pair[1]);
+    }
+}
 static void tcpBackpressureSnapshot(){
     Engine rx,tx;rx.tcp=tx.tcp=true;rx.receiver=true;rx.token=tx.token=123;
     auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
@@ -644,7 +683,7 @@ int main(){
      e.tcp=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
      e.tcp=false;e.receiver=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
      e.receiver=false;e.smooth=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);}
-    tcpFailureDiagnostics();tcpBackpressureSnapshot();
+    tcpFailureDiagnostics();tcpBackpressureSnapshot();tcpPartialAssemblyDeadline();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
