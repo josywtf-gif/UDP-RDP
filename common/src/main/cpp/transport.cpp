@@ -123,7 +123,7 @@ int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int norm
     return large&&bitrate>0&&bitrate<=16000000?std::clamp(bitrate/1000000*5,12,60):0;
 }
 // Reuse wake compensation for queued ordinary AUTO deltas only on clean
-// fast cadence, inside an original LargeDeltaWindow. No rate change.
+// fast cadence, inside an existing large-P or ordinary queue-age deadline.
 bool normalWindowWake(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps,int budgetUs,int64_t cadenceUs){
     return !key&&!gentle&&bytes<LARGE_DELTA_BYTES&&bitrate>0&&bitrate<=16000000&&
         normalMbps==0&&largeMbps==0&&budgetUs>0&&cadenceUs>=14000&&cadenceUs<=20000;
@@ -579,7 +579,7 @@ struct Engine {
         const bool budgetedLarge=!key&&n>=LARGE_DELTA_BYTES&&budgetUs>0;
         const bool cleanLarge=budgetedLarge&&!gentle;
         // Android System.nanoTime and native steady_clock share CLOCK_MONOTONIC.
-        // This is an immutable admission timestamp, not a new native timer.
+        // This is a bounded sender deadline, not a new native timer.
         const auto deltaWindowEnd=Clock::time_point(std::chrono::duration_cast<Clock::duration>(
             std::chrono::nanoseconds(deltaWindowUntilNs)));
         const bool windowNormal=deltaWindowUntilNs!=0&&started<deltaWindowEnd&&
@@ -587,7 +587,7 @@ struct Engine {
         const auto paceNow=Clock::now();
         const auto remainingUs=std::chrono::duration_cast<std::chrono::microseconds>(deadline-paceNow).count();
         const auto debtUs=std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-paceNow).count());
-        // The existing window timestamp is passed only for already queued deltas.
+        // The bounded deadline is passed only for already queued deltas.
         // On the clean 60 FPS AUTO path, drain that backlog in half a source slot.
         const bool drainWindow=windowNormal&&fpsTuning.preflightGentleLarge&&paceNow<deltaWindowEnd;
         if(drainWindow)floorUs=std::min(floorUs,int(cadenceUs/2));

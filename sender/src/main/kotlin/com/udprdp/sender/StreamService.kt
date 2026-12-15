@@ -989,7 +989,10 @@ class StreamService:Service() {
                                     currentSpec.transport=="native" && key && (wireFlags and Wire.DISCONTINUITY!=0 ||
                                         remoteIdrRequests.hasUnconfirmedRequest(currentSpec.generation,remoteDecoderEpoch)),
                                     unit.payload.size,pacingBitrate),remaining,
-                                budget.deltaWakeDeadline(unit.deltaWindowUntilNs, start, start-unit.queuedNs))
+                                budget.deltaWakeDeadline(unit.deltaWindowUntilNs, start, start-unit.queuedNs,
+                                    currentSpec.transport=="native" && !key && !recoveryBudget &&
+                                        !videoCongested && !smoothPackets && !sendQueue.isEmpty() &&
+                                        !budget.largeDelta(false,unit.payload.size)))
                         }
                         else {
                             val bytes=ByteArray(unit.payload.size)

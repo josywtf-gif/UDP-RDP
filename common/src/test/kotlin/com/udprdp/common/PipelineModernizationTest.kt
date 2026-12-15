@@ -67,6 +67,18 @@ class PipelineModernizationTest {
         assertEquals(0L,b.deltaWakeDeadline(until,until+1,40_000_000L))
         assertEquals(0L,b.deltaWakeDeadline(until,until-180_000_001L,40_000_000L))
         assertEquals(0L,PipelineBudget(30).deltaWakeDeadline(until,now,40_000_000L))
+        // A normal queued P can reuse fast drain before the third FIFO slot
+        // expires, without inheriting the 180ms large-frame recovery window.
+        val half=8_333_333L
+        assertEquals(0L,b.deltaWakeDeadline(0L,now,half-1,true))
+        assertEquals(now+b.sendQueueNs-half,b.deltaWakeDeadline(0L,now,half,true))
+        assertEquals(now+b.sendQueueNs-28_092_000L,b.deltaWakeDeadline(0L,now,28_092_000L,true))
+        assertEquals(0L,b.deltaWakeDeadline(0L,now,b.sendQueueNs,true))
+        assertEquals(0L,b.deltaWakeDeadline(0L,now,half,false))
+        assertEquals(0L,b.deltaWakeDeadline(until,now,half,true))
+        assertEquals(0L,b.deltaWakeDeadline(until,until,half,true))
+        assertEquals(0L,PipelineBudget(30).deltaWakeDeadline(0L,now,20_000_000L,true))
+        assertEquals(32000,b.nativeSendBudgetUs(false,false,b.sendQueueNs))
         assertEquals(180_000_000L,b.recoveryWindowNs)
         assertEquals(8,b.recoveryQueueCapacity)
     }
