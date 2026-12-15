@@ -1007,7 +1007,22 @@ class StreamService:Service() {
                         val failureCode=stats?.getOrNull(27)?.toInt()
                         // Native stages 2/3/4 leave no connected socket.
                         if(usbTcp && failureCode!=null && failureCode in 2..4)usbRecovery.set(UsbVideoRecovery.NEEDS_REQUEST)
-                        val discarded=1+recoverSend(unit.epoch)
+                        // The failed AU already has a wire sequence number. If an
+                        // eligible successor is ready, keep the epoch intact and let
+                        // the receiver's existing gap/LTR proof choose the repair.
+                        // No speculative USE, extra queue wait or TCP changes.
+                        val deferToLtr=renewLtr && currentSpec.isNativeUdp && !key && !workerNeedsKey &&
+                            synchronized(sendEpoch) {
+                                val successor=sendQueue.peek()
+                                unit.epoch==sendEpoch.get() && acknowledged && !videoCongested &&
+                                    !requestSync.get() && !confirmedLossSync.get() && pendingKey.get()==null &&
+                                    !remoteIdrRequests.hasPending(currentSpec.generation,remoteDecoderEpoch) &&
+                                    successor!=null && successor.epoch==unit.epoch &&
+                                    successor.flags and Wire.KEY==0 && successor.ptsUs>unit.ptsUs &&
+                                    end-successor.queuedNs in 0L..budget.recoverySendAgeLimit(false,queuedRecovery(successor,end)) &&
+                                    remoteTracker?.reserveLocalGap(unit.ptsUs,unit.epoch)==true
+                            }
+                        val discarded=if(deferToLtr)1 else 1+recoverSend(unit.epoch)
                         if(currentSpec.isNativeUdp && reportEnabled)sessionReport?.noteEncoder("UdpSendFailure: id=$id; key=$key; bytes=${unit.payload.size}; ageUs=$queueUs; budgetUs=$remaining; elapsedUs=$sendUs; recoveryAdmission=$recoveryBudget; discarded=$discarded",currentSpec.generation)
                         if(reliableTcp && reportEnabled) {
                             val stage=if(remaining<=0)"budget" else when(failureCode) {

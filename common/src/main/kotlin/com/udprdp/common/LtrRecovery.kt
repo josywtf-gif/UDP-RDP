@@ -49,11 +49,14 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
     private var renewNotBefore=0L
     private var useObserved=false
     private var markRequested=false
+    // TX only: at most one locally failed transmitted AU per parsed anchor.
+    // The receiver must still prove its decoded anchor through the existing request.
+    private var localGapReserved=false
     private fun resetRenewal(){renewNotBefore=0L;useObserved=false;markRequested=false}
     @Synchronized fun invalidate() {
         headers=null;candidatePts=Long.MIN_VALUE;anchorPts=Long.MIN_VALUE
         generation=-1;lastNum=-1;deadline=0;requested=false;sent=false;failed=false
-        recoveryPts=Long.MIN_VALUE;recovered=false;attempted=false;resetRenewal()
+        recoveryPts=Long.MIN_VALUE;recovered=false;attempted=false;localGapReserved=false;resetRenewal()
     }
     @Synchronized fun key(config:ByteArray,data:ByteBuffer,pts:Long,epoch:Int) {
         if(deadline!=0L)log("LTR cancelled by IDR")
@@ -86,7 +89,7 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
             // matching decoder output before authorizing a new recovery.
             val renewed=renewable && attempted && (recovered || markRequested)
             if(renewed)attempted=false
-            anchorPts=Long.MIN_VALUE;candidatePts=pts
+            anchorPts=Long.MIN_VALUE;candidatePts=pts;localGapReserved=false
             resetRenewal()
             log("LTR slot=0 marked ptsUs="+pts+if(renewed)"; renewed P anchor" else "")
         } else if(renewNotBefore>0L && p.usesZero)useObserved=true
@@ -113,6 +116,15 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
     @Synchronized fun authorizeRemote(anchor:Long,now:Long):Boolean {
         if(anchor!=anchorPts || !requested || failed || deadline==0L || now>=deadline)return false
         requested=false;sent=true;return true
+    }
+    /** Allow an already numbered UDP P-picture loss to reach the normal RX
+     * gap detector. Never issue USE based on the sender's candidate alone.
+     * A failed anchor, stale epoch or second local failure needs normal IDR. */
+    @Synchronized fun reserveLocalGap(failedPts:Long,epoch:Int):Boolean {
+        if(!renewable || attempted || localGapReserved || epoch!=generation ||
+            candidatePts==Long.MIN_VALUE || failedPts<=candidatePts)return false
+        localGapReserved=true
+        return true
     }
     /** Sender instance sees all encoded pictures, including missing receiver AUs.
      * A receiver's exact output-confirmed PTS is the proof for its current slot.

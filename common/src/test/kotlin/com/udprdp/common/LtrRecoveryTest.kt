@@ -87,6 +87,39 @@ class LtrRecoveryTest {
         assertTrue(rx.candidate(nal("41e6b91045ffdbd3"),103,1))
         assertTrue(rx.decoded(103,1))
     }
+    @Test fun isolatedLocalSendFailureReusesRemoteProofWithoutConsumingUse() {
+        val tx=LtrRecovery(renewable=true){}
+        val rx=LtrRecovery(renewable=true){}
+        tx.key(config,nal(idr),100,8);rx.key(config,nal(idr),100,1)
+        assertFalse(tx.reserveLocalGap(100,8)) // never sacrifice anchor
+        assertFalse(tx.reserveLocalGap(101,9)) // stale epoch
+        assertTrue(tx.healthy(nal(p1),101,8))
+        assertTrue(tx.healthy(nal(p2),102,8))
+        assertTrue(tx.reserveLocalGap(101,8))
+        assertFalse(tx.reserveLocalGap(102,8)) // another local failure -> IDR
+        assertFalse(rx.beginGap(nal(p2),1,10)) // no decoded anchor yet
+        rx.decoded(100,1)
+        assertTrue(rx.beginGap(nal(p2),1,10))
+        assertFalse(tx.allowRemoteUse(99,8))
+        assertTrue(tx.allowRemoteUse(100,8)) // actual receiver request
+        assertFalse(tx.reserveLocalGap(103,8))
+        tx.remoteUseIssued(11,8)
+        assertTrue(rx.authorizeRemote(100,11))
+        assertFalse(rx.candidate(nal(p2),102,1))
+        val repair="41e6b91045ffdbd3"
+        assertTrue(tx.healthy(nal(repair),103,8))
+        assertTrue(rx.candidate(nal(repair),103,1))
+        assertTrue(rx.decoded(103,1))
+        assertTrue(tx.takeRenewal(511,8))
+        assertTrue(tx.healthy(nal("41e84a8fcf1a3771"),104,8))
+        assertFalse(tx.reserveLocalGap(104,8))
+        assertTrue(tx.reserveLocalGap(105,8)) // parsed new anchor
+        tx.invalidate()
+        assertFalse(tx.reserveLocalGap(106,8))
+        val periodic=LtrRecovery{}
+        periodic.key(config,nal(idr),100,8)
+        assertFalse(periodic.reserveLocalGap(101,8))
+    }
     @Test fun remoteGapWithoutAckOrExpiredAckCannotConfirm() {
         val rx=LtrRecovery{}
         rx.key(config,nal(idr),100,1);rx.decoded(100,1)
