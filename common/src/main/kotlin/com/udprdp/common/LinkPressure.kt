@@ -24,6 +24,22 @@ class LinkPressure {
      * A single 1500ms pressure hold cannot trigger a decrease. No catch-up
      * steps after a stall; require fresh consecutive observations. */
     class Bitrate(private val range:IntRange) {
+        companion object {
+            private fun nominalBytes(ceiling:Int,fps:Int):Long =
+                (ceiling.toLong()+8L*fps-1)/(8L*fps)
+
+            // TX-worker only: classify a complete AU using its measured FIFO
+            // age and synchronous send cost, not unrelated interval maxima.
+            fun deliveryPressure(ceiling:Int,fps:Int,bytes:Int,key:Boolean,queueUs:Int,sendUs:Int):Boolean {
+                if(key || ceiling<=0 || fps<=0 || queueUs<0 || sendUs<0)return false
+                val nominal=nominalBytes(ceiling,fps)
+                val period=1_000_000L/fps
+                val half=period/2
+                if(bytes<nominal || sendUs<half)return false
+                return (bytes>=nominal*2 && queueUs.toLong()+sendUs>=period) ||
+                    queueUs>=period
+            }
+        }
         private var sampled=-1L
         private var pressureSince=-1L
         private var cleanSince=-1L
@@ -35,12 +51,19 @@ class LinkPressure {
         // self-amplifying threshold. IDRs and ordinary size variation are exempt.
         fun observeFrame(now:Long,bytes:Int,fps:Int,key:Boolean) {
             if(key || bytes<128*1024 || fps<=0)return
-            val nominal=(range.last.toLong()+8L*fps-1)/(8L*fps)
+            val nominal=nominalBytes(range.last,fps)
             if(bytes<maxOf(128*1024L,nominal*6))return
             if(bytes>=maxOf(256*1024L,nominal*12) ||
                 (lastLargeAt>=0 && now-lastLargeAt in 0L..500L)) {
-                burstAt=now;lastLargeAt=-1L;cleanSince=-1L
+                observeDelivery(now,now);lastLargeAt=-1L
             } else lastLargeAt=now
+        }
+        // Encoder worker consumes a single latest qualified TX event. A
+        // delayed observation must not overwrite fresher encoded-frame evidence.
+        fun observeDelivery(now:Long,eventAt:Long) {
+            if(eventAt>=0 && now-eventAt in 0L..1000L) {
+                burstAt=maxOf(burstAt,eventAt);cleanSince=-1L
+            }
         }
         // Receiver recovery and stale ACKs must prohibit increases, not
         // discard evidence of sustained congestion on an active generation.

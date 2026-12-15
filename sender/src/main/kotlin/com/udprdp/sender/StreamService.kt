@@ -865,6 +865,9 @@ class StreamService:Service() {
         // Keep the existing transport headroom; lowering encoder load must not
         // also slow delivery of already encoded reference pictures.
         val pacingBitrate=rateRange.last
+        val adaptiveRate=rateRange.first<rateRange.last
+        // Single generation-local mailbox; no per-frame allocation or queue.
+        val txPressureAt=AtomicLong(-1L)
         // Same AVC proof as RX; separate instance observes every encoded AU,
         // including the one a remote receiver did not get.
         // Share the renewable anchor lifecycle across Wi-Fi and ADB USB.
@@ -1004,6 +1007,10 @@ class StreamService:Service() {
                     val end=System.nanoTime()
                     val sendUs=((end-start)/1000).toInt()
                     maxCounter(sendMaxUs,sendUs)
+                    if(adaptiveRate && currentSpec.isNativeUdp && token==encoderToken &&
+                        unit.epoch==sendEpoch.get() &&
+                        LinkPressure.Bitrate.deliveryPressure(pacingBitrate,currentSpec.fps,unit.payload.size,key,queueUs,sendUs))
+                        txPressureAt.set(SystemClock.elapsedRealtime())
                     if(!sent) {
                         if(guardEnabled)localVideoPressure.incrementAndGet()
                         sendFailures.incrementAndGet()
@@ -1094,7 +1101,9 @@ class StreamService:Service() {
                 }
                 if(acknowledged && !wasAck) { sourceHealth.reset();healthySourceWindows=0;needsKey=true;syncOutstanding=false;requestSync.set(true) }
                 wasAck=acknowledged
+                val deliveryAt=if(txPressureAt.get()>=0L)txPressureAt.getAndSet(-1L) else -1L
                 val now=SystemClock.elapsedRealtime()
+                if(deliveryAt>=0L)ratePolicy?.observeDelivery(now,deliveryAt)
                 val nextRate=ratePolicy?.next(now,acknowledged &&
                     firstSourceOutputGeneration==currentSpec.generation && attachedGeneration==currentSpec.generation,
                     videoCongested,smoothPackets,actualBitrate,

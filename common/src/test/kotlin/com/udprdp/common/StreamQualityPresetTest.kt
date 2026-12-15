@@ -166,6 +166,46 @@ class StreamQualityPresetTest {
         stale.observeFrame(100,785185,60,false)
         assertNull(stale.next(1101,true,false,false,10_000_000))
     }
+    @Test fun deliveryEvidenceUsesSameFrameSizeAgeAndSendCost() {
+        for(fps in listOf(30,60))for(mbps in listOf(7,10,14,17,50)) {
+            val ceiling=mbps*1_000_000
+            val nominal=((ceiling.toLong()+8L*fps-1)/(8L*fps)).toInt()
+            val period=1_000_000/fps
+            val half=period/2
+            fun pressure(bytes:Int,age:Int,send:Int,key:Boolean=false)=
+                LinkPressure.Bitrate.deliveryPressure(ceiling,fps,bytes,key,age,send)
+            assertFalse(pressure(nominal*2,0,half))
+            assertFalse(pressure(nominal*2,period,half-1))
+            assertFalse(pressure(nominal-1,period,period))
+            assertFalse(pressure(nominal*2,period,period,true))
+            assertTrue(pressure(nominal*2,period-half,half))
+            assertTrue(pressure(nominal*2,0,period))
+            assertTrue(pressure(nominal,period,half))
+        }
+        assertTrue(LinkPressure.Bitrate.deliveryPressure(10_000_000,60,785185,false,5779,31474))
+        assertFalse(LinkPressure.Bitrate.deliveryPressure(10_000_000,60,161454,false,0,5000))
+    }
+    @Test fun deliveryFeedbackSharesCooldownFloorAndExpiry() {
+        val p=LinkPressure.Bitrate(8_000_000..10_000_000)
+        assertNull(p.next(0,true,false,false,10_000_000))
+        p.observeDelivery(250,200)
+        assertEquals(9_500_000,p.next(250,true,false,false,10_000_000))
+        p.observeDelivery(500,500)
+        assertNull(p.next(500,true,false,false,9_500_000))
+        assertEquals(9_000_000,p.next(1250,true,false,false,9_500_000))
+        p.observeDelivery(2501,1500)
+        assertNull(p.next(2501,true,false,false,9_000_000))
+        p.observeFrame(2750,785185,60,false)
+        p.observeDelivery(2750,1750)
+        assertEquals(8_500_000,p.next(2751,true,false,false,9_000_000))
+        p.observeDelivery(4000,4000)
+        assertEquals(8_000_000,p.next(4000,true,false,false,8_500_000))
+        p.observeDelivery(5000,5000)
+        assertNull(p.next(5000,true,false,false,8_000_000))
+        p.observeDelivery(5250,5250)
+        assertNull(p.next(5250,false,false,false,8_000_000))
+        assertNull(p.next(5500,true,false,false,8_000_000))
+    }
     @Test fun fixedQualityAndUiMapping() {
         assertEquals(listOf("Скорость","Баланс","Качество"),StreamQualityPreset.entries.map{it.label})
         assertEquals(listOf(StreamResolution.HD,StreamResolution.FULL_HD,StreamResolution.NATIVE),StreamQualityPreset.entries.map{it.resolution})
