@@ -103,6 +103,79 @@ class LtrRecoveryTest {
         assertTrue(gate.expire(2020))
         assertTrue(gate.arm(2021))
     }
+    @Test fun renewedAnchorAllowsSecondRecoveryOnlyAfterDecodedMark() {
+        val rx=LtrRecovery(renewable=true){}
+        val tx=LtrRecovery(renewable=true){}
+        val use3="41e6b91045ffdbd3"
+        val mark4="41e84a8fcf1a3771"
+        val next6="41ec208bffdbd3c0"
+        val use7="41eeb91045ffdbd3"
+        rx.key(config,nal(idr),100,1);tx.key(config,nal(idr),100,8)
+        rx.decoded(100,1)
+        assertTrue(tx.healthy(nal(p1),101,8))
+        assertTrue(tx.healthy(nal(p2),102,8))
+        assertTrue(rx.beginGap(nal(p2),1,10))
+        assertTrue(tx.allowRemoteUse(100,8))
+        tx.remoteUseIssued(11,8)
+        assertFalse(tx.takeRenewal(1000,8)) // command alone
+        assertTrue(rx.authorizeRemote(100,11))
+        assertFalse(rx.candidate(nal(p2),102,1))
+        assertTrue(tx.healthy(nal(use3),103,8))
+        assertTrue(rx.candidate(nal(use3),103,1))
+        assertTrue(rx.decoded(103,1))
+        assertFalse(rx.canTest())
+        assertFalse(tx.takeRenewal(510,8))
+        assertFalse(tx.takeRenewal(511,9))
+        assertTrue(tx.takeRenewal(511,8))
+        assertFalse(tx.takeRenewal(512,8))
+        assertFalse(tx.allowRemoteUse(100,8)) // MARK command is not proof
+        assertTrue(tx.healthy(nal(mark4),104,8))
+        assertTrue(rx.healthy(nal(mark4),104,1))
+        assertFalse(rx.canTest())
+        assertFalse(rx.decoded(104,9))
+        assertFalse(rx.canTest())
+        assertFalse(tx.allowRemoteUse(100,8)) // overwritten identity
+        assertFalse(rx.decoded(104,1)) // confirms anchor, not recovery
+        assertTrue(rx.canTest())
+        assertTrue(tx.healthy(nal("41eab91045ffdbd3"),105,8))
+        assertTrue(tx.healthy(nal(next6),106,8))
+        assertTrue(rx.beginGap(nal(next6),1,1000))
+        assertEquals(104L,rx.remoteAnchor())
+        assertTrue(tx.allowRemoteUse(104,8))
+        assertFalse(rx.authorizeRemote(100,1001))
+        assertTrue(rx.authorizeRemote(104,1001))
+        assertFalse(rx.candidate(nal(next6),106,1))
+        assertTrue(rx.candidate(nal(use7),107,1))
+        assertTrue(rx.decoded(107,1))
+        assertFalse(rx.canTest())
+    }
+    @Test fun markBeforeRecoveryOutputCannotRearmAndLegacyPolicyStaysStrict() {
+        for(renewable in listOf(false,true)){
+            val rx=LtrRecovery(renewable=renewable){}
+            rx.key(config,nal(idr),100,1);rx.decoded(100,1)
+            assertTrue(rx.beginGap(nal(p2),1,10))
+            assertTrue(rx.authorizeRemote(100,11))
+            assertFalse(rx.candidate(nal(p2),102,1))
+            assertTrue(rx.candidate(nal("41e6b91045ffdbd3"),103,1))
+            if(!renewable)assertTrue(rx.decoded(103,1))
+            assertFalse(rx.healthy(nal("41e84a8fcf1a3771"),104,1))
+            assertFalse(rx.canTest())
+            assertFalse(rx.decoded(104,1))
+        }
+    }
+    @Test fun renewalCannotSurviveEpochOrRearmWithoutBitstreamMark() {
+        val tx=LtrRecovery(renewable=true){}
+        tx.key(config,nal(idr),100,8)
+        assertTrue(tx.allowRemoteUse(100,8))
+        tx.remoteUseIssued(1,8)
+        assertTrue(tx.healthy(nal(p1),101,8))
+        assertTrue(tx.takeRenewal(501,8))
+        assertFalse(tx.allowRemoteUse(100,8))
+        assertFalse(tx.allowRemoteUse(101,8))
+        tx.invalidate()
+        assertFalse(tx.takeRenewal(1000,8))
+        assertFalse(tx.allowRemoteUse(100,8))
+    }
     @Test fun timeoutAndNewIdrInvalidatePendingAttempt() {
         val g=LtrRecovery{}
         g.key(config,nal(idr),10,0);g.decoded(10,0)

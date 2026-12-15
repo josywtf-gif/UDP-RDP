@@ -844,7 +844,12 @@ class StreamService:Service() {
         val currentSpec=spec ?: return
         // Same AVC proof as RX; separate instance observes every encoded AU,
         // including the one a remote receiver did not get.
-        val remoteTracker=if(currentSpec.ltr)LtrRecovery{} else null
+        // Renewable anchor trial is isolated to the tested Wi-Fi, on-demand GOP.
+        // USB and periodic GOP keep the original one-use policy.
+        val renewLtr=currentSpec.ltr && currentSpec.isNativeUdp && !usbSession && onDemandGop
+        val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr) { detail ->
+            if(renewLtr)sessionReport?.noteEncoder("TX "+detail,currentSpec.generation)
+        } else null
         val configCache=CodecConfigCache(currentSpec.codec)
         var config=ByteArray(0)
         val partial=PartialAccessUnit(VideoBufferPool.MAX_FRAME)
@@ -1089,6 +1094,7 @@ class StreamService:Service() {
                         val ok=runCatching { codecCall("requestLTR") { codec.setParameters(Bundle().apply { putInt(LtrRecovery.USE,LtrRecovery.USE_VALUE) }) } }.isSuccess
                         sessionReport?.noteEncoder("Remote LTR use: anchorPtsUs="+request.anchor+"; accepted="+ok,currentSpec.generation)
                         if(ok && token==encoderToken && spec?.generation==currentSpec.generation) {
+                            remoteTracker?.remoteUseIssued(SystemClock.elapsedRealtime(),sendEpoch.get())
                             val socket=control;val target=host
                             if(socket!=null && target!=null)runCatching {
                                 Wire.send(socket,target,Wire.CONTROL,Wire.control("ltrAck",session,org.json.JSONObject()
@@ -1097,6 +1103,15 @@ class StreamService:Service() {
                             }
                         }
                     } else if(currentSpec.ltr)sessionReport?.noteEncoder("Remote LTR declined: stale/unknown anchor or chain not healthy",currentSpec.generation)
+                }
+                if(renewLtr && acknowledged && !needsKey && !syncOutstanding &&
+                    !requestSync.get() && !confirmedLossSync.get() && !remotePending && !videoCongested &&
+                    pendingKey.get()==null && queuedKeyEpoch==sendEpoch.get() &&
+                    remoteTracker?.takeRenewal(now,sendEpoch.get())==true) {
+                    val ok=runCatching { codecCall("markLTR") { codec.setParameters(Bundle().apply {
+                        putInt(LtrRecovery.MARK,LtrRecovery.MARK_VALUE)
+                    }) } }.isSuccess
+                    sessionReport?.noteEncoder("LTR renew MARK: slot=0; accepted=$ok; awaiting P bitstream mark",currentSpec.generation)
                 }
                 val keyInFlight=pendingKey.get()?.epoch==sendEpoch.get()
                 val localReset=needsKey && !syncOutstanding

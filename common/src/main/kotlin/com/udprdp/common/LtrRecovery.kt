@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 
 /** Generation-local, one-slot negotiated recovery experiment. Called by the existing RX/decoder
  * workers and encoder drain. No new transport flag, queue or worker. */
-class LtrRecovery(private val log:(String)->Unit) {
+class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->Unit) {
     companion object {
         const val COUNT="vendor.qti-ext-enc-ltr-count.num-ltr-frames"
         const val MARK="vendor.qti-ext-enc-ltr.mark-frame"
@@ -14,6 +14,10 @@ class LtrRecovery(private val log:(String)->Unit) {
         // mask representation for slot 0; never infer success from setParameters.
         const val USE_VALUE=1
         const val WAIT_MS=120L
+        const val MARK_VALUE=0
+        // Let the existing recovery deadline and decoder pipeline settle before
+        // replacing the only reference. This is not a periodic mark timer.
+        const val RENEW_AFTER_MS=500L
     }
     private var headers:AvcLtrHeaders?=null
     private var candidatePts=Long.MIN_VALUE
@@ -27,10 +31,14 @@ class LtrRecovery(private val log:(String)->Unit) {
     private var recoveryPts=Long.MIN_VALUE
     private var recovered=false
     private var attempted=false
+    private var renewNotBefore=0L
+    private var useObserved=false
+    private var markRequested=false
+    private fun resetRenewal(){renewNotBefore=0L;useObserved=false;markRequested=false}
     @Synchronized fun invalidate() {
         headers=null;candidatePts=Long.MIN_VALUE;anchorPts=Long.MIN_VALUE
         generation=-1;lastNum=-1;deadline=0;requested=false;sent=false;failed=false
-        recoveryPts=Long.MIN_VALUE;recovered=false;attempted=false
+        recoveryPts=Long.MIN_VALUE;recovered=false;attempted=false;resetRenewal()
     }
     @Synchronized fun key(config:ByteArray,data:ByteBuffer,pts:Long,epoch:Int) {
         if(deadline!=0L)log("LTR cancelled by IDR")
@@ -51,15 +59,22 @@ class LtrRecovery(private val log:(String)->Unit) {
     @Synchronized fun healthy(data:ByteBuffer,pts:Long,epoch:Int):Boolean {
         if(headers==null)return true
         val p=next(data)
-        if(epoch!=generation || p==null || p.changesReference || (p.marksZero && (recovered || deadline!=0L))){
+        if(epoch!=generation || p==null || p.changesReference ||
+            (p.marksZero && (deadline!=0L || (recovered && !renewable)))){
             val unsafe=recovered || recoveryPts!=Long.MIN_VALUE
             invalidate()
             return !unsafe
         }
         if(p.marksZero){
+            // RX must have completed recovery, TX must have requested renewal.
+            // A new mark retires the old identity immediately; RX still needs
+            // matching decoder output before authorizing a new recovery.
+            val renewed=renewable && attempted && (recovered || markRequested)
+            if(renewed)attempted=false
             anchorPts=Long.MIN_VALUE;candidatePts=pts
-            log("LTR slot=0 marked ptsUs="+pts)
-        }
+            resetRenewal()
+            log("LTR slot=0 marked ptsUs="+pts+if(renewed)"; renewed P anchor" else "")
+        } else if(renewNotBefore>0L && p.usesZero)useObserved=true
         return true
     }
     private fun start(now:Long):Boolean {
@@ -93,10 +108,25 @@ class LtrRecovery(private val log:(String)->Unit) {
     }
     /** Sender instance sees all encoded pictures, including missing receiver AUs.
      * A receiver's exact output-confirmed PTS is the proof for its current slot.
-     * Never accept a stale/overwritten anchor or more than one use per GOP. */
+     * Never accept a stale/overwritten anchor or more than one use per anchor. */
     @Synchronized fun allowRemoteUse(anchor:Long,epoch:Int):Boolean {
         if(attempted || epoch!=generation || anchor==Long.MIN_VALUE || anchor!=candidatePts)return false
         attempted=true
+        return true
+    }
+    /** TX only: an accepted USE is not evidence that the bitstream used it.
+     * A later parsed explicit slot-zero reference is required before MARK. */
+    @Synchronized fun remoteUseIssued(now:Long,epoch:Int) {
+        if(renewable && attempted && generation==epoch && candidatePts!=Long.MIN_VALUE){
+            renewNotBefore=now+RENEW_AFTER_MS;useObserved=false;markRequested=false
+        }
+    }
+    /** One MARK request per consumed anchor. If the driver ignores it, never
+     * rearm from the command alone; the next loss falls back to IDR. */
+    @Synchronized fun takeRenewal(now:Long,epoch:Int):Boolean {
+        if(!renewable || !attempted || generation!=epoch || !useObserved ||
+            renewNotBefore==0L || now<renewNotBefore || markRequested)return false
+        markRequested=true
         return true
     }
     @Synchronized fun waiting()=deadline!=0L

@@ -676,3 +676,7 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — LTR-TV-OK-001 — WAITING_FOR_TEST
 
 - User-approved TV-remote local one-shot P-AU omission in negotiated LTR beta stream, after beta.304 normal USB test; OK/Enter, confirmed anchor, two-second arm expiry, no Loopback or sender control changes. Reuse existing real exact-hole recovery and bounded IDR fallback. Synthetic marker in normal report. CI and TV pixel/visible recovery verification pending, Wi-Fi first then USB smoke, new GOP for independent repetitions. Base unified CI PASS; separate diagnostic adapter failure remains unrelated. Stable untouched. See changelog.
+
+## 2026-12-15 — LTR-RENEW-001 — WAITING_FOR_TEST
+
+- beta.305 unified CI PASS; controlled Wi-Fi recovery 2/2 (81/68 ms) and user reports no visible disruption; pixel integrity not instrumentally measured. USB physical test explicitly deferred, not PASS. User authorizes Wi-Fi on-demand renewal after each recovery: existing slot zero, one MARK after USE evidence and 500ms minimum, exact parsed P mark and decoder output before rearm, existing IDR fallback. No periodic renewal before first loss, no USB transport/policy, queues, timing, protocol or stable changes. New CI and repeated same-GOP TV tests pending. See changelog.
