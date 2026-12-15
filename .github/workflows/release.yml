@@ -22,6 +22,33 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+          # The publication branches are not the repository's default branch.
+          # Save reusable Gradle task outputs here instead of only restoring main.
+          cache-read-only: false
+      - name: Prepare native compiler cache
+        id: native-cache
+        run: |
+          if ! command -v ccache >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends ccache || {
+              echo "::warning::ccache unavailable; continuing with normal compilation"
+              exit 0
+            }
+          fi
+          echo "CCACHE_DIR=$HOME/.cache/udprdp-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=300M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Restore native compiler cache
+        if: steps.native-cache.outputs.enabled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/udprdp-ccache
+          key: udprdp-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-cache.outputs.image }}-${{ hashFiles('common/src/main/cpp/**', 'common/src/test/cpp/**', 'common/build.gradle.kts') }}
+          restore-keys: |
+            udprdp-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-cache.outputs.image }}-
       - name: Resolve release channel and independent version
         id: version
         env:
@@ -55,12 +82,15 @@ jobs:
       - name: Test Opus 5 ms audio and loss concealment
         run: |
           cmake -S common/src/main/cpp -B /tmp/udprdp-opus-test -DUDPRDP_HOST_OPUS_TEST=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/udprdp-opus-test --parallel 2
+          cmake --build /tmp/udprdp-opus-test --parallel "$(nproc)"
           ctest --test-dir /tmp/udprdp-opus-test --output-on-failure
       - name: Test release retention policy
         run: python3 -m unittest discover -s tools -p 'test_prune_releases.py'
       - name: Test protocol and build unified APK
-        run: gradle :common:testReleaseUnitTest :sender:assembleRelease --no-daemon -PversionCode="${{ steps.version.outputs.code }}" -PversionName="${{ steps.version.outputs.name }}"
+        run: gradle :common:testReleaseUnitTest :sender:assembleRelease --no-daemon --build-cache --parallel -PversionCode="${{ steps.version.outputs.code }}" -PversionName="${{ steps.version.outputs.name }}"
+      - name: Native compiler cache statistics
+        if: steps.native-cache.outputs.enabled == 'true'
+        run: ccache --show-stats
       - name: Sign and verify unified release APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
