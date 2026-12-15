@@ -587,9 +587,14 @@ struct Engine {
         const auto paceNow=Clock::now();
         const auto remainingUs=std::chrono::duration_cast<std::chrono::microseconds>(deadline-paceNow).count();
         const auto debtUs=std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-paceNow).count());
-        // Include elapsed CRC/setup and prior pacing debt; retain the hard rate ceiling.
-        if(cleanLarge)floorUs=int(std::max<int64_t>(1,std::min<int64_t>(floorUs,remainingUs-debtUs-2000)));
-        const int largeDeadlineUs=autoLargeDeltaDeadlineUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs,cadenceUs);
+        // The existing window timestamp is passed only for already queued deltas.
+        // On the clean 60 FPS AUTO path, drain that backlog in half a source slot.
+        const bool drainWindow=windowNormal&&fpsTuning.preflightGentleLarge&&paceNow<deltaWindowEnd;
+        if(drainWindow)floorUs=std::min(floorUs,int(cadenceUs/2));
+        // Include elapsed CRC/setup and prior pacing debt, including in the AUTO ceiling.
+        if(cleanLarge||drainWindow)floorUs=int(std::max<int64_t>(1,std::min<int64_t>(floorUs,remainingUs-debtUs-2000)));
+        int largeDeadlineUs=autoLargeDeltaDeadlineUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs,cadenceUs);
+        if(largeDeadlineUs>0&&fpsTuning.preflightGentleLarge)largeDeadlineUs=std::min(largeDeadlineUs,floorUs);
         const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs,largeDeadlineUs);
         if(!key){
             if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
@@ -620,15 +625,29 @@ struct Engine {
             messages[i].msg_hdr.msg_iovlen=2;
         }
         size_t used=0;
+        // Reuse the large-AU preflight after an actual socket-pressure transition.
+        // Track only successfully submitted wire bytes; no extra buffer or queue.
+        const bool pressurePreflight=budgetedLarge&&fpsTuning.preflightGentleLarge&&!smooth&&!slowCadence&&
+            largeDeltaMbps==0&&bitrate>0&&bitrate<=16000000&&cadenceUs>=14000&&cadenceUs<=20000;
+        int64_t remainingWireBits=wireBits;
         auto flush=[&](){
             if(!used)return true;
             const auto before=Clock::now();
+            const bool heldPressure=before<socketPressureUntil;
+            const int64_t pressureRate=heldPressure?std::min(rate,boundedPacingRate(rate,wireBits,bitrate,key,true)):rate;
+            // Do not wait out a doomed AU when the real pressure hold spans its
+            // entire remaining deadline. The original IDR recovery owns failure.
+            if(pressurePreflight&&heldPressure&&socketPressureUntil>=deadline&&
+                !largeDeltaFits(remainingWireBits,pressureRate,
+                    std::chrono::duration_cast<std::chrono::microseconds>(deadline-before).count(),
+                    std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-before).count())))
+                return false;
             const bool waited=nextPacketBurst>before;
             if(waited)std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
             const auto begin=Clock::now();
             txMaxPaceUs=std::max<int64_t>(txMaxPaceUs,std::chrono::duration_cast<std::chrono::microseconds>(begin-before).count());
             if(begin>=deadline)return false;
-            burstRate=Clock::now()<socketPressureUntil?std::min(rate,boundedPacingRate(rate,wireBits,bitrate,key,true)):rate;burstStarted=begin;
+            burstRate=Clock::now()<socketPressureUntil?pressureRate:rate;burstStarted=begin;
             size_t done=0;
             auto progressAt=begin;
             const auto stallLimit=key?30ms:18ms;
@@ -662,6 +681,7 @@ struct Engine {
                 break;
             }
             const bool ok=done==used;
+            if(pressurePreflight)remainingWireBits-=int64_t(burstBytes)*8;
             // Compensate actual scheduled waits for clean large P frames,
             // including diagnostic targets. Never advance the prior schedule.
             // Partial/blocked batches retain conservative pacing.

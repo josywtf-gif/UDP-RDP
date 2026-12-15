@@ -529,12 +529,15 @@ static void largeDeltaBudgetRoundTrip(){
     assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
     tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
     assert(tx.init());
-    std::vector<uint8_t> large(360000,42),small(4096,17);std::vector<Frame> frames;
-    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<3)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
+    std::vector<uint8_t> large(360000,42),small(4096,17),queued(80000,43);std::vector<Frame> frames;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<4)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
     assert(tx.sendFrame(1,KEY,1000000,0,small.data(),small.size(),12000000,2,false));
     assert(tx.sendFrame(2,0,1016667,0,large.data(),large.size(),12000000,2,false,90000));
     assert(tx.sendFrame(3,0,1033334,0,small.data(),small.size(),12000000,2,false));
-    reader.join();assert(frames.size()==3&&frames[1].data==large&&frames[2].data==small&&rx.losses==0);
+    const auto window=std::chrono::duration_cast<std::chrono::nanoseconds>((Clock::now()+100ms).time_since_epoch()).count();
+    assert(tx.sendFrame(4,0,1050001,0,queued.data(),queued.size(),12000000,2,false,45000,window));
+    assert(tx.txNormalDeltaMaxMbps>=70&&tx.txNormalDeltaMaxMbps<=80);
+    reader.join();assert(frames.size()==4&&frames[1].data==large&&frames[2].data==small&&frames[3].data==queued&&rx.losses==0);
 }
 static void adaptiveLargeDeltaPreflight(){
     // beta.306: 786038 bytes, 3 parity shards, 89328 us remaining budget.
