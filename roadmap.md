@@ -597,3 +597,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 - Explicitly authorized local P0 after beta.290 log: reuse decoder recovery gate to confirm USB60 only after successful current-epoch key submission, not RX queue admission. Preserve UDP acknowledgements, USB30, legacy, existing request timing, queues, codec, pacing, bitrate, and diagnostics. See changelog for baseline and limits.
 - CI and identical-device USB60 A/B test pending; check visible corruption/recovery, FPS, overload/flush/IDR and latency, USB30 and Wi-Fi60 smoke. This change does not establish the cause of all visual corruption. Revert the single P0 commit if regression; P1/P2 blocked on acceptance.
+
+## 2026-12-15 — USB-VIDEO-EOF-001 — WAITING_FOR_TEST
+
+- User-authorized USB correctness fix, not tuning: preserve buffered video bytes after peer CLSE until input EOF, reject obsolete channel writes, serialize local socket publication with existing disconnect lock. Keep all existing settings, buffers, diagnostics, Wi-Fi, audio/control and protocol unchanged. See changelog; base P0 CI PASS, hardware acceptance pending.
+- Regression tests and new CI pending; repeat USB60/30 game, stop/reconnect, Wi-Fi smoke, compare existing logs. No claim that EOF handling caused the prior visual corruption. Single-commit revert if regression; no P1/P2 optimization yet.

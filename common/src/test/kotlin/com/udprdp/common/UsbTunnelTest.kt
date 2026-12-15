@@ -89,6 +89,40 @@ class UsbTunnelTest {
             }
         }
     }
+    @Test fun videoRelayDrainsBufferedTailAfterPeerClose() {
+        val scratch=ByteArray(4)
+        val data=byteArrayOf(1,2,3,4,5,6,7,8,9)
+        val input=ByteArrayInputStream(data)
+        val first=input.read(scratch)
+        // The channel may be closed at ADB level; its InputStream still
+        // exposes unread WRTE bytes. The local session remains current.
+        val out=ByteArrayOutputStream()
+        UsbTunnel.relayVideo(input,out,scratch,first,UsbTunnel.Timing()){true}
+        assertArrayEquals(data,out.toByteArray())
+        assertEquals(-1,input.read())
+    }
+    @Test fun videoRelayDoesNotWritePrefixAfterLocalCancellation() {
+        val input=ByteArrayInputStream(byteArrayOf(1,2,3))
+        val scratch=ByteArray(2)
+        val first=input.read(scratch)
+        val out=ByteArrayOutputStream()
+        UsbTunnel.relayVideo(input,out,scratch,first,UsbTunnel.Timing()){false}
+        assertEquals(0,out.size())
+        assertEquals(1,input.available())
+    }
+    @Test fun videoRelayDoesNotWriteChunkReadAfterCancellation() {
+        var current=true
+        val input=object:InputStream() {
+            override fun read():Int=error("bulk read expected")
+            override fun read(b:ByteArray,off:Int,len:Int):Int {
+                b[off]=9;current=false;return 1
+            }
+        }
+        val scratch=byteArrayOf(1,2)
+        val out=ByteArrayOutputStream()
+        UsbTunnel.relayVideo(input,out,scratch,2,UsbTunnel.Timing()){current}
+        assertArrayEquals(byteArrayOf(1,2),out.toByteArray())
+    }
     @Test fun usbTimingReportsPeakAndResetsWithoutRetainingSamples() {
         val timing=UsbTunnel.Timing()
         assertEquals(-1L,timing.takePeakUs())
