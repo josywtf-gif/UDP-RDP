@@ -38,7 +38,16 @@ internal class AvcLtrHeaders private constructor(private val sps:Sps,private val
             fun emit(from:Int,to:Int) {require(from<to && ++count<=32);val h=data.get(from).toInt() and 255;require(h and 128==0);read(h,from+1,to)}
             if(prefix(i)>0)while(i<end) {
                 val k=prefix(i);require(k>0);val from=i+k;i=from
-                while(i<end && prefix(i)==0)i++
+                while(i<end) {
+                    // A start code must begin with zero. Skip four bytes only
+                    // if none is zero; keep exact checks at every boundary.
+                    if(i+4<=end) {
+                        val word=data.getInt(i)
+                        if(((word-0x01010101) and word.inv() and 0x80808080.toInt())==0){i+=4;continue}
+                    }
+                    if(prefix(i)>0)break
+                    i++
+                }
                 emit(from,i)
             } else while(i<end) {
                 require(end-i>=4)

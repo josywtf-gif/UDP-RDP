@@ -27,6 +27,30 @@ class LtrRecoveryTest {
         assertNull(h.picture(nal(p1+"000001"+p1)))
         assertNull(AvcLtrHeaders.from(byteArrayOf(1,2)))
     }
+    @Test fun largeAnnexBScanPreservesExactNalBoundaries() {
+        val h=AvcLtrHeaders.from(config)!!
+        val expected=h.picture(nal(p2))!!
+        val head=hex("00000001"+p2)
+        // Header-parser fixture, not a decodable compressed picture.
+        for(shift in 0..3){
+            val au=ByteArray(786045+shift){0x55.toByte()}
+            head.copyInto(au)
+            hex("00000301").copyInto(au,head.size+shift)
+            fun direct(bytes:ByteArray):ByteBuffer =
+                ByteBuffer.allocateDirect(bytes.size+3).apply {position(3);put(bytes);flip();position(3)}
+            assertEquals(expected,h.picture(ByteBuffer.wrap(au)))
+            assertEquals(expected,h.picture(direct(au)))
+            for(prefix in listOf("000001","00000001")){
+                assertEquals(expected,h.picture(direct(au+hex(prefix+"0680"))))
+                assertNull(h.picture(direct(au+hex(prefix+p2)))) // second slice still rejected
+                assertNull(h.picture(direct(au+hex(prefix)))) // empty NAL still rejected
+            }
+        }
+        val payload=hex(p2)+ByteArray(200){0x55.toByte()}
+        val lengthPrefixed=ByteBuffer.allocate(4+payload.size).putInt(payload.size).put(payload)
+        lengthPrefixed.flip()
+        assertEquals(expected,h.picture(lengthPrefixed))
+    }
     @Test fun recoveryCompletesOnlyAtMatchingOutput() {
         val g=LtrRecovery{}
         g.key(config,nal(idr),100,1)
