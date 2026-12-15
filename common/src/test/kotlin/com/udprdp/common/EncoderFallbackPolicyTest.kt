@@ -32,6 +32,21 @@ class EncoderFallbackPolicyTest {
         assertFalse(p.preserveVendor("c2.qti.avc.encoder","video/avc",1080,30,60f))
         assertFalse(p.preserveVendor("c2.mtk.avc.encoder","video/avc",1080,60,60f))
     }
+    @Test fun pPictureFloorUsesOnlyTheMeasuredProfileAndAdvertisedKey() {
+        val p=EncoderFallbackPolicy
+        assertTrue(p.pQpProfile(true,"native",false,true,10_000_000,true))
+        assertFalse(p.pQpProfile(false,"native",false,true,10_000_000,true))
+        for(transport in listOf("tcp","native_smooth","legacy",null))
+            assertFalse(p.pQpProfile(true,transport,false,true,10_000_000,true))
+        assertFalse(p.pQpProfile(true,"native",true,true,10_000_000,true))
+        assertFalse(p.pQpProfile(true,"native",false,false,10_000_000,true))
+        assertFalse(p.pQpProfile(true,"native",false,true,12_000_000,true))
+        assertFalse(p.pQpProfile(true,"native",false,true,10_000_000,false))
+        assertEquals("video-qp-p-min",p.pQpKey(true,true,true))
+        assertEquals(p.P_QP_VENDOR,p.pQpKey(true,false,true))
+        assertNull(p.pQpKey(true,false,false))
+        assertNull(p.pQpKey(false,true,true))
+    }
     @Test fun measuredFallbackIsBoundedAndPreservesVendorFirst() {
         val p=EncoderFallbackPolicy
         assertEquals(Step.REDUCE_RATE_QP,p.next(true,true,true,true,false))

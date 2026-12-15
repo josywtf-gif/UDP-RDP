@@ -16,6 +16,18 @@ object EncoderFallbackPolicy {
         codec=="c2.qti.avc.encoder" && mime=="video/avc" && shortEdge==1080 && fps==60 &&
             hz!=null && hz.isFinite() && kotlin.math.abs(hz-60f)<=1f
 
+    // Restrict the P-picture hint to the measured Wi-Fi profile, not USB or other FPS/quality presets.
+    fun pQpProfile(measured:Boolean,transport:String?,usb:Boolean,cbr:Boolean,bitrate:Int,qpGuard:Boolean):Boolean =
+        measured && transport=="native" && !usb && cbr && bitrate==10_000_000 && qpGuard
+
+    const val P_QP_VENDOR="vendor.qti-ext-enc-qp-range.qp-p-min"
+    fun pQpKey(eligible:Boolean,standard:Boolean,vendorInteger:Boolean):String? = when {
+        !eligible -> null
+        standard -> "video-qp-p-min"
+        vendorInteger -> P_QP_VENDOR
+        else -> null
+    }
+
     fun next(preferVendor:Boolean,failedWithVendor:Boolean,optionalRateOrQp:Boolean,async:Boolean,reduced:Boolean):Step {
         if(failedWithVendor && !preferVendor)return Step.WITHOUT_VENDOR
         if(optionalRateOrQp)return Step.REDUCE_RATE_QP
