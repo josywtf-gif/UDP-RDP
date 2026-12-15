@@ -431,6 +431,9 @@ class MainActivity:Activity() {
                 val decoders=if(slot.kind==ControlKind.USB)controlDecoders else emptyList()
                 var cachedRequest:String?=null
                 var cachedAnswer:ByteArray?=null
+                var negotiatedPeer:InetSocketAddress?=null
+                var negotiatedSession:String?=null
+                val startTrace=StartTrace()
                 android.util.Log.i("UDP-RDP","Control ready: $kind; ${s.localSocketAddress}; route=${route?.interfaceName ?: kind}")
                 handler.post { if(active.get() && slot.socket===s)syncBeacons() }
                 while(active.get() && epoch.get()==token && !s.isClosed) {
@@ -439,9 +442,27 @@ class MainActivity:Activity() {
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
                     val established=sessionControl===s && peer==from
+                    val start=j.optString("type")=="start"
+                    val startId=j.optString("session")
+                    val startGeneration=j.optInt("generation",-1)
+                    // Only report to the endpoint that completed capabilities.
+                    // This is observation, never admission or liveness.
+                    val traceStart:(String)->Unit=if(start && from==negotiatedPeer && startId==negotiatedSession) { stage ->
+                        if(startTrace.first(startId,startGeneration,stage)) {
+                            val detail="START $stage; transport=$kind; gen=$startGeneration; receiver=${Build.MODEL}; Android ${Build.VERSION.RELEASE}"
+                            android.util.Log.i("UDP-RDP",detail)
+                            val bytes=Wire.control("videoDiag",startId,org.json.JSONObject().put("wire",Wire.VERSION)
+                                .put("generation",startGeneration).put("detail",detail))
+                            if(!replyWorker.isShutdown)replyWorker.execute {
+                                if(!s.isClosed && active.get() && slot.socket===s)runCatching { Wire.send(s,from.address,from.port,bytes) }
+                            }
+                        }
+                    } else { _ -> }
+                    if(start && (session==null || spec?.generation!=startGeneration))traceStart("received")
                     when(slot.kind) {
-                        ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from))continue
+                        ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from)){traceStart("rejected: usb peer");continue}
                         ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address))) {
+                            traceStart("rejected: socket LAN route")
                             if(j.optString("type") in listOf("ready","capabilities"))android.util.Log.w("UDP-RDP","LAN handshake rejected by route: peer=$from; local=${s.localSocketAddress}; interface=${route?.interfaceName}; pinned=${route?.pinned}")
                             continue
                         }
@@ -499,7 +520,10 @@ class MainActivity:Activity() {
                             val response=Wire.control("capabilitiesAck",id,answer)
                             if(requestKey!=null){cachedRequest=requestKey;cachedAnswer=response}
                             runCatching { Wire.send(s,from.address,from.port,response) }
-                                .onSuccess { android.util.Log.i("UDP-RDP","Capabilities ACK $kind: $from; match="+answer.optString("match","exact")+"; accepted="+answer.optJSONArray("accepted")?.length()) }
+                                .onSuccess {
+                                    negotiatedPeer=from;negotiatedSession=id
+                                    android.util.Log.i("UDP-RDP","Capabilities ACK $kind: $from; match="+answer.optString("match","exact")+"; accepted="+answer.optJSONArray("accepted")?.length())
+                                }
                                 .onFailure { android.util.Log.w("UDP-RDP","Capabilities reply failed",it) }
                         }
                         continue
@@ -512,8 +536,8 @@ class MainActivity:Activity() {
                         }
                         continue
                     }
-                    if(j.optString("type")=="start" && j.optString("connection",kind)!=kind)continue
-                    handler.post { if(active.get() && slot.socket===s) onControl(j,from,arrivedUs,s,route,slot.kind) }
+                    if(start && j.optString("connection",kind)!=kind){traceStart("rejected: connection kind");continue}
+                    handler.post { if(active.get() && slot.socket===s) onControl(j,from,arrivedUs,s,route,slot.kind,traceStart) }
                 }
             } catch(e:Exception) {
                 if(active.get() && epoch.get()==token) android.util.Log.e("UDP-RDP","Control socket: $kind",e)
@@ -547,16 +571,17 @@ class MainActivity:Activity() {
         val worker=if(kind=="telemetry"||kind=="videoDiag")telemetryWorker else replyWorker
         if(!worker.isShutdown)worker.execute { if(!s.isClosed && session==id && peer==p)runCatching { Wire.send(s,p.address,p.port,bytes) } }
     }
-    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:LocalRoute?,kind:ControlKind) {
+    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:LocalRoute?,kind:ControlKind,traceStart:(String)->Unit) {
         val id=j.optString("session")
         if(id.isBlank()) return
-        if(from.address.isLoopbackAddress && !usb.isPeer(from))return
+        if(from.address.isLoopbackAddress && !usb.isPeer(from)){traceStart("rejected: UI usb peer");return}
         if(id==rejected) {
+            traceStart("rejected: previous session")
             if(from==rejectedPeer && j.optString("type")=="start") rejectedStop?.let { bytes -> thread { runCatching { Wire.send(socket,from.address,from.port,bytes) } } }
             return
         }
-        if(drainingSessions.get()>0)return
-        if(session!=null && (session!=id || peer!=from || sessionControl!==socket)) return
+        if(drainingSessions.get()>0){traceStart("rejected: draining");return}
+        if(session!=null && (session!=id || peer!=from || sessionControl!==socket)){traceStart("rejected: busy");return}
         if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
         if(j.optString("type")=="ltrAck") {
             val current=spec
@@ -566,14 +591,15 @@ class MainActivity:Activity() {
             return
         }
         if(j.optString("type")!="start") return
-        if(kind==ControlKind.LAN && j.optString("connection",kind.tag)!=kind.tag)return
-        val next=StreamSpec.from(j) ?: return
+        if(kind==ControlKind.LAN && j.optString("connection",kind.tag)!=kind.tag){traceStart("rejected: UI connection kind");return}
+        val next=StreamSpec.from(j) ?: run { traceStart("rejected: invalid StreamSpec");return }
         val now=SystemClock.elapsedRealtime()
         if(session==null) {
-            if(kind==ControlKind.LAN && (route==null || !route.valid(from.address)))return
+            if(kind==ControlKind.LAN && (route==null || !route.valid(from.address))){traceStart("rejected: UI LAN route");return}
             sessionUsb=kind==ControlKind.USB && usb.isPeer(from)
-            if(kind==ControlKind.USB && !sessionUsb)return
-            if(sessionUsb && next.transport!="tcp") { sessionUsb=false;return }
+            if(kind==ControlKind.USB && !sessionUsb){traceStart("rejected: USB session peer");return}
+            if(sessionUsb && next.transport!="tcp") { sessionUsb=false;traceStart("rejected: USB requires TCP");return }
+            traceStart("accepted")
             sessionRoute=route
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next;sessionControl=socket;lastLtrTest=0L

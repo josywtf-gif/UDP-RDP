@@ -3,6 +3,19 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class WireTest {
+    @Test fun startupTraceDeduplicatesStagesAndResetsForNewGeneration() {
+        val trace=StartTrace()
+        assertFalse(trace.first("",1,"received"))
+        assertFalse(trace.first("a",0,"received"))
+        assertTrue(trace.first("a",1,"received"))
+        assertFalse(trace.first("a",1,"received"))
+        assertTrue(trace.first("a",1,"accepted"))
+        assertFalse(trace.first("a",1,"accepted"))
+        assertTrue(trace.first("a",2,"received"))
+        assertTrue(trace.first("b",1,"received"))
+        repeat(11){ assertTrue(trace.first("b",1,"stage-$it")) }
+        assertFalse(trace.first("b",1,"overflow"))
+    }
     @Test fun independentControlBindingsAndStableSenderEndpoint() {
         val usb=java.net.InetAddress.getByName("127.0.0.1")
         val lan=java.net.InetAddress.getByName("127.0.0.2")

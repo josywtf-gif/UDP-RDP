@@ -248,6 +248,17 @@ class Assembler(private val reorderNs: Long = 6_000_000L) {
     }
     fun consumeLoss(): Boolean = lost.also { lost=false }
 }
+/** Bounded startup-only trace deduplication, shared by control and UI threads. */
+class StartTrace {
+    private var key:Pair<String,Int>?=null
+    private val seen=mutableSetOf<String>()
+    @Synchronized fun first(session:String,generation:Int,stage:String):Boolean {
+        if(session.isBlank() || generation<=0)return false
+        val next=session to generation
+        if(key!=next){key=next;seen.clear()}
+        return seen.size<12 && seen.add(stage)
+    }
+}
 data class StreamSpec(val codec: String, val width: Int, val height: Int, val fps: Int, val audio: Boolean, val generation: Int, val transport: String = "native", val streamToken: Int = 0, val ltr:Boolean=false) {
     val isNativeUdp: Boolean get() = transport == "native" || transport == "native_smooth"
     fun json() = JSONObject().put("wire",Wire.VERSION).put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation).put("transport",transport).put("streamToken",streamToken).apply { if(ltr)put("ltr",1) }

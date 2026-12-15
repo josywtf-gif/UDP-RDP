@@ -647,3 +647,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — LTR-REMOTE-001 — WAITING_FOR_TEST
 
 - Explicit user authorization for an experimental external Wi-Fi/ADB USB candidate now; prior pixel gate remains open, not PASS. Reuse local one-slot AVC proof, opt-in capability/START and generation/decoder-epoch scoped request and ACK. Scope 1080p60 Qualcomm AVC only; exact one-AU in-stream gap or one-shot receiver-side omission, 120ms fallback, keep routine IDR and reconnect/flush IDR. CI and TV tests pending. No stable publication. Compare visible pixels and existing logs, Wi-Fi then ADB USB; revert on regression.
+
+
+## 2026-12-15 — START-TRACE-001 — WAITING_FOR_TEST
+
+- beta.299 Samsung S20+ startup FAIL (Wi-Fi and user-reported USB); 720p IDR-only also fails. No proven root cause. One bounded observation step on existing START/videoDiag, no admission/pacing/codec changes. See changelog. CI, both APKs, Wi-Fi 720p60 AVC audio off then 1080p60 and USB, ordinary TXT to locate first missing stage, TV smoke. No next optimization before startup evidence. USB LTR ACK relay issue separately tracked.

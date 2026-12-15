@@ -1492,6 +1492,7 @@ class StreamService:Service() {
             val data=ByteArray(2048)
             try {
                 var lastStart=0L
+                var startSends=0;var startSendErrors=0;var firstControlRx=false;var firstStartError=""
                 var controlGeneration=-1
                 var highRttCount=0
                 var link=AdaptiveLink()
@@ -1524,6 +1525,7 @@ class StreamService:Service() {
                     if(current==null){Thread.sleep(10);continue}
                     val now=SystemClock.elapsedRealtime()
                     if(controlGeneration!=current.generation) {
+                        startSends=0;startSendErrors=0;firstControlRx=false;firstStartError=""
                         controlGeneration=current.generation;lastAck=now;lastStart=0L;highRttCount=0;remoteRecovering=false;link=AdaptiveLink();fecPolicy=FecPolicy();lastFecTick=0L;lastPressureTick=0L;receiverPressure=0;lastAckT0=-1L
                         pendingProbes.clear();lastAcceptedProbeMs=0L;clockBestAt=0L
                         probeSent=0;probeSendErrors=0;probeMatched=0;probeInvalid=0;probeEvicted=0;probeLate=0;probeMaxUs=-1;lastProbeRttUs=-1
@@ -1554,6 +1556,7 @@ class StreamService:Service() {
                     val silence=now-lastAck
                     val contactSilence=now-maxOf(lastAck,lastAcceptedProbeMs)
                     if(silence>=RecoveryWatch.TIMEOUT_MS) {
+                        sessionReport?.noteEncoder("START timeout: sent=$startSends; errors=$startSendErrors; firstError=$firstStartError; anyControlRx=$firstControlRx; local=${s.localSocketAddress}; target=$h:${Wire.CONTROL}",current.generation)
                         handler.post { if(spec?.generation==current.generation)fail(IllegalStateException("Связь с приёмником не восстановлена за 15 секунд")) }
                         if(spec?.generation==current.generation)break else continue
                     }
@@ -1598,7 +1601,15 @@ class StreamService:Service() {
                             .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",if(usbSession)0 else AudioPacketFec.VERSION).put("audioOpus",OpusPacket.VERSION)
                         remoteLtrTest.get()?.takeIf { current.ltr && it.generation==current.generation }?.let { msg.put("ltrTest",it.sequence) }
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
-                        runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
+                        val startBytes=Wire.control("start",session,msg)
+                        runCatching { Wire.send(s,h,Wire.CONTROL,startBytes) }.onSuccess {
+                            if(++startSends==1)sessionReport?.noteEncoder("START sent: bytes=${startBytes.size}; local=${s.localSocketAddress}; target=$h:${Wire.CONTROL}; transport=${current.transport}; ltr=${current.ltr}",current.generation)
+                        }.onFailure {
+                            if(++startSendErrors==1) {
+                                firstStartError=(it.message ?: it.javaClass.simpleName).take(160)
+                                sessionReport?.noteEncoder("START send error: $firstStartError",current.generation)
+                            }
+                        }
                         lastStart=now
                     }
                     if((acknowledged || attachedGeneration==current.generation) && now-lastProbe>=80) {
@@ -1619,6 +1630,10 @@ class StreamService:Service() {
                         s.receive(p)
                         val receivedUs=System.nanoTime()/1000
                         val j=Wire.parse(data,p.length)
+                        if(!firstControlRx) {
+                            firstControlRx=true
+                            sessionReport?.noteEncoder("START first control RX: from=${p.address}:${p.port}; bytes=${p.length}; type=${j?.optString("type")}; sessionMatch=${j?.optString("session")==session}; generation=${j?.optInt("generation",-1)}",current.generation)
+                        }
                         if(p.address==h && j?.optString("session")==session) {
                             if(j.optString("type")=="stop") { sessionReport?.accept(j);endReason=j.optString("receiverError").take(360).takeIf { it.isNotBlank() }?.let { "Ошибка приёмника: $it" } ?: "Остановка на телевизоре";main.post { if(!destroyed.get())stopSelf() }; break }
                             if(j.optInt("generation")==current.generation && spec?.generation==current.generation) {
