@@ -73,6 +73,36 @@ class LtrRecoveryTest {
         rx.invalidate()
         assertFalse(rx.authorizeRemote(100,131))
     }
+    @Test fun manualOmissionRequiresConfirmedAnchorAndDoesNotAdvanceReference() {
+        val g=LtrRecovery{}
+        g.key(config,nal(idr),100,1)
+        assertFalse(g.canTest())
+        assertFalse(g.canTestDrop(nal(p1),1))
+        g.decoded(100,1)
+        assertTrue(g.canTest())
+        assertFalse(g.canTestDrop(nal(idr),1))
+        assertFalse(g.canTestDrop(nal(p1),2))
+        assertFalse(g.canTestDrop(nal(p2),1))
+        assertTrue(g.canTestDrop(nal(p1),1))
+        assertTrue(g.canTestDrop(nal(p1),1))
+        assertTrue(g.beginGap(nal(p2),1,10))
+        assertFalse(g.canTest())
+        assertFalse(g.canTestDrop(nal(p1),1))
+    }
+    @Test fun manualOmissionGateIsOneShotAndExpires() {
+        val gate=LtrTestGate()
+        assertTrue(gate.arm(10))
+        assertFalse(gate.arm(11))
+        assertTrue(gate.armed(12))
+        assertTrue(gate.take(12))
+        assertFalse(gate.take(13))
+        assertFalse(gate.arm(13))
+        gate.complete()
+        assertTrue(gate.arm(20))
+        assertFalse(gate.take(2020))
+        assertTrue(gate.expire(2020))
+        assertTrue(gate.arm(2021))
+    }
     @Test fun timeoutAndNewIdrInvalidatePendingAttempt() {
         val g=LtrRecovery{}
         g.key(config,nal(idr),10,0);g.decoded(10,0)

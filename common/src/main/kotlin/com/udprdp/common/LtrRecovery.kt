@@ -67,10 +67,19 @@ class LtrRecovery(private val log:(String)->Unit) {
         log("LTR recovery requested; slot=0; anchorPtsUs="+anchorPts+"; timeoutMs="+WAIT_MS)
         return true
     }
+    /** Test availability uses the same one-attempt/confirmed-anchor gate as real recovery. */
+    @Synchronized fun canTest()= !attempted && deadline==0L && anchorPts!=Long.MIN_VALUE
+    /** Check without consuming the reference state: the successor, not this omitted AU,
+     * must subsequently prove the same exact hole as a real network loss. */
+    @Synchronized fun canTestDrop(data:ByteBuffer,epoch:Int):Boolean {
+        if(!canTest() || epoch!=generation)return false
+        val p=headers?.picture(data) ?: return false
+        return !p.idr && !p.marksZero && !p.changesReference && p.num==(lastNum+1)%p.modulus
+    }
     /** A real one-AU hole: the next complete P must prove exactly one skipped
      * frame_num. Sender must independently verify the same decoded anchor. */
     @Synchronized fun beginGap(successor:ByteBuffer,epoch:Int,now:Long):Boolean {
-        if(attempted || deadline!=0L || anchorPts==Long.MIN_VALUE || epoch!=generation)return false
+        if(!canTest() || epoch!=generation)return false
         val p=headers?.picture(successor) ?: return false
         if(p.idr || p.marksZero || p.changesReference || p.num!=(lastNum+2)%p.modulus)return false
         lastNum=(lastNum+1)%p.modulus
@@ -119,4 +128,21 @@ class LtrRecovery(private val log:(String)->Unit) {
         log("LTR recovery confirmed at decoder output; ptsUs="+pts+"; pixelIntegrity=NOT_MEASURED")
         return true
     }
+}
+
+/** One manually armed omission, with a bounded wait for an eligible picture.
+ * Only the RX worker consumes/completes it; UI may arm it once. */
+class LtrTestGate {
+    private val state=java.util.concurrent.atomic.AtomicLong(0)
+    fun arm(now:Long)=state.compareAndSet(0L,now+2000L)
+    fun armed(now:Long)=state.get()>now
+    fun expire(now:Long):Boolean {
+        val deadline=state.get()
+        return deadline>0L && deadline<=now && state.compareAndSet(deadline,0L)
+    }
+    fun take(now:Long):Boolean {
+        val deadline=state.get()
+        return deadline>now && state.compareAndSet(deadline,-1L)
+    }
+    fun complete(){state.compareAndSet(-1L,0L)}
 }

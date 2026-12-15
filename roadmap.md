@@ -672,3 +672,7 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — REMOVE-LOCAL-LOOPBACK-001 — WAITING_FOR_TEST
 
 - User-approved removal of in-app Loopback and forced P-AU omission, preserving network LTR as LtrRecovery and USB local bridge. beta.303 CI PASS, real TV hardware gate still open; use normal gameplay/natural loss for acceptance instead of manual injection. Existing profile defaults and protocol unchanged. Separate developer probes retained. CI and TV smoke pending. Legacy transport cleanup and LTR improvements remain separate steps.
+
+## 2026-12-15 — LTR-TV-OK-001 — WAITING_FOR_TEST
+
+- User-approved TV-remote local one-shot P-AU omission in negotiated LTR beta stream, after beta.304 normal USB test; OK/Enter, confirmed anchor, two-second arm expiry, no Loopback or sender control changes. Reuse existing real exact-hole recovery and bounded IDR fallback. Synthetic marker in normal report. CI and TV pixel/visible recovery verification pending, Wi-Fi first then USB smoke, new GOP for independent repetitions. Base unified CI PASS; separate diagnostic adapter failure remains unrelated. Stable untouched. See changelog.
