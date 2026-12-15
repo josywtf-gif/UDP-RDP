@@ -100,6 +100,7 @@ class MainActivity:Activity() {
     private var playback:Playback?=null
     private var sessionAudio:SessionAudio?=null
     private var playbackToken=0L
+    private var lastLtrTest=0L
     private var compatibilityAttempt=false
     private var largeInputRequested=false
     private var decoderHistory=""
@@ -488,6 +489,7 @@ class MainActivity:Activity() {
                             }
                             val answer=(if(slot.kind==ControlKind.USB)CodecNegotiation.answer(j,decoders)
                                 else CodecNegotiation.answerWireless(j,controlDecoders)).put("status","ok").put("connection",kind)
+                            if(j.optInt("ltr",0)==1)answer.put("ltr",1)
                             runCatching {
                                 @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
                                 answer.put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
@@ -556,6 +558,13 @@ class MainActivity:Activity() {
         if(drainingSessions.get()>0)return
         if(session!=null && (session!=id || peer!=from || sessionControl!==socket)) return
         if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
+        if(j.optString("type")=="ltrAck") {
+            val current=spec
+            if(session==id && current?.ltr==true && j.optInt("wire")==Wire.VERSION &&
+                j.optInt("generation")==current.generation && j.optLong("decoderEpoch",-1)==playbackToken)
+                playback?.acknowledgeRemoteLtr(j.optLong("anchor",-1))
+            return
+        }
         if(j.optString("type")!="start") return
         if(kind==ControlKind.LAN && j.optString("connection",kind.tag)!=kind.tag)return
         val next=StreamSpec.from(j) ?: return
@@ -567,7 +576,7 @@ class MainActivity:Activity() {
             if(sessionUsb && next.transport!="tcp") { sessionUsb=false;return }
             sessionRoute=route
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
-            session=id; peer=from; spec=next;sessionControl=socket
+            session=id; peer=from; spec=next;sessionControl=socket;lastLtrTest=0L
             syncBeacons()
             runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
             presentationRetryUsed=false;presentationMismatchSince=0L
@@ -588,7 +597,7 @@ class MainActivity:Activity() {
             val current=spec ?: return
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
-                spec=next
+                spec=next;lastLtrTest=0L
                 healthySince=0
                 compatibilityAttempt=runtimeAttempts>=2;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;rxLinkMbps=0
                 // Every decoder generation receives a clean BufferQueue, even
@@ -607,6 +616,17 @@ class MainActivity:Activity() {
         probeOnly=j.optBoolean("probeOnly",false)
         sourceBlocked=j.optBoolean("sourceBlocked",false)
         val player=playback
+        val test=j.optLong("ltrTest",0L)
+        if(next.ltr && test>lastLtrTest && player!=null && player.ready) {
+            val token=playbackToken
+            if(player.requestLoopbackLoss { frameId ->
+                handler.post {
+                    if(session==id && spec?.generation==next.generation && playbackToken==token)
+                        reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",next.generation)
+                            .put("detail","Remote forced P AU loss: id="+frameId+"; after assembly"))
+                }
+            })lastLtrTest=test
+        }
         recovery.heartbeat(now,if(j.has("sourceSeq"))j.optLong("sourceSeq") else if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly,j.optLong("ackSilenceMs",0),j.optBoolean("sourceBlocked",false))
         updateRecovery()
         if(session!=id)return
@@ -769,6 +789,18 @@ class MainActivity:Activity() {
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
             displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,route=sessionRoute,
             requestedPacerWaitMs=receiverOptions.pacerWaitMs,phaseMode=receiverOptions.phaseMode,usbSession=sessionUsb,
+            requestRemoteLtr={ anchor ->
+                handler.post {
+                    if(session==id && spec?.generation==s.generation && playbackToken==token)
+                        reply("ltrRequest",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation)
+                            .put("decoderEpoch",token).put("anchor",anchor))
+                }
+            },reportRemoteLtr={ detail ->
+                handler.post {
+                    if(session==id && spec?.generation==s.generation && playbackToken==token)
+                        reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation).put("detail",detail))
+                }
+            },
             reportLink={ f ->
                 val eventMonoUs=System.nanoTime()/1000
                 handler.post {

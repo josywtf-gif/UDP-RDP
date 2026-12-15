@@ -57,6 +57,34 @@ class LoopbackLtrTest {
         g.invalidate()
         assertFalse(g.decoded(102,1))
     }
+    @Test fun remoteGapNeedsMatchingSenderAnchorAndExplicitReference() {
+        val rx=LoopbackLtr{};val tx=LoopbackLtr{}
+        rx.key(config,nal(idr),100,1);tx.key(config,nal(idr),100,8)
+        assertFalse(rx.beginGap(nal(p2),1,10))
+        rx.decoded(100,1)
+        assertFalse(rx.beginGap(nal(p1),1,10))
+        assertTrue(rx.beginGap(nal(p2),1,10))
+        assertEquals(100L,rx.remoteAnchor())
+        assertFalse(tx.allowRemoteUse(99,8))
+        assertFalse(tx.allowRemoteUse(100,9))
+        assertTrue(tx.allowRemoteUse(100,8))
+        assertFalse(tx.allowRemoteUse(100,8))
+        assertFalse(rx.authorizeRemote(99,11))
+        assertTrue(rx.authorizeRemote(100,11))
+        assertFalse(rx.candidate(nal(p2),102,1))
+        assertTrue(rx.candidate(nal("41e6b91045ffdbd3"),103,1))
+        assertTrue(rx.decoded(103,1))
+    }
+    @Test fun remoteGapWithoutAckOrExpiredAckCannotConfirm() {
+        val rx=LoopbackLtr{}
+        rx.key(config,nal(idr),100,1);rx.decoded(100,1)
+        assertTrue(rx.beginGap(nal(p2),1,10))
+        assertFalse(rx.candidate(nal("41e4b91045ffdbd3"),102,1))
+        assertFalse(rx.authorizeRemote(100,130))
+        assertTrue(rx.expired(130))
+        rx.invalidate()
+        assertFalse(rx.authorizeRemote(100,131))
+    }
     @Test fun failedCommandFallsBackAndNewIdrInvalidatesPendingAttempt() {
         val g=LoopbackLtr{}
         g.key(config,nal(idr),10,0);g.decoded(10,0)

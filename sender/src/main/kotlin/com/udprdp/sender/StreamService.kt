@@ -149,6 +149,12 @@ class StreamService:Service() {
     private val requestSync=AtomicBoolean(false)
     private val confirmedLossSync=AtomicBoolean(false)
     private val remoteIdrRequests=RemoteIdrRequests()
+    private data class RemoteLtrRequest(val generation:Int,val decoderEpoch:Long,val anchor:Long,val receivedMs:Long)
+    private val remoteLtrRequest=java.util.concurrent.atomic.AtomicReference<RemoteLtrRequest?>(null)
+    private data class RemoteLtrTest(val generation:Int,val sequence:Long)
+    private val remoteLtrTest=java.util.concurrent.atomic.AtomicReference<RemoteLtrTest?>(null)
+    private val ltrTestSequence=AtomicLong()
+    private var peerLtr=false
     private val sentPayloadBytes=AtomicLong()
     @Volatile private var actualBitrate=0
     private val sourceDrops=AtomicInteger()
@@ -195,7 +201,7 @@ class StreamService:Service() {
     private val localVideoPressure=AtomicInteger()
     private data class EncoderChoice(val info:MediaCodecInfo,val mode:VideoMode)
     private var selectedEncoder:EncoderChoice?=null
-    private data class Negotiated(val choices:List<EncoderChoice>,val detail:String)
+    private data class Negotiated(val choices:List<EncoderChoice>,val detail:String,val ltr:Boolean=false)
     private class EncoderStartupFailure(cause:Throwable):IllegalStateException("Аппаратный кодер не запустился: ${cause.message}",cause)
     private data class LockedStreamProfile(val mode:VideoMode,val bitrate:Int)
     @Volatile private var lockedProfile:LockedStreamProfile?=null
@@ -263,7 +269,7 @@ class StreamService:Service() {
         val modes=org.json.JSONArray()
         available.forEach { modes.put(it.mode.json()) }
         val query=Wire.control("capabilities",session,org.json.JSONObject().put("wire",Wire.VERSION)
-            .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("connection",connectionKind()).put("modes",modes))
+            .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("connection",connectionKind()).put("modes",modes).put("ltr",1))
         // Initial LAN capability exchange is the readiness check and uses the START endpoint.
         // During rotation the control worker already owns receive(), so use a
         // temporary socket for renegotiation. USB retains its existing path.
@@ -315,7 +321,7 @@ class StreamService:Service() {
                     listOf(primary)+listOfNotNull(alternate?.let{EncoderChoice(it,primary.mode)})
                 }
                 val match=if(usbSession)"" else "; match="+reply.optString("match","exact")
-                return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}"+match)
+                return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}"+match,reply.optInt("ltr",0)==1)
             }
             sessionReport?.noteEncoder("Capabilities timeout: target=$target:${Wire.CONTROL}; requests=$requests; received=$received; wrongEndpoint=$wrongEndpoint; rejected=$rejected; sendErrors=$sendErrors; busy=$busyReplies; connection=${connectionKind()}; bytes=${query.size}; receiveErrors=$receiveErrors; lastReply=$lastReply",generation)
             if(busyReplies>0)error("Телевизор занят предыдущей трансляцией. Завершите её и повторите подключение.")
@@ -347,7 +353,7 @@ class StreamService:Service() {
             val result=runCatching {
                 val negotiated=negotiate(w,h)
                 val bitrate=lockedProfile?.bitrate ?: requireNotNull(options).getIntExtra("bitrate",12_000_000).coerceIn(2_000_000,50_000_000)
-                Triple(negotiated.choices,bitrate,negotiated.detail)
+                Pair(negotiated,bitrate)
             }
             handler.post {
                 if(!active.get()||serial!=configurationSerial)return@post
@@ -357,7 +363,10 @@ class StreamService:Service() {
                 if(wantedW!=w || wantedH!=h) {
                     scheduleConfiguration(wantedW,wantedH);return@post
                 }
-                result.onSuccess { (choices,bitrate,detail) ->
+                result.onSuccess { (negotiated,bitrate) ->
+                    val choices=negotiated.choices
+                    val detail=negotiated.detail
+                    peerLtr=negotiated.ltr
                     val first=choices.first()
                     val previous=lockedProfile
                     if(previous?.mode==first.mode && selectedEncoder?.info?.name==first.info.name && encoder!=null && spec!=null && virtualDpi==(fitProfile?.density ?: resources.displayMetrics.densityDpi)) {
@@ -421,7 +430,15 @@ class StreamService:Service() {
     override fun onStartCommand(i:Intent?,flags:Int,startId:Int):Int {
         when(i?.action) {
             STOP -> { endReason="Остановка на смартфоне";stopSelf() }
-            LOOPBACK_LOSS -> if(active.get() && loopbackSession)handler.post {
+            LOOPBACK_LOSS -> if(active.get())handler.post {
+                val current=spec
+                if(!loopbackSession){
+                    if(active.get() && current?.ltr==true && acknowledged){
+                        remoteLtrTest.set(RemoteLtrTest(current.generation,ltrTestSequence.incrementAndGet()))
+                        sessionReport?.noteEncoder("Remote single P AU loss requested",current.generation)
+                    }
+                    return@post
+                }
                 val local=loopbackReceiver
                 if(active.get() && local!=null && spec?.generation==local.spec.generation) {
                     val armed=local.playback.requestLoopbackLoss { id ->
@@ -574,7 +591,7 @@ class StreamService:Service() {
             .setContentText(if(loopbackSession)"Локальная проверка видео работает в фоне" else "Передача экрана по Wi-Fi работает в фоне").setContentIntent(open).setOngoing(true)
             .setOnlyAlertOnce(true).setShowWhen(true).setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null,"Остановить трансляцию",stop).build())
-        if(loopbackSession) {
+        if(loopbackSession || spec?.ltr==true) {
             val loss=PendingIntent.getService(this,3,Intent(this,StreamService::class.java).setAction(LOOPBACK_LOSS),PendingIntent.FLAG_IMMUTABLE)
             builder.addAction(Notification.Action.Builder(null,"Пропустить P-кадр",loss).build())
         }
@@ -682,7 +699,8 @@ class StreamService:Service() {
             ManualTuning.switchMode(i.getIntExtra("vendorLatencyMode",0))!=ManualTuning.OFF
         var vendorLatencyConfigured=false
         var failedWithVendor=false
-        var tryLtr=loopbackSession && mime=="video/avc" && Build.VERSION.SDK_INT>=31 &&
+        var tryLtr=(loopbackSession || (peerLtr && fps==60 && minOf(width,height)==1080 &&
+            i.getStringExtra("transport") in listOf("native","native_smooth","tcp"))) && mime=="video/avc" && Build.VERSION.SDK_INT>=31 &&
             i.getBooleanExtra("noB",true) && info.name.startsWith("c2.qti.")
         var ltrConfigured=false
         var failedWithLtr=false
@@ -796,7 +814,9 @@ class StreamService:Service() {
         // Keep one VirtualDisplay per consent; a same-size Surface replacement
         // does not need another DisplayManager resize transaction.
         virtualWidth=width;virtualHeight=height;virtualDpi=dpi
-        spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt())
+        spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt(),ltrConfigured && !loopbackSession)
+        remoteLtrRequest.set(null);remoteLtrTest.set(null)
+        main.post { if(active.get())getSystemService(NotificationManager::class.java).notify(1,streamNotification()) }
         spec?.let { stream ->
             val configuredMode=when(runCatching { format.getInteger(MediaFormat.KEY_BITRATE_MODE) }.getOrNull()) {
                 MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR -> "CBR"
@@ -815,12 +835,12 @@ class StreamService:Service() {
                     key+":"+runCatching { runningCodec.getParameterDescriptor(key)?.type }.getOrNull()
                 }
             }.getOrDefault("query failed") else "API<31"
-            report.noteEncoder("ReferenceRecovery: "+(if(ltrConfigured)"LTR-FIRST-LOCAL (IDR fallback, one slot)" else "IDR")+"; intraRefreshSupported="+
+            report.noteEncoder("ReferenceRecovery: "+(if(ltrConfigured)if(loopbackSession)"LTR-FIRST-LOCAL (IDR fallback, one slot)" else "LTR-FIRST-REMOTE-EXPERIMENTAL (IDR fallback, one slot)" else "IDR")+"; intraRefreshSupported="+
                 info.getCapabilitiesForType(mime).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_IntraRefresh)+
                 "; vendor reference keys="+referenceKeys.ifEmpty{"none"},generation)
         }
         val currentGeneration=generation
-        val localLtr=if(ltrConfigured)LoopbackLtr { msg -> sessionReport?.noteEncoder(msg,currentGeneration) } else null
+        val localLtr=if(ltrConfigured && loopbackSession)LoopbackLtr { msg -> sessionReport?.noteEncoder(msg,currentGeneration) } else null
         if(loopbackSession)startLoopback(requireNotNull(spec),token,localLtr)
         encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks,preserveVendor,vendorLatencyConfigured,localLtr) }
     }
@@ -927,6 +947,9 @@ class StreamService:Service() {
     private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean,ltr:LoopbackLtr?) {
         val info=MediaCodec.BufferInfo()
         val currentSpec=spec ?: return
+        // Same AVC proof as RX; separate instance observes every encoded AU,
+        // including the one a remote receiver did not get.
+        val remoteTracker=if(currentSpec.ltr)LoopbackLtr{} else null
         val configCache=CodecConfigCache(currentSpec.codec)
         var config=ByteArray(0)
         val partial=PartialAccessUnit(VideoBufferPool.MAX_FRAME)
@@ -1163,6 +1186,24 @@ class StreamService:Service() {
                     if(!ok)ltr.commandFailed()
                 }
                 val remotePending=currentSpec.isNativeUdp && remoteIdrRequests.hasPending(currentSpec.generation,revision)
+                remoteLtrRequest.getAndSet(null)?.let { request ->
+                    if(currentSpec.ltr && request.generation==currentSpec.generation && request.decoderEpoch==revision &&
+                        now-request.receivedMs in 0 until LoopbackLtr.WAIT_MS && acknowledged && !needsKey && !syncOutstanding &&
+                        !requestSync.get() && !confirmedLossSync.get() && !remotePending && !videoCongested &&
+                        pendingKey.get()==null && queuedKeyEpoch==sendEpoch.get() &&
+                        remoteTracker?.allowRemoteUse(request.anchor,sendEpoch.get())==true) {
+                        val ok=runCatching { codecCall("requestLTR") { codec.setParameters(Bundle().apply { putInt(LoopbackLtr.USE,LoopbackLtr.USE_VALUE) }) } }.isSuccess
+                        sessionReport?.noteEncoder("Remote LTR use: anchorPtsUs="+request.anchor+"; accepted="+ok,currentSpec.generation)
+                        if(ok && token==encoderToken && spec?.generation==currentSpec.generation) {
+                            val socket=control;val target=host
+                            if(socket!=null && target!=null)runCatching {
+                                Wire.send(socket,target,Wire.CONTROL,Wire.control("ltrAck",session,org.json.JSONObject()
+                                    .put("wire",Wire.VERSION).put("generation",currentSpec.generation)
+                                    .put("decoderEpoch",revision).put("anchor",request.anchor)))
+                            }
+                        }
+                    } else if(currentSpec.ltr)sessionReport?.noteEncoder("Remote LTR declined: stale/unknown anchor or chain not healthy",currentSpec.generation)
+                }
                 val keyInFlight=pendingKey.get()?.epoch==sendEpoch.get()
                 val localReset=needsKey && !syncOutstanding
                 val recovery=if(usbTcp)usbRecovery.get() else UsbVideoRecovery.CONNECTED
@@ -1192,6 +1233,7 @@ class StreamService:Service() {
                 if(index==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     val f=callbacks?.format ?: codec.outputFormat
                     sessionReport?.noteEncoder("outputFormat=$f",currentSpec.generation)
+                    remoteTracker?.invalidate()
                     configCache.reset()
                     (0..2).forEach { n-> f.getByteBuffer("csd-$n")?.duplicate()?.let { b->configCache.offer(ByteArray(b.remaining()).also{b.get(it)}) } }
                     config=configCache.bytes()
@@ -1213,7 +1255,7 @@ class StreamService:Service() {
                         var b=codecCall("getOutputBuffer") { codec.getOutputBuffer(index) } ?: continue
                         b.position(info.offset);b.limit(info.offset+info.size)
                         if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG!=0 && flags and MediaCodec.BUFFER_FLAG_KEY_FRAME==0){
-                            if(b.hasRemaining()){configCache.offer(ByteArray(b.remaining()).also{b.get(it)});config=configCache.bytes()}
+                            if(b.hasRemaining()){remoteTracker?.invalidate();configCache.offer(ByteArray(b.remaining()).also{b.get(it)});config=configCache.bytes()}
                             continue
                         }
                         if(!acknowledged || token!=encoderToken){partial.reset();continue}
@@ -1239,6 +1281,10 @@ class StreamService:Service() {
                         if(size>VideoBufferPool.MAX_FRAME){
                             sourceDrops.addAndGet(1+resetQueue())
                             needsKey=true;syncOutstanding=false;requestSync.set(true);continue
+                        }
+                        if(remoteTracker!=null) {
+                            if(key)remoteTracker.key(config,b.duplicate(),info.presentationTimeUs,sendEpoch.get())
+                            else remoteTracker.healthy(b.duplicate(),info.presentationTimeUs,sendEpoch.get())
                         }
                         val copyStart=System.nanoTime()
                         val acquired=pool.tryAcquire(size.toInt())
@@ -1550,6 +1596,7 @@ class StreamService:Service() {
                     if(now-lastStart>=250) {
                         val msg=current.json().put("connection",connectionKind()).put("receiverOptions",receiverOptions.json()).put("t0",System.nanoTime()/1000).put("actualBitrate",actualBitrate).put("sourceDrops",sourceDrops.get()).put("senderStats",stats)
                             .put("videoSeq",videoSequence.get()).put("sourceSeq",sourceProgress.get()).put("sourceBlocked",sourceBlockedSince.get()>0).put("probeOnly",false).put("ackSilenceMs",silence).put("audioFec",if(usbSession)0 else AudioPacketFec.VERSION).put("audioOpus",OpusPacket.VERSION)
+                        remoteLtrTest.get()?.takeIf { current.ltr && it.generation==current.generation }?.let { msg.put("ltrTest",it.sequence) }
                         clockOffsetUs?.let { msg.put("clockOffsetUs",it).put("clockRttUs",clockRttUs) }
                         runCatching { Wire.send(s,h,Wire.CONTROL,Wire.control("start",session,msg)) }
                         lastStart=now
@@ -1662,6 +1709,11 @@ class StreamService:Service() {
                                         j.optString("usbTiming").take(320).takeIf { it.isNotBlank() }?.let {
                                             sessionReport?.noteEncoder("USB receiver bridge: $it",current.generation)
                                         }
+                                }
+                                if(j.optString("type")=="ltrRequest" && j.optInt("wire")==Wire.VERSION && current.ltr && p.port==Wire.CONTROL) {
+                                    val epoch=j.optLong("decoderEpoch",-1L);val anchor=j.optLong("anchor",-1L)
+                                    if(epoch==remoteDecoderEpoch && epoch>0L && anchor>0L && acknowledged)
+                                        remoteLtrRequest.set(RemoteLtrRequest(current.generation,epoch,anchor,now))
                                 }
                                 if(j.optString("type")=="idr" && j.optInt("wire")==Wire.VERSION) {
                                     val wantsKey=j.optBoolean("requestIdr",true)

@@ -66,8 +66,34 @@ class LoopbackLtr(private val log:(String)->Unit) {
         if(attempted || deadline!=0L || anchorPts==Long.MIN_VALUE || epoch!=generation)return false
         val p=next(data) ?: return false
         if(p.marksZero || p.changesReference)return false
+        return start(now)
+    }
+    private fun start(now:Long):Boolean {
         attempted=true;deadline=now+WAIT_MS;requested=true;sent=false;failed=false
         log("LTR recovery requested; slot=0; anchorPtsUs="+anchorPts+"; timeoutMs="+WAIT_MS)
+        return true
+    }
+    /** A real one-AU hole: the next complete P must prove exactly one skipped
+     * frame_num. Sender must independently verify the same decoded anchor. */
+    @Synchronized fun beginGap(successor:ByteBuffer,epoch:Int,now:Long):Boolean {
+        if(attempted || deadline!=0L || anchorPts==Long.MIN_VALUE || epoch!=generation)return false
+        val p=headers?.picture(successor) ?: return false
+        if(p.idr || p.marksZero || p.changesReference || p.num!=(lastNum+2)%p.modulus)return false
+        lastNum=(lastNum+1)%p.modulus
+        return start(now)
+    }
+    @Synchronized fun remoteAnchor():Long? = anchorPts.takeIf { requested && deadline!=0L && !failed && it!=Long.MIN_VALUE }
+    /** An ACK only authorizes inspection; never confirms decoded recovery. */
+    @Synchronized fun authorizeRemote(anchor:Long,now:Long):Boolean {
+        if(anchor!=anchorPts || !requested || failed || deadline==0L || now>=deadline)return false
+        requested=false;sent=true;return true
+    }
+    /** Sender instance sees all encoded pictures, including missing receiver AUs.
+     * A receiver's exact output-confirmed PTS is the proof for its current slot.
+     * Never accept a stale/overwritten anchor or more than one use per GOP. */
+    @Synchronized fun allowRemoteUse(anchor:Long,epoch:Int):Boolean {
+        if(attempted || epoch!=generation || anchor==Long.MIN_VALUE || anchor!=candidatePts)return false
+        attempted=true
         return true
     }
     @Synchronized fun takeUse(now:Long):Boolean {
