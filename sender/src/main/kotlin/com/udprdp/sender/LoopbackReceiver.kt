@@ -18,7 +18,7 @@ import java.util.concurrent.atomic.AtomicLong
  * the ordinary sender and receiver paths. No visible Surface or audio echo. */
 internal class LoopbackReceiver(
     val spec:StreamSpec,host:InetAddress,options:ReceiverOptions,main:Handler,
-    refresh:()->Float,requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,
+    refresh:()->Float,ltr:LoopbackLtr?,requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,
     report:(String,Long,List<Double?>)->Unit,error:(Throwable)->Unit
 ) {
     private val closing=AtomicBoolean(false)
@@ -37,7 +37,7 @@ internal class LoopbackReceiver(
             },main)
             playback=Playback(spec,reader.surface,host,options.low,false,options.balanced,refresh(),
                 requestKey,report,displayRefresh=refresh,sessionAudio=SessionAudio(host),
-                requestedPacerWaitMs=options.pacerWaitMs,phaseMode=options.phaseMode,localLoopback=true,error=error)
+                requestedPacerWaitMs=options.pacerWaitMs,phaseMode=options.phaseMode,localLoopback=true,loopbackLtr=ltr,error=error)
             playback.clockOffsetUs=0L // shared monotonic clock, RTT is not measured
         } catch(t:Throwable) { reader.close();throw t }
     }

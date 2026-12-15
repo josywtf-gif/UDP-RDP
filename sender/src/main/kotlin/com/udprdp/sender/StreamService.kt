@@ -682,9 +682,13 @@ class StreamService:Service() {
             ManualTuning.switchMode(i.getIntExtra("vendorLatencyMode",0))!=ManualTuning.OFF
         var vendorLatencyConfigured=false
         var failedWithVendor=false
+        var tryLtr=loopbackSession && mime=="video/avc" && Build.VERSION.SDK_INT>=31 &&
+            i.getBooleanExtra("noB",true) && info.name.startsWith("c2.qti.")
+        var ltrConfigured=false
+        var failedWithLtr=false
         val preserveVendor=EncoderFallbackPolicy.preserveVendor(info.canonicalName,mime,minOf(width,height),fps,sourceRefreshHz)
         fun configureAttempt(async:Boolean,allowVendor:Boolean):MediaCodec {
-            failedWithVendor=false
+            failedWithVendor=false;failedWithLtr=false
             val c=MediaCodec.createByCodecName(info.name)
             var callbacks:EncoderOutput?=null
             var input:Surface?=null
@@ -698,6 +702,12 @@ class StreamService:Service() {
                     }.getOrDefault(false)
                 }
                 if(vendorHint)format.setInteger(vendorLatencyKey,1)
+                val ltrHint=tryLtr && Build.VERSION.SDK_INT>=31 && runCatching {
+                    listOf(LoopbackLtr.COUNT,LoopbackLtr.MARK,LoopbackLtr.USE,LoopbackLtr.RESPONSE).all { key ->
+                        key in c.supportedVendorParameters && c.getParameterDescriptor(key)?.type==MediaFormat.TYPE_INTEGER
+                    }
+                }.getOrDefault(false)
+                if(ltrHint){failedWithLtr=true;format.setInteger(LoopbackLtr.COUNT,1)}
                 // Reuse the same key; reduced-format retry must never reintroduce it.
                 if(format.containsKey(MediaFormat.KEY_MAX_FPS_TO_ENCODER)) {
                     requestedEncoderCap=choice.mode.encoderMaxFpsForSource(c.canonicalName,sourceRefreshHz,vendorHint,async)
@@ -715,6 +725,7 @@ class StreamService:Service() {
                 codecCall("start"){c.start()}
                 encoder=c;surface=input;encoderOutput=callbacks
                 vendorLatencyConfigured=vendorHint
+                ltrConfigured=ltrHint
                 return c
             } catch(e:Exception) {
                 runCatching { codecCall("release"){c.release()} }
@@ -723,6 +734,7 @@ class StreamService:Service() {
                 throw e
             } finally {
                 if(vendorHint)format.removeKey(vendorLatencyKey)
+                if(format.containsKey(LoopbackLtr.COUNT))format.removeKey(LoopbackLtr.COUNT)
             }
         }
         // Each candidate is attempted at most once for each distinct format/API.
@@ -734,6 +746,11 @@ class StreamService:Service() {
             while(active.get()) {
                 try { return configureAttempt(async,vendor) }
                 catch(e:Exception) {
+                    if(failedWithLtr){
+                        tryLtr=false
+                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
+                        continue
+                    }
                     sessionReport?.noteEncoder("Encoder configure rejected async=$async vendor=$vendor rate=$configuredOperatingRate: ${e.message}",generation+1)
                     if(trySourceRate && configuredOperatingRate<requestedOperatingRate) {
                         // Reject only the rate candidate before changing vendor/API/quality.
@@ -798,15 +815,17 @@ class StreamService:Service() {
                     key+":"+runCatching { runningCodec.getParameterDescriptor(key)?.type }.getOrNull()
                 }
             }.getOrDefault("query failed") else "API<31"
-            report.noteEncoder("ReferenceRecovery: IDR; intraRefreshSupported="+
+            report.noteEncoder("ReferenceRecovery: "+(if(ltrConfigured)"LTR-FIRST-LOCAL (IDR fallback, one slot)" else "IDR")+"; intraRefreshSupported="+
                 info.getCapabilitiesForType(mime).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_IntraRefresh)+
                 "; vendor reference keys="+referenceKeys.ifEmpty{"none"},generation)
         }
-        if(loopbackSession)startLoopback(requireNotNull(spec),token)
-        encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks,preserveVendor,vendorLatencyConfigured) }
+        val currentGeneration=generation
+        val localLtr=if(ltrConfigured)LoopbackLtr { msg -> sessionReport?.noteEncoder(msg,currentGeneration) } else null
+        if(loopbackSession)startLoopback(requireNotNull(spec),token,localLtr)
+        encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks,preserveVendor,vendorLatencyConfigured,localLtr) }
     }
     /** Direct local feedback, same decoder/recovery gate and native RTP media. */
-    private fun startLoopback(current:StreamSpec,token:Int) {
+    private fun startLoopback(current:StreamSpec,token:Int,ltr:LoopbackLtr?) {
         val target=requireNotNull(host)
         LoopbackEndpoint.requireLocal(target,mediaRoute()!=null,current.isNativeUdp)
         remoteDecoderEpoch=1L
@@ -815,7 +834,7 @@ class StreamService:Service() {
         val refresh:()->Float={
             getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate ?: 60f
         }
-        val local=LoopbackReceiver(current,target,receiverOptions,main,refresh,
+        val local=LoopbackReceiver(current,target,receiverOptions,main,refresh,ltr,
             requestKey={ loss,request,_,_,episode,confirmed ->
                 if(active.get() && token==encoderToken && spec?.generation==current.generation) {
                     if(remoteIdrRequests.offer(current.generation,1L,episode,confirmed,request,loss)) {
@@ -905,7 +924,7 @@ class StreamService:Service() {
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val recoveryAdmission:Boolean=false,val deltaWindowUntilNs:Long=0L):AutoCloseable {
         override fun close(){payload.close()}
     }
-    private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean) {
+    private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean,ltr:LoopbackLtr?) {
         val info=MediaCodec.BufferInfo()
         val currentSpec=spec ?: return
         val configCache=CodecConfigCache(currentSpec.codec)
@@ -1137,6 +1156,12 @@ class StreamService:Service() {
                 // a keyframe instead of creating an IDR storm on every repeated UDP request.
                 // UDP recovery requests sent before the last IDR arrived may
                 // still be in flight. Coalesce them; do not suppress a local reset.
+                if(ltr?.takeUse(now)==true) {
+                    val ok=acknowledged && !needsKey && !syncOutstanding && queuedKeyEpoch==sendEpoch.get() &&
+                        runCatching { codecCall("requestLTR") { codec.setParameters(Bundle().apply { putInt(LoopbackLtr.USE,LoopbackLtr.USE_VALUE) }) } }.isSuccess
+                    sessionReport?.noteEncoder("LTR use command: value="+LoopbackLtr.USE_VALUE+"; accepted="+ok,currentSpec.generation)
+                    if(!ok)ltr.commandFailed()
+                }
                 val remotePending=currentSpec.isNativeUdp && remoteIdrRequests.hasPending(currentSpec.generation,revision)
                 val keyInFlight=pendingKey.get()?.epoch==sendEpoch.get()
                 val localReset=needsKey && !syncOutstanding

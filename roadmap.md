@@ -632,3 +632,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 - User-approved separate normal-APK local video mode: 127.0.0.1:50007, existing RTP/RS-FEC and Playback, headless PRIVATE ImageReader, direct recovery feedback, shared-clock estimate, ordinary LOOPBACK report. Manual one-shot P-AU loss from notification after FEC; no packet impairment, audio echo, remote control protocol or physical-TV simulation. No LTR activation. UI third connection card, existing Wi-Fi/USB profiles unchanged.
 - Accept only after candidate CI and smartphone 1080p60 CBR10 game in background, clean start/stop/restart and rotation, deliberate P-loss recovery with normal log and receiver output progress, 30 FPS smoke, unchanged Wi-Fi/USB smoke on real devices. Compare combined load separately. Preserve prior recovery gate; revert LOOPBACK-LOCAL-001 if regression. LTR and browser are separate future decisions.
+
+
+## 2026-12-15 — LTR-LOCAL-001 — WAITING_FOR_TEST
+
+- Local-only AVC Qualcomm LTR-first experiment in regular APK (manual P-AU loss after FEC), based on beta.297 local hardware functional log and CI success; previous physical USB/Wi-Fi gates remain open. One slot, confirmed decoded IDR/LTR mark, strict explicit reference syntax and bounded 120ms attempt, then unchanged IDR fallback. Alternate use value 1 is experimental. Keep periodic IDR, HEVC, real gaps and external transports unchanged. No wire change. Compare normal LOOPBACK logs with 78/275ms IDR baseline, require actual LTR reference and matching output, no false success on fallback; pixel integrity and real devices remain mandatory before expanding. Candidate CI pending, single-commit revert if regression.
