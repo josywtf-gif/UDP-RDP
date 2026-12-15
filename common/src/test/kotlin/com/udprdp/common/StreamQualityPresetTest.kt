@@ -83,6 +83,31 @@ class StreamQualityPresetTest {
         assertNull(tick(50250,false,ready=false))
         assertNull(tick(50500,true))
     }
+    @Test fun sustainedPressureCanReduceDuringReceiverRecoveryButCannotIncrease() {
+        val p=LinkPressure.Bitrate(8_000_000..10_000_000)
+        var current=10_000_000
+        fun tick(at:Long,pressure:Boolean,healthy:Boolean,ready:Boolean=true):Int? {
+            val next=p.next(at,ready,pressure,false,current,canIncrease=healthy)
+            if(next!=null)current=next
+            return next
+        }
+        // beta.319: pressure held for ~5.8s while ACK gaps and receiver
+        // recovery made the old combined ready predicate intermittently false.
+        for(at in 0L..1750L step 250)assertNull(tick(at,true,at%1000L==0L))
+        assertEquals(9_500_000,tick(2000,true,false))
+        for(at in 2250L..2750L step 250)assertNull(tick(at,true,false))
+        assertEquals(9_000_000,tick(3000,true,false))
+        for(at in 3250L..5750L step 250)tick(at,true,at%1000L==0L)
+        assertEquals(8_000_000,current)
+        // No upshift even after a long clean period without fresh control.
+        for(at in 6000L..20000L step 250)assertNull(tick(at,false,false))
+        for(at in 20250L..30000L step 250)assertNull(tick(at,false,true))
+        assertEquals(8_250_000,tick(30250,false,true))
+        // Actual generation/readiness loss still resets the pressure clock.
+        assertNull(tick(30500,true,false,false))
+        for(at in 30750L..32500L step 250)assertNull(tick(at,true,false))
+        assertEquals(8_000_000,tick(32750,true,false))
+    }
     @Test fun fixedQualityAndUiMapping() {
         assertEquals(listOf("Скорость","Баланс","Качество"),StreamQualityPreset.entries.map{it.label})
         assertEquals(listOf(StreamResolution.HD,StreamResolution.FULL_HD,StreamResolution.NATIVE),StreamQualityPreset.entries.map{it.resolution})

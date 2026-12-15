@@ -1095,17 +1095,21 @@ class StreamService:Service() {
                 if(acknowledged && !wasAck) { sourceHealth.reset();healthySourceWindows=0;needsKey=true;syncOutstanding=false;requestSync.set(true) }
                 wasAck=acknowledged
                 val now=SystemClock.elapsedRealtime()
-                val nextRate=ratePolicy?.next(now,acknowledged && !reconnecting &&
-                    now-lastAck in 0L..1000L &&
+                val nextRate=ratePolicy?.next(now,acknowledged &&
                     firstSourceOutputGeneration==currentSpec.generation && attachedGeneration==currentSpec.generation,
-                    videoCongested,smoothPackets,actualBitrate)
+                    videoCongested,smoothPackets,actualBitrate,
+                    canIncrease=!reconnecting && now-lastAck in 0L..1000L)
                 if(nextRate!=null && token==encoderToken) {
                     val changed=runCatching { codecCall("videoBitrate") {
                         codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,nextRate) })
                     } }.isSuccess
                     if(changed) {
                         actualBitrate=nextRate;rateChanges.incrementAndGet()
-                    } else ratePolicy=null // unsupported runtime change: keep last accepted target
+                    } else {
+                        // One existing session event, not per-frame tracing.
+                        sessionReport?.noteEncoder("Adaptive bitrate rejected: target=$nextRate; retained=$actualBitrate",currentSpec.generation)
+                        ratePolicy=null // unsupported runtime change: keep last accepted target
+                    }
                 }
                 // An isolated old PTS is not a codec failure. Require
                 // consecutive coherent stale windows before bounded recovery.

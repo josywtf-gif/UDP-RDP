@@ -28,7 +28,9 @@ class LinkPressure {
         private var pressureSince=-1L
         private var cleanSince=-1L
         private var changed=-1L
-        fun next(now:Long,ready:Boolean,congested:Boolean,smooth:Boolean,current:Int):Int? {
+        // Receiver recovery and stale ACKs must prohibit increases, not
+        // discard evidence of sustained congestion on an active generation.
+        fun next(now:Long,ready:Boolean,congested:Boolean,smooth:Boolean,current:Int,canIncrease:Boolean=true):Int? {
             if(sampled>=0 && now-sampled in 0L..249L)return null
             if(!ready || sampled<0 || now-sampled !in 0L..750L) {
                 pressureSince=-1L;cleanSince=-1L
@@ -42,7 +44,7 @@ class LinkPressure {
                 maxOf(range.first,current-500_000)
             } else {
                 pressureSince=-1L
-                if(smooth){cleanSince=-1L;return null}
+                if(smooth || !canIncrease){cleanSince=-1L;return null}
                 if(cleanSince<0)cleanSince=now
                 if(now-cleanSince<10_000L || (changed>=0 && now-changed<3000L))return null
                 minOf(range.last,current+250_000)
