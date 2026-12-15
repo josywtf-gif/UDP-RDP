@@ -240,8 +240,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/SessionReport.kt",
-    "a": "private val connection=if(options.getBooleanExtra(\"adbUsb\",false))\"ADB-USB\" else \"WIFI\"",
-    "b": "private val connection=if(options.getBooleanExtra(\"diagnosticLoopback\",false))\"LOOPBACK\" else if(options.getBooleanExtra(\"adbUsb\",false))\"ADB-USB\" else \"WIFI\"",
+    "a": "private val connection=if(options.getBooleanExtra(\"loopback\",false))\"LOOPBACK\" else if(options.getBooleanExtra(\"adbUsb\",false))\"ADB-USB\" else \"WIFI\"",
+    "b": "private val connection=if(options.getBooleanExtra(\"loopback\",false)||options.getBooleanExtra(\"diagnosticLoopback\",false))\"LOOPBACK\" else if(options.getBooleanExtra(\"adbUsb\",false))\"ADB-USB\" else \"WIFI\"",
     "count": 1
   },
   {

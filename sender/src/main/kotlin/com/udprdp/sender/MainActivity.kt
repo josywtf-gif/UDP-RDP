@@ -36,6 +36,7 @@ class MainActivity: Activity() {
     private var connectionMode = 0
     private var connectionInitialized = false
     private val isUsb get() = connectionMode == 1
+    private val isLoopback get() = connectionMode == 2
     private val connectionCards = mutableListOf<LinearLayout>()
     private val connectionNames = mutableListOf<TextView>()
     private val connectionMarks = mutableListOf<TextView>()
@@ -391,12 +392,13 @@ class MainActivity: Activity() {
         presetMotion.show(presetBodies,presetBodies.getOrNull(selectedPreset),anchor)
     }
     private fun setupConnectionMethods(parent:LinearLayout) {
-        connectionMode=prefs.getInt("connection_method_v2",if(prefs.getInt("connection_method_v1",0)==2)1 else 0).coerceIn(0,1)
-        val titles=listOf("WI-FI","ADB USB")
-        val kinds=listOf("lan","usb")
+        connectionMode=prefs.getInt("connection_method_v2",if(prefs.getInt("connection_method_v1",0)==2)1 else 0).coerceIn(0,2)
+        val titles=listOf("WI-FI","ADB USB","Loopback")
+        val kinds=listOf("lan","usb","loopback")
         val descriptions=listOf(
             "Подключите смартфон и телевизор к одной сети Wi-Fi или телевизор к точке доступа смартфона. Используется RTP / UDP.",
-            "Передача изображения и игрового звука по USB-кабелю. Включите отладку по USB на смартфоне и подтвердите запрос доверия телевизору. Wi-Fi для трансляции не требуется."
+            "Передача изображения и игрового звука по USB-кабелю. Включите отладку по USB на смартфоне и подтвердите запрос доверия телевизору. Wi-Fi для трансляции не требуется.",
+            "Локальная проверка видео: захват, RTP / RS-FEC и аппаратный декодер на этом смартфоне. Телевизор не требуется, звук остаётся на телефоне. Нагрузка выше, чем при обычной трансляции."
         )
         titles.forEachIndexed { index,title ->
             val card=stack().apply { setPadding(dp(14),dp(5),dp(14),dp(8)) }
@@ -992,12 +994,12 @@ class MainActivity: Activity() {
                 beforeSwitch={discoveryStarted=false;syncDiscovery();save()})
         }
         appOptions.full(roleCard);appOptions.space(12)
-        setupConnectionMethods(section(appOptions,"Способ подключения","Локальная сеть, прямое соединение или USB"))
+        setupConnectionMethods(section(appOptions,"Способ подключения","Wi-Fi, ADB USB или локальный Loopback"))
         val playback=section(appOptions,"Трансляция","Звук и дисплей смартфона")
         transmitAudio=toggle(playback,"Передача звука","transmit_audio",true)
         transmitAudio.setOnCheckedChangeListener { _, checked ->
             prefs.edit().putBoolean("transmit_audio",checked).apply()
-            if(StreamService.running) {
+            if(StreamService.running && !isLoopback) {
                 if(checked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)
                     requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),12)
                 else startService(Intent(this,StreamService::class.java).setAction(StreamService.AUDIO).putExtra("audio",checked))
@@ -1189,7 +1191,7 @@ class MainActivity: Activity() {
         val res=if(fit && selected!=null)DisplayFitProfile.fromShortEdge(selected.shortEdge).let { (if(selected.shortEdge==0 || selected.shortEdge==1440)"до " else "")+"${it.width}×${it.height}" } else selected?.label ?: "—"
         val rate = fps.selectedItem?.toString() ?: "—"
         val coding = codec.selectedItem?.toString()?.substringBefore(" /") ?: "Нет кодека"
-        val network = listOf("Adaptive RTP / RS FEC", "TCP · тест")
+        val network = if(isLoopback)"Loopback · RTP / RS-FEC" else listOf("Adaptive RTP / RS FEC", "TCP · тест")
             .getOrElse(transport.selectedItemPosition) { "—" }
         customSummary.text = "$res · $rate FPS · $coding\n${bitrate.progress + 2} Мбит/с · $network"
         tuningBindings.values.forEach { it.refresh() }
@@ -1203,7 +1205,8 @@ class MainActivity: Activity() {
             val enabled=canChangeConnection()
             card.isEnabled=enabled;card.alpha=if(enabled)1f else .65f
         }
-        if(::tvWifi.isInitialized)tvWifi.isEnabled=!isUsb && canChangeConnection()
+        if(::tvWifi.isInitialized)tvWifi.isEnabled=!isUsb && !isLoopback && canChangeConnection()
+        if(::transmitAudio.isInitialized)transmitAudio.isEnabled=!isLoopback
         if(::fitDisplay.isInitialized) {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
             fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
@@ -1211,6 +1214,10 @@ class MainActivity: Activity() {
         ambient.setAnimating(foregroundPage && !running && !draining && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime() && ValueAnimator.areAnimatorsEnabled())
         val now=SystemClock.elapsedRealtime()
         if((wasRunning&&!running)||draining)found.clear()
+        if(isLoopback && !running && !draining && !captureRequested && pendingUntil<=now) {
+            val tv=Tv("Встроенный приёмник","Loopback",LoopbackEndpoint.HOST)
+            found[tv.ip]=Seen(tv,now)
+        }
         if(isUsb && !running && !draining && !captureRequested && pendingUntil<=now) {
             val tv=if(discoveryStarted)UsbSenderBridge.availableTv() else null
             if(tv!=null)found[tv.ip]=Seen(tv,now) else found.remove(UsbTunnel.HOST)
@@ -1228,23 +1235,25 @@ class MainActivity: Activity() {
         found.entries.removeAll { now-it.value.seenAt>availableForMs }
         deviceRows.keys.toList().filter { it !in found && it!=address }.forEach { removeDeviceRow(it) }
         found.forEach { (host,seen) -> ensureDeviceRow(host,seen.tv.name.ifBlank { "UDP-RDP · "+seen.tv.model }) }
-        if(address!=null) ensureDeviceRow(address,prefs.getString("last_tv_name","Телевизор") ?: "Телевизор")
+        if(address!=null) ensureDeviceRow(address,if(isLoopback)"Встроенный приёмник" else prefs.getString("last_tv_name","Телевизор") ?: "Телевизор")
         val title=when {
             stopping -> "Остановка…"
             running&&StreamService.reconnecting -> "Попытка подключения"
-            running&&StreamService.connected -> "Трансляция активна"
+            running&&StreamService.connected -> if(isLoopback)"Loopback активен" else "Трансляция активна"
             running&&StreamService.startupStatus.isNotBlank() -> StreamService.startupStatus
             running||pending -> "Подключение…"
+            isLoopback -> "Локальная проверка"
             found.isEmpty() -> "Поиск телевизоров…"
             isUsb -> "Телевизор найден"
             else -> "Выберите телевизор"
         }
         if(connectionTitle.text.toString()!=title) connectionTitle.text=title
-        searchProgress.visibility=if((found.isEmpty()&&!running&&!pending&&!draining)||(running&&!StreamService.connected&&StreamService.startupStatus.isNotBlank())) View.VISIBLE else View.GONE
+        searchProgress.visibility=if((!isLoopback&&found.isEmpty()&&!running&&!pending&&!draining)||(running&&!StreamService.connected&&StreamService.startupStatus.isNotBlank())) View.VISIBLE else View.GONE
         val detail=when {
             running&&StreamService.lockedSummary.isNotBlank() -> StreamService.lockedSummary
             draining -> "Освобождение ресурсов предыдущей трансляции…"
             running||pending -> "Управление трансляцией"
+            isLoopback -> "Запустите захват, сверните приложение и играйте. Пропуск P-кадра доступен в уведомлении."
             found.isEmpty() && isUsb -> "Подключите USB-кабель, откройте UDP-RDP на телевизоре и подтвердите отладку USB на смартфоне."
             found.isEmpty() -> "Откройте UDP-RDP на телевизоре в той же сети."
             isUsb -> "ADB USB подключён. Нажмите «Запустить»."
@@ -1275,6 +1284,7 @@ class MainActivity: Activity() {
                 current&&running&&StreamService.startupStatus.isNotBlank() -> StreamService.startupStatus
                 current&&(running||pending) -> "Подключение…"
                 duplicate -> host
+                isLoopback -> "RTP / RS-FEC · без телевизора"
                 host==UsbTunnel.HOST -> "ADB USB · готов к запуску"
                 else -> "Доступен"
             }
@@ -1299,12 +1309,12 @@ class MainActivity: Activity() {
         // A USB selection alone opens the discovery listener. An explicitly
         // retained USB session survives projection consent and Activity.onStop.
         UsbSenderBridge.activity(idle && isUsb)
-        val lan=idle && !isUsb
+        val lan=idle && !isUsb && !isLoopback
         if(lan!=lanBrowse) {
             lanBrowse=lan
             if(lan) {
                 val next=Discovery(this,false) { tv -> runOnUiThread {
-                    if(!isDestroyed && lanBrowse && !isUsb && tv.ip.isNotBlank()){
+                    if(!isDestroyed && lanBrowse && !isUsb && !isLoopback && tv.ip.isNotBlank()){
                         found[tv.ip]=Seen(tv,SystemClock.elapsedRealtime());refreshConnection()
                     }
                 } }
@@ -1394,12 +1404,13 @@ class MainActivity: Activity() {
         if(fitDisplay.isChecked && !DisplayPowerController.authorized()) {
             requestStreamPermission();return
         }
-        prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
+        if(!isLoopback)prefs.edit().putString("last_tv_name",seen.tv.name.ifBlank { "Телевизор" }).apply()
         val usbConnection=if(isUsb)UsbSenderBridge.advertisedConnectionId() else null
         if(isUsb && (address!=UsbTunnel.HOST || usbConnection==null)) {
             refreshConnection();Toast.makeText(this,"ADB USB недоступен",Toast.LENGTH_SHORT).show();return
         }
-        if(!isUsb && address==UsbTunnel.HOST)return
+        if(isLoopback && address!=LoopbackEndpoint.HOST)return
+        if(!isUsb && !isLoopback && address==UsbTunnel.HOST)return
         save()
         usbLaunchConnection=usbConnection
         captureRequested = true
@@ -1408,7 +1419,7 @@ class MainActivity: Activity() {
         refreshConnection();requestCapture()
     }
     private fun requestCapture() {
-        if(transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),11)
+        if(!isLoopback && transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO),11)
         else startActivityForResult(captureIntent(),20)
     }
     override fun onRequestPermissionsResult(code:Int,permissions:Array<out String>,results:IntArray) {
@@ -1436,17 +1447,17 @@ class MainActivity: Activity() {
         val preset=StreamQualityPreset.entries.getOrNull(selectedPreset)
         val streamResolution=preset?.resolution ?: StreamResolution.entries[resolution.selectedItemPosition]
         val i=Intent(this,StreamService::class.java).setAction(StreamService.START)
-            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
-            .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[effective(transport)]).putExtra("codec",supported[effective(codec)]).putExtra("shortEdge",streamResolution.let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
+            .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection).putExtra("loopback",isLoopback)
+            .putExtra("transport",if(isLoopback)"native" else if(isUsb)"tcp" else listOf("native","tcp")[effective(transport)]).putExtra("codec",supported[effective(codec)]).putExtra("shortEdge",streamResolution.let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",preset?.fps ?: selectedFps()).putExtra("bitrate",(preset?.mbps ?: (bitrate.progress+2))*1000000)
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",effective(asyncEncoder))
             .putExtra("encoderCap",customTuning(encoderCap))
             .putExtra("encoderRate",customTuning(encoderRate))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
             .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])
-            .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
+            .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",!isLoopback && transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",effective(tvLow)).putExtra("tvSurface",effective(tvSurface))
-            .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",!isUsb && effective(tvWifi))
+            .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",!isUsb && !isLoopback && effective(tvWifi))
             .putExtra("tvPacerWaitMs",customTuning(tvPacerWait))
             .putExtra("tvPhaseMode",customTuning(tvPhase))
             .putExtra("audioTargetMs",customTuning(audioTarget))

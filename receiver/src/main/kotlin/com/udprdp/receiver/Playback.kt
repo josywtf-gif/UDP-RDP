@@ -23,7 +23,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,usbSession:Boolean=false,private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,usbSession:Boolean=false,private val localLoopback:Boolean=false,private val error:(Throwable)->Unit) {
     private val fpsTuning=FixedFpsPolicy.forFps(spec.fps)?.presentation
     private val confirmRecoveryAtDecoder=DecodeRecoveryGate.requiresInputConfirmation(spec.isNativeUdp,usbSession && spec.transport=="tcp",spec.fps)
     private val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
@@ -55,6 +55,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private var inlineConfig=compatibility
     private val recoveryRequested=AtomicBoolean(false)
     fun requestRecovery() { recoveryRequested.set(true) }
+    private val loopbackLoss=if(localLoopback)LoopbackEndpoint.OneShotLoss() else null
+    fun requestLoopbackLoss(onDrop:(Int)->Unit):Boolean =
+        active.get() && ready && lastFrameReleasedMs>0L && loopbackLoss?.arm(onDrop)==true
     class InputCapacityFailure(required:Int,capacity:Int):IllegalStateException("Decoder input too small: required=$required; capacity=$capacity")
     class DecoderFailure(val stage:String,val rendered:Boolean,cause:Throwable):
         IllegalStateException("$stage: "+describe(cause),cause)
@@ -288,7 +291,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
             val s=if(legacy) Wire.socket(Wire.VIDEO,route,host).apply { soTimeout=2; receiveBufferSize=2*1024*1024 } else null
             video=s
-            if(!legacy) native=NativeVideo.open(host,spec,true,route=route)
+            if(!legacy) native=NativeVideo.open(host,spec,true,route=route,localLoopback=localLoopback)
             nativeHandle=native
             if(!active.get()) return
             val d=openDecoder();decoder=d
@@ -368,7 +371,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     }
                                     val sourcePts=if(m.sourcePtsUs>0) m.sourcePtsUs else pts
                                     val offsetForPacing=clockOffsetUs
-                                    val captureAge=if(offsetForPacing!=null && clockRttUs in 0..50_000L && m.sourcePtsUs>0 && m.encodeUs>=0)
+                                    val captureAge=if(offsetForPacing!=null && (localLoopback || clockRttUs in 0..50_000L) && m.sourcePtsUs>0 && m.encodeUs>=0)
                                         now/1000-(m.sourcePtsUs+offsetForPacing) else -1L
                                     // Only bypass extra pacing when we have a credible old
                                     // capture timestamp or a locally delayed decoder output.
@@ -422,7 +425,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     inputNs?.let { decodeTimeUs.addAndGet(((now-it)/1000).coerceAtLeast(0)) }
                                     if(m.encodeUs>=0) { encodeTimeUs.addAndGet(m.encodeUs.toLong());encodeSamples.incrementAndGet() }
                                     val offset=clockOffsetUs
-                                    if(offset!=null && clockRttUs in 0..50_000L && m.encodeUs>=0) {
+                                    if(offset!=null && (localLoopback || clockRttUs in 0..50_000L) && m.encodeUs>=0) {
                                         val age=target/1000-(m.sourcePtsUs+offset)
                                         if(age in 0..2_000_000L) { e2eUs.addAndGet(age);e2eSamples.incrementAndGet() }
                                     }
@@ -590,6 +593,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 try {
                 synchronized(epoch) {
                 consumeInputReset()
+                loopbackLoss?.take(frame.flags and Wire.KEY!=0,waitingKey)?.let { droppedAu ->
+                    losses.incrementAndGet()
+                    networkGap()
+                    droppedAu(frame.id)
+                    return
+                }
                 received.incrementAndGet()
                 receivedSequence++;lastRxMs=SystemClock.elapsedRealtime()
                 val now=System.nanoTime()

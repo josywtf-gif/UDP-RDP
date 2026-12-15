@@ -100,7 +100,7 @@ internal class SessionReport private constructor(
     private class Naming(private val version:String,private val date:String,options:Intent) {
         private fun flag(value:Boolean)=ReportFileName.flag(value)
         private fun bool(options:Intent,key:String,default:Boolean)=flag(options.getBooleanExtra(key,default))
-        private val connection=if(options.getBooleanExtra("adbUsb",false))"ADB-USB" else "WIFI"
+        private val connection=if(options.getBooleanExtra("loopback",false))"LOOPBACK" else if(options.getBooleanExtra("adbUsb",false))"ADB-USB" else "WIFI"
         private val requestedTransport=ReportFileName.transport(options.getStringExtra("transport") ?: "native")
         private val requestedCodec=ReportFileName.codec(options.getStringExtra("codec") ?: "")
         private val requestedFps=options.getIntExtra("fps",60)

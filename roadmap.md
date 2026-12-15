@@ -626,3 +626,9 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — RECOVERY-OUTPUT-CONFIRM-001 — WAITING_FOR_TEST
 
 - Direct normal APK correctness prerequisite: match existing recovery key identity to actual decoder output before UDP recovery acknowledgement, preserving watchdog input-progress and all existing transport, codec and FPS policies. IDR remains active; no LTR runtime activation. CI, Wi-Fi60/30 and USB60/30 matched gameplay, recovery and stop/reconnect comparison pending. No new protocol, settings or diagnostics. Revert this specific commit if regression; later LTR work requires verified recovery and agreed compatible feedback design.
+
+
+## 2026-12-15 — LOOPBACK-LOCAL-001 — WAITING_FOR_TEST
+
+- User-approved separate normal-APK local video mode: 127.0.0.1:50007, existing RTP/RS-FEC and Playback, headless PRIVATE ImageReader, direct recovery feedback, shared-clock estimate, ordinary LOOPBACK report. Manual one-shot P-AU loss from notification after FEC; no packet impairment, audio echo, remote control protocol or physical-TV simulation. No LTR activation. UI third connection card, existing Wi-Fi/USB profiles unchanged.
+- Accept only after candidate CI and smartphone 1080p60 CBR10 game in background, clean start/stop/restart and rotation, deliberate P-loss recovery with normal log and receiver output progress, 30 FPS smoke, unchanged Wi-Fi/USB smoke on real devices. Compare combined load separately. Preserve prior recovery gate; revert LOOPBACK-LOCAL-001 if regression. LTR and browser are separate future decisions.
