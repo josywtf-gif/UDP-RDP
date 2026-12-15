@@ -844,9 +844,9 @@ class StreamService:Service() {
         val currentSpec=spec ?: return
         // Same AVC proof as RX; separate instance observes every encoded AU,
         // including the one a remote receiver did not get.
-        // Renewable anchor trial is isolated to the tested Wi-Fi, on-demand GOP.
-        // USB and periodic GOP keep the original one-use policy.
-        val renewLtr=currentSpec.ltr && currentSpec.isNativeUdp && !usbSession && onDemandGop
+        // Share the renewable anchor lifecycle across Wi-Fi and ADB USB.
+        // Periodic GOP keeps the original one-use sender policy.
+        val renewLtr=currentSpec.ltr && LtrRecovery.supportsRenewal(currentSpec.transport,usbSession) && onDemandGop
         val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr) { detail ->
             if(renewLtr)sessionReport?.noteEncoder("TX "+detail,currentSpec.generation)
         } else null

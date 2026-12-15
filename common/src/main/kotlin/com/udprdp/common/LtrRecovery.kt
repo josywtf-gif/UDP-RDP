@@ -14,6 +14,10 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
         // mask representation for slot 0; never infer success from setParameters.
         const val USE_VALUE=1
         const val WAIT_MS=120L
+        // The same anchor lifecycle is valid for both primary transports.
+        // TCP over LAN and legacy UDP are not part of this migration.
+        fun supportsRenewal(transport:String,usbSession:Boolean):Boolean =
+            if(usbSession)transport=="tcp" else transport=="native" || transport=="native_smooth"
         // At most a short successor wait within the existing recovery budget.
         const val SUCCESSOR_WAIT_MS=25L
         fun nativeGap(lost:Int,hasFrame:Boolean,eligible:Boolean,now:Long,pendingSince:Long):GapAction {

@@ -685,3 +685,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — LTR-REAL-GAP-001 — WAITING_FOR_TEST
 
 - User-approved final removal of runtime synthetic loss and fix for isolated native loss reported without successor. beta.306 CI PASS, 15 controlled recoveries/renewals, six real expirations, minor stutters reported; exact branch for individual losses unobserved. Reuse existing recovery with bounded 25ms successor wait inside unchanged 120ms total deadline; no buffering/new workers, sender/USB policy unchanged. Real-gap regression tests, CI and future normal gameplay acceptance pending; no forced omission or pre-change retest. See changelog. Local send failure/large P-frame handling remains separate.
+
+
+## 2026-12-15 — LTR-RENEW-USB-001 — WAITING_FOR_TEST
+
+- Explicit user extension of renewable LTR to ADB TCP, base beta.307 CI in progress at inspection, hardware gate open. Same existing single-slot renewal on on-demand GOP, shared transport policy; no RTP waiting/FEC added to TCP, EOF/reset immediate IDR unchanged. No synthetic loss. Regression tests and candidate CI pending; normal Wi-Fi/USB hardware acceptance remains open. See changelog. Stable untouched.

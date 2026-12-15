@@ -101,6 +101,14 @@ class LtrRecoveryTest {
         assertFalse(g.beginGap(nal(p2),1,220,100))
         assertTrue(g.canRecover())
     }
+    @Test fun renewablePolicyIncludesAdbTcpWithoutChangingOtherTransports() {
+        assertTrue(LtrRecovery.supportsRenewal("native",false))
+        assertTrue(LtrRecovery.supportsRenewal("native_smooth",false))
+        assertTrue(LtrRecovery.supportsRenewal("tcp",true))
+        assertFalse(LtrRecovery.supportsRenewal("tcp",false))
+        assertFalse(LtrRecovery.supportsRenewal("legacy",false))
+        assertFalse(LtrRecovery.supportsRenewal("native",true))
+    }
     @Test fun renewedAnchorAllowsSecondRecoveryOnlyAfterDecodedMark() {
         val rx=LtrRecovery(renewable=true){}
         val tx=LtrRecovery(renewable=true){}
