@@ -5,6 +5,23 @@ import org.junit.Test
 import com.udprdp.common.EncoderFallbackPolicy.Step
 
 class EncoderFallbackPolicyTest {
+    @Test fun onDemandGopAppendsWithoutChangingExistingPresetIndices() {
+        val p=EncoderFallbackPolicy
+        listOf(.5f,1f,2f,5f,10f,20f,30f,60f,-1f).forEachIndexed { index,seconds ->
+            assertEquals(seconds,p.keyIntervalForSelection(index),0f)
+        }
+        assertEquals(10f,p.keyIntervalForSelection(-1),0f)
+        assertEquals(10f,p.keyIntervalForSelection(9),0f)
+    }
+    @Test fun onDemandGopFallbackDoesNotAffectPeriodicIntervals() {
+        val p=EncoderFallbackPolicy
+        assertEquals(-1f,p.keyInterval(-1f,false),0f)
+        assertEquals(10f,p.keyInterval(-1f,true),0f)
+        for(seconds in listOf(.5f,1f,2f,5f,10f,20f,30f,60f)) {
+            assertEquals(seconds,p.keyInterval(seconds,false),0f)
+            assertEquals(seconds,p.keyInterval(seconds,true),0f)
+        }
+    }
     @Test fun measuredScopeOnly() {
         val p=EncoderFallbackPolicy
         assertTrue(p.preserveVendor("c2.qti.avc.encoder","video/avc",1080,60,60f))

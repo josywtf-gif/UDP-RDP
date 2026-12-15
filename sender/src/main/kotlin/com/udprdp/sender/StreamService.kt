@@ -49,6 +49,8 @@ class StreamService:Service() {
     private var fallbackCodecName:String?=null
     private val networkStopFailed=AtomicBoolean(false)
     private var vendorLatencyRejected=false
+    // Lifecycle owner only: remember a rejected experimental GOP for this session.
+    private var onDemandGopRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var firstSourceOutputGeneration=0
@@ -532,6 +534,7 @@ class StreamService:Service() {
                 if(!active.get())return@post
                 try {
                     options=i
+                    onDemandGopRejected=false
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true),
@@ -664,6 +667,8 @@ class StreamService:Service() {
         var trySourceRate=reason=="negotiated_fixed" && !wantsHeadroom && manualRate==0
         val sourceRefreshHz=runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()
         var requestedEncoderCap=choice.mode.encoderMaxFps
+        val requestedKeyInterval=i.getFloatExtra("key",10f)
+        var configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,onDemandGopRejected)
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE,initialBitrate)
@@ -675,7 +680,7 @@ class StreamService:Service() {
             // Avoid feeding potentially old timestamps back through the source age guard.
             if(i.getStringExtra("transport")=="legacy")
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
-            setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,i.getFloatExtra("key",10f))
+            setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,configuredKeyInterval)
             val mode=if(i.getBooleanExtra("cbr",true)) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
             if(info.getCapabilitiesForType(mime).encoderCapabilities.isBitrateModeSupported(mode)) setInteger(MediaFormat.KEY_BITRATE_MODE,mode)
             if(i.getBooleanExtra("low",true)) {
@@ -764,6 +769,13 @@ class StreamService:Service() {
             while(active.get()) {
                 try { return configureAttempt(async,vendor) }
                 catch(e:Exception) {
+                    if(configuredKeyInterval==-1f) {
+                        onDemandGopRejected=true
+                        configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,true)
+                        format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,configuredKeyInterval)
+                        sessionReport?.noteEncoder("On-demand GOP configure failed; retry periodic IDR 10s: "+e.message,generation+1)
+                        continue
+                    }
                     if(failedWithLtr){
                         tryLtr=false
                         sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
@@ -827,6 +839,7 @@ class StreamService:Service() {
         }
         sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; qpMinConfigured=${if(qpConfigured)qpMin else 0}; manualCap=$manualCap; manualRate=$manualRate; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; sourceRefreshHzAtConfigure=$sourceRefreshHz; maxFpsToEncoderRequested=$requestedEncoderCap; maxFpsToEncoderConfigured=${runCatching { format.getFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER) }.getOrNull()}; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
+        sessionReport?.noteEncoder("GOP: requestedInterval=$requestedKeyInterval; configuredInterval=$configuredKeyInterval; periodicFallback=$onDemandGopRejected",generation)
         sessionReport?.let { report ->
             val referenceKeys=if(Build.VERSION.SDK_INT>=31)runCatching {
                 runningCodec.supportedVendorParameters.filter {
@@ -842,7 +855,7 @@ class StreamService:Service() {
         val currentGeneration=generation
         val localLtr=if(ltrConfigured && loopbackSession)LoopbackLtr { msg -> sessionReport?.noteEncoder(msg,currentGeneration) } else null
         if(loopbackSession)startLoopback(requireNotNull(spec),token,localLtr)
-        encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks,preserveVendor,vendorLatencyConfigured,localLtr) }
+        encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks,preserveVendor,vendorLatencyConfigured,localLtr,configuredKeyInterval==-1f) }
     }
     /** Direct local feedback, same decoder/recovery gate and native RTP media. */
     private fun startLoopback(current:StreamSpec,token:Int,ltr:LoopbackLtr?) {
@@ -944,7 +957,7 @@ class StreamService:Service() {
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val recoveryAdmission:Boolean=false,val deltaWindowUntilNs:Long=0L):AutoCloseable {
         override fun close(){payload.close()}
     }
-    private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean,ltr:LoopbackLtr?) {
+    private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean,ltr:LoopbackLtr?,onDemandGop:Boolean) {
         val info=MediaCodec.BufferInfo()
         val currentSpec=spec ?: return
         // Same AVC proof as RX; separate instance observes every encoded AU,
@@ -1167,10 +1180,15 @@ class StreamService:Service() {
                             wantedW==sourceW && wantedH==sourceH &&
                             firstSourceOutputGeneration!=currentSpec.generation) {
                             startupRetried=true
-                            // Measured Qualcomm path: change API before removing vendor LL.
-                            if(EncoderFallbackPolicy.disableVendorOnNoPicture(preserveVendor,vendorLatencyConfigured,callbacks!=null))vendorLatencyRejected=true
-                            if(callbacks!=null)asyncRejected=true
-                            sessionReport?.noteEncoder("Startup recovery: no encoder picture after capture attach; asyncFallback=${callbacks!=null}; vendorRejected=$vendorLatencyRejected",currentSpec.generation)
+                            if(onDemandGop) {
+                                onDemandGopRejected=true
+                                sessionReport?.noteEncoder("Startup recovery: on-demand GOP produced no picture; retry periodic IDR 10s",currentSpec.generation)
+                            } else {
+                                // Measured Qualcomm path: change API before removing vendor LL.
+                                if(EncoderFallbackPolicy.disableVendorOnNoPicture(preserveVendor,vendorLatencyConfigured,callbacks!=null))vendorLatencyRejected=true
+                                if(callbacks!=null)asyncRejected=true
+                                sessionReport?.noteEncoder("Startup recovery: no encoder picture after capture attach; asyncFallback=${callbacks!=null}; vendorRejected=$vendorLatencyRejected",currentSpec.generation)
+                            }
                             runCatching { reconfigure(sourceW,sourceH,"startup_no_picture") }.onFailure { fail(it) }
                         }
                     }

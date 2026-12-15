@@ -749,7 +749,7 @@ class MainActivity: Activity() {
         "fps" -> "Целевая частота кадров; фактическая зависит от источника." to "speed"
         "bitrate" -> "Целевой битрейт кодера фиксируется на выбранном значении. UDP адаптирует защиту от потерь и темп отправки, не снижая битрейт." to "network"
         "mode" -> "CBR поддерживает выбранную цель, VBR меняет объём данных по сложности сцены. Цель не снижается автоматически при перегрузке сети." to "network"
-        "key_interval_v4" -> "Период опорных кадров для восстановления изображения." to "frames"
+        "key_interval_v4" -> "Период ключевых кадров. По запросу — экспериментальный GOP без регулярных IDR; аварийное восстановление сохраняется." to "frames"
         "low" -> "Запрашивает режим минимальной задержки аппаратного кодера." to "speed"
         "noB" -> "Убирает переупорядочивание B-кадров при поддержке кодером." to "frames"
         "realtime" -> "Запрашивает высокий приоритет кодирования." to "chip"
@@ -955,7 +955,7 @@ class MainActivity: Activity() {
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
 
         val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
-        key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с (игровой)", "20 с", "30 с", "60 с"), "key_interval_v4", 4)
+        key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с (игровой)", "20 с", "30 с", "60 с", "По запросу (эксп.)"), "key_interval_v4", 4)
         low = toggle(latency, "Режим низкой задержки (Low Latency)", "low", true)
         noB = toggle(latency, "Отключить B-кадры", "noB", true)
         realtime = toggle(latency, "Приоритет реального времени", "realtime", true)
@@ -1454,7 +1454,7 @@ class MainActivity: Activity() {
             .putExtra("encoderCap",customTuning(encoderCap))
             .putExtra("encoderRate",customTuning(encoderRate))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
-            .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])
+            .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",EncoderFallbackPolicy.keyIntervalForSelection(effective(key)))
             .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",!isLoopback && transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",effective(tvLow)).putExtra("tvSurface",effective(tvSurface))
             .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",!isUsb && !isLoopback && effective(tvWifi))

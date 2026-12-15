@@ -662,3 +662,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — LTR-USB-ACK-001 — WAITING_FOR_TEST
 
 - User-approved staged LTR-first migration. beta.301 CI PASS, Samsung START admission now works; TV/USB and network LTR still unverified. Correct confirmed USB control relay omission of ltrAck, only existing sender endpoint, no peer redirection. Preserve other control behavior, Wi-Fi, media and periodic IDR. Two regression tests, CI and TV smoke/controlled omission pending. Follow-up gates: real LTR recovery and pixel integrity, confirmed renewable anchor, conditional removal of routine IDR for supported profiles. See changelog. Stable unchanged.
+
+
+## 2026-12-15 — GOP-ON-DEMAND-001 — WAITING_FOR_TEST
+
+- beta.302 USB ACK CI PASS, hardware gate still open. Explicit user-approved opt-in infinite GOP experiment via existing custom interval setting for Wi-Fi and ADB USB, -1f, 10s session fallback on configuration failure or existing startup no-picture retry. Existing recovery, periodic defaults, one-slot LTR restrictions and stable channel unchanged. No renewable-anchor claim. CI and matched TV tests (10s vs on-demand) pending. See changelog; no default migration until accepted.
