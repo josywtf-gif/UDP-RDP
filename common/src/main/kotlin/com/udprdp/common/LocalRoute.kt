@@ -68,6 +68,11 @@ class LocalRoute(val local: Inet4Address, val interfaceName: String) {
 // ConnectivityManager exposes client networks; tethering downstream interfaces
 // may not be represented as Networks. Only consider LAN-like NICs.
 object LanRoute {
+    /** A new session must have its own peer-route proof, even when it
+     * arrives from the same endpoint as the currently established session. */
+    fun requiresPeerValidation(established:Boolean,startsDifferentSession:Boolean):Boolean =
+        !established || startsDifferentSession
+
     internal fun isLanInterface(name:String):Boolean =
         Regex("(?i)(wlan|swlan|wifi|ap|softap|sap|eth|en)[a-z0-9_.-]*").matches(name) &&
             !name.contains("p2p",true)

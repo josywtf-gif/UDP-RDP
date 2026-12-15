@@ -236,10 +236,7 @@ class MainActivity:Activity() {
             val now=SystemClock.elapsedRealtime()
             if(now-routeCheckedAt>=1000L) {
                 routeCheckedAt=now
-                val route=sessionRoute
-                if(session!=null && !sessionUsb && (route==null || !route.valid(peer?.address))) {
-                    receiverError="Wi-Fi: локальный сетевой интерфейс потерян";stopSession(false)
-                }
+                // Peer-route validation runs on the existing LAN control worker.
                 syncBeacons()
             }
             updateRecovery()
@@ -434,9 +431,28 @@ class MainActivity:Activity() {
                 var negotiatedPeer:InetSocketAddress?=null
                 var negotiatedSession:String?=null
                 val startTrace=StartTrace()
+                var checkedSession:String?=null
+                var lastPeerRouteCheck=0L
                 android.util.Log.i("UDP-RDP","Control ready: $kind; ${s.localSocketAddress}; route=${route?.interfaceName ?: kind}")
                 handler.post { if(active.get() && slot.socket===s)syncBeacons() }
                 while(active.get() && epoch.get()==token && !s.isClosed) {
+                    // Same one-second route watchdog, but never perform the
+                    // unpinned UDP-connect route probe on Android's UI thread.
+                    if(slot.kind==ControlKind.LAN) {
+                        val id=session
+                        val endpoint=peer
+                        if(id!=null && endpoint!=null && sessionControl===s) {
+                            val now=SystemClock.elapsedRealtime()
+                            if(checkedSession!=id || now-lastPeerRouteCheck>=1000L) {
+                                checkedSession=id;lastPeerRouteCheck=now
+                                if(route==null || !route.valid(endpoint.address))handler.post {
+                                    if(active.get() && session==id && peer==endpoint && sessionControl===s && slot.socket===s) {
+                                        receiverError="Wi-Fi: локальный сетевой интерфейс потерян";stopSession(false)
+                                    }
+                                }
+                            }
+                        } else checkedSession=null
+                    }
                     val p=DatagramPacket(b,b.size)
                     try { s.receive(p) } catch(_:SocketTimeoutException) { continue } catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50);continue }
                     val j=Wire.parse(b,p.length) ?: continue
@@ -459,12 +475,18 @@ class MainActivity:Activity() {
                         }
                     } else { _ -> }
                     if(start && (session==null || spec?.generation!=startGeneration))traceStart("received")
+                    var lanPeerVerified=false
                     when(slot.kind) {
                         ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from)){traceStart("rejected: usb peer");continue}
-                        ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address))) {
-                            traceStart("rejected: socket LAN route")
-                            if(j.optString("type") in listOf("ready","capabilities"))android.util.Log.w("UDP-RDP","LAN handshake rejected by route: peer=$from; local=${s.localSocketAddress}; interface=${route?.interfaceName}; pinned=${route?.pinned}")
-                            continue
+                        ControlKind.LAN -> {
+                            val needsProof=LanRoute.requiresPeerValidation(established,start && session!=startId)
+                            if(!from.address.isLoopbackAddress && route!=null && needsProof)
+                                lanPeerVerified=route.valid(from.address)
+                            if(from.address.isLoopbackAddress || route==null || (needsProof && !lanPeerVerified)) {
+                                traceStart("rejected: socket LAN route")
+                                if(j.optString("type") in listOf("ready","capabilities"))android.util.Log.w("UDP-RDP","LAN handshake rejected by route: peer=$from; local=${s.localSocketAddress}; interface=${route?.interfaceName}; pinned=${route?.pinned}")
+                                continue
+                            }
                         }
                     }
                     val arrivedUs=System.nanoTime()/1000
@@ -537,7 +559,8 @@ class MainActivity:Activity() {
                         continue
                     }
                     if(start && j.optString("connection",kind)!=kind){traceStart("rejected: connection kind");continue}
-                    handler.post { if(active.get() && slot.socket===s) onControl(j,from,arrivedUs,s,route,slot.kind,traceStart) }
+                    val verified=lanPeerVerified
+                    handler.post { if(active.get() && slot.socket===s && !s.isClosed) onControl(j,from,arrivedUs,s,route,slot.kind,verified,traceStart) }
                 }
             } catch(e:Exception) {
                 if(active.get() && epoch.get()==token) android.util.Log.e("UDP-RDP","Control socket: $kind",e)
@@ -571,7 +594,7 @@ class MainActivity:Activity() {
         val worker=if(kind=="telemetry"||kind=="videoDiag")telemetryWorker else replyWorker
         if(!worker.isShutdown)worker.execute { if(!s.isClosed && session==id && peer==p)runCatching { Wire.send(s,p.address,p.port,bytes) } }
     }
-    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:LocalRoute?,kind:ControlKind,traceStart:(String)->Unit) {
+    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:LocalRoute?,kind:ControlKind,lanPeerVerified:Boolean,traceStart:(String)->Unit) {
         val id=j.optString("session")
         if(id.isBlank()) return
         if(from.address.isLoopbackAddress && !usb.isPeer(from)){traceStart("rejected: UI usb peer");return}
@@ -595,7 +618,9 @@ class MainActivity:Activity() {
         val next=StreamSpec.from(j) ?: run { traceStart("rejected: invalid StreamSpec");return }
         val now=SystemClock.elapsedRealtime()
         if(session==null) {
-            if(kind==ControlKind.LAN && (route==null || !route.valid(from.address))){traceStart("rejected: UI LAN route");return}
+            // The proof belongs to this received packet and current socket.
+            // Do not redo a potentially forbidden UDP connect on the UI thread.
+            if(kind==ControlKind.LAN && (route==null || !lanPeerVerified)){traceStart("rejected: missing LAN route proof");return}
             sessionUsb=kind==ControlKind.USB && usb.isPeer(from)
             if(kind==ControlKind.USB && !sessionUsb){traceStart("rejected: USB session peer");return}
             if(sessionUsb && next.transport!="tcp") { sessionUsb=false;traceStart("rejected: USB requires TCP");return }

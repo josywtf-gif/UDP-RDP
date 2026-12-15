@@ -652,3 +652,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — START-TRACE-001 — WAITING_FOR_TEST
 
 - beta.299 Samsung S20+ startup FAIL (Wi-Fi and user-reported USB); 720p IDR-only also fails. No proven root cause. One bounded observation step on existing START/videoDiag, no admission/pacing/codec changes. See changelog. CI, both APKs, Wi-Fi 720p60 AVC audio off then 1080p60 and USB, ordinary TXT to locate first missing stage, TV smoke. No next optimization before startup evidence. USB LTR ACK relay issue separately tracked.
+
+
+## 2026-12-15 — LAN-ROUTE-THREAD-001 — WAITING_FOR_TEST
+
+- START-TRACE-001 diagnostic PASS on beta.300, CI PASS. Samsung Wi-Fi startup rejected specifically by UI LAN route recheck. Move peer-route validation and periodic watchdog to existing network worker, retain full route proof and current-socket guard; no policy bypass or USB/media changes. Cause at rejecting branch proven, underlying Android exception hypothesized. Candidate CI and Samsung/TV smoke pending; separate USB issue remains open. See changelog.
