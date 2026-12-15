@@ -51,6 +51,7 @@ class StreamService:Service() {
     private var vendorLatencyRejected=false
     // Lifecycle owner only: remember a rejected experimental GOP for this session.
     private var onDemandGopRejected=false
+    private var ltrRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var firstSourceOutputGeneration=0
@@ -475,7 +476,7 @@ class StreamService:Service() {
                 if(!active.get())return@post
                 try {
                     options=i
-                    onDemandGopRejected=false
+                    onDemandGopRejected=false;ltrRejected=false
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true),
@@ -641,9 +642,8 @@ class StreamService:Service() {
             ManualTuning.switchMode(i.getIntExtra("vendorLatencyMode",0))!=ManualTuning.OFF
         var vendorLatencyConfigured=false
         var failedWithVendor=false
-        var tryLtr=(peerLtr && fps==60 && minOf(width,height)==1080 &&
-            i.getStringExtra("transport") in listOf("native","native_smooth","tcp")) && mime=="video/avc" && Build.VERSION.SDK_INT>=31 &&
-            i.getBooleanExtra("noB",true) && info.name.startsWith("c2.qti.")
+        var tryLtr=!ltrRejected && Build.VERSION.SDK_INT>=31 &&
+            LtrRecovery.eligible(peerLtr,mime,i.getBooleanExtra("noB",true),i.getStringExtra("transport") ?: "native")
         var ltrConfigured=false
         var failedWithLtr=false
         val preserveVendor=EncoderFallbackPolicy.preserveVendor(info.canonicalName,mime,minOf(width,height),fps,sourceRefreshHz)
@@ -714,16 +714,16 @@ class StreamService:Service() {
                         format.setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
                         continue
                     }
+                    if(failedWithLtr){
+                        tryLtr=false;ltrRejected=true
+                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
+                        continue
+                    }
                     if(configuredKeyInterval==-1f) {
                         onDemandGopRejected=true
                         configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,true)
                         format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,configuredKeyInterval)
                         sessionReport?.noteEncoder("On-demand GOP configure failed; retry periodic IDR 10s: "+e.message,generation+1)
-                        continue
-                    }
-                    if(failedWithLtr){
-                        tryLtr=false
-                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
                         continue
                     }
                     sessionReport?.noteEncoder("Encoder configure rejected async=$async vendor=$vendor rate=$configuredOperatingRate: ${e.message}",generation+1)
@@ -868,8 +868,9 @@ class StreamService:Service() {
         // Same AVC proof as RX; separate instance observes every encoded AU,
         // including the one a remote receiver did not get.
         // Share the renewable anchor lifecycle across Wi-Fi and ADB USB.
-        // Periodic GOP keeps the original one-use sender policy.
-        val renewLtr=currentSpec.ltr && LtrRecovery.supportsRenewal(currentSpec.transport,usbSession) && onDemandGop
+        // A periodic IDR already invalidates the previous anchor; renewal is
+        // safe on either GOP policy and still requires the existing bitstream proof.
+        val renewLtr=currentSpec.ltr && LtrRecovery.supportsRenewal(currentSpec.transport,usbSession)
         val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr) { detail ->
             if(renewLtr)sessionReport?.noteEncoder("TX "+detail,currentSpec.generation)
         } else null
@@ -1120,6 +1121,9 @@ class StreamService:Service() {
                             wantedW==sourceW && wantedH==sourceH &&
                             firstSourceOutputGeneration!=currentSpec.generation) {
                             startupRetried=true
+                            // Newly admitted LTR profiles retain the original startup fallback
+                            // without retrying an unproven vendor extension.
+                            if(currentSpec.ltr && !preserveVendor)ltrRejected=true
                             if(onDemandGop) {
                                 onDemandGopRejected=true
                                 sessionReport?.noteEncoder("Startup recovery: on-demand GOP produced no picture; retry periodic IDR 10s",currentSpec.generation)
@@ -1675,7 +1679,7 @@ class StreamService:Service() {
                                         if(severeLoss && sessionReport!=null)severeReports++
                                         pressure.observeRecoveryLoss(now,severeLoss)
                                         if(feedback.receiverPressure())receiverPressure=(receiverPressure+2).coerceAtMost(4)
-                                        else if(feedback.repairPressure(current.ltr && current.transport=="native" && current.fps==60))fecPressure.set(true)
+                                        else if(feedback.repairPressure(current.ltr && current.isNativeUdp))fecPressure.set(true)
                                         sessionReport?.noteEncoder("LinkFeedback epoch=$e seq=$seq; $feedback; tvMonoUs=${j.optLong("diagMonoUs",-1)}; senderMonoUs=$receivedUs; offsetUs=$clockOffsetUs",current.generation)
                                     }
                                 }

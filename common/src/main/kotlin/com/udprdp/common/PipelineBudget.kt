@@ -33,7 +33,6 @@ class PipelineBudget(fps:Int,maxPacingNs:Long=17_000_000L) {
     // Reuse the native fast drain for ordinary backlog as well as a large-P
     // window. Ordinary AUs keep their original admission and send deadline.
     fun deltaWakeDeadline(untilNs:Long,nowNs:Long,ageNs:Long,ordinaryBacklog:Boolean=false):Long {
-        if(!fastRecovery)return 0L
         if(untilNs!=0L)return if(untilNs>nowNs &&
             untilNs-nowNs<=recoveryWindowNs && ageNs>=period)untilNs else 0L
         return if(ordinaryBacklog && ageNs>=period/2 && ageNs<sendQueueNs)
