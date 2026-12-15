@@ -108,6 +108,64 @@ class StreamQualityPresetTest {
         for(at in 30750L..32500L step 250)assertNull(tick(at,true,false))
         assertEquals(8_000_000,tick(32750,true,false))
     }
+    @Test fun frameSizeFeedbackReusesBoundedBitrateSteps() {
+        val p=LinkPressure.Bitrate(8_000_000..10_000_000)
+        var current=10_000_000
+        fun tick(at:Long,ready:Boolean=true):Int? {
+            val next=p.next(at,ready,false,false,current)
+            if(next!=null)current=next
+            return next
+        }
+        assertNull(tick(0))
+        p.observeFrame(100,785185,60,true) // IDR is not a P-frame burst
+        p.observeFrame(200,150000,60,false)
+        assertNull(tick(250)) // one moderate frame
+        p.observeFrame(800,150000,60,false) // outside pair window
+        assertNull(tick(1000))
+        p.observeFrame(1100,150000,60,false)
+        assertEquals(9_500_000,tick(1250))
+        p.observeFrame(1300,785185,60,false)
+        assertNull(tick(1500));assertNull(tick(1750));assertNull(tick(2000))
+        assertEquals(9_000_000,tick(2250))
+        for(at in 2500L..4000L step 250)assertNull(tick(at))
+        // Same ceiling-based budget after the target was reduced.
+        p.observeFrame(4100,785185,60,false)
+        assertEquals(8_500_000,tick(4250))
+        p.observeFrame(5200,785185,60,false)
+        assertEquals(8_000_000,tick(5250))
+        p.observeFrame(6250,785185,60,false)
+        assertNull(tick(6250));assertEquals(8_000_000,current)
+        for(at in 6500L..16250L step 250)assertNull(tick(at))
+        assertEquals(8_250_000,tick(16500))
+        // No stale burst decisions after loss of generation readiness.
+        p.observeFrame(16600,785185,60,false)
+        assertNull(tick(16750,false))
+        assertNull(tick(17750))
+        assertEquals(8_250_000,current)
+    }
+    @Test fun frameSizeBudgetScalesWithFpsAndSelectedCeiling() {
+        for(fps in listOf(30,60))for(mbps in listOf(7,10,14,17,20,50)) {
+            val ceiling=mbps*1_000_000
+            val p=LinkPressure.Bitrate((ceiling-2_000_000)..ceiling)
+            val nominal=(ceiling.toLong()+8L*fps-1)/(8L*fps)
+            val threshold=maxOf(128*1024L,nominal*6).toInt()
+            val extreme=maxOf(256*1024L,nominal*12).toInt()
+            assertNull(p.next(0,true,false,false,ceiling))
+            p.observeFrame(100,threshold-1,fps,false)
+            p.observeFrame(150,threshold-1,fps,false)
+            assertNull(p.next(250,true,false,false,ceiling))
+            p.observeFrame(300,threshold,fps,false)
+            assertNull(p.next(500,true,false,false,ceiling))
+            p.observeFrame(600,threshold,fps,false)
+            assertEquals(ceiling-500_000,p.next(750,true,false,false,ceiling))
+            val q=LinkPressure.Bitrate((ceiling-2_000_000)..ceiling)
+            q.observeFrame(100,extreme,fps,false)
+            assertEquals(ceiling-500_000,q.next(250,true,false,false,ceiling))
+        }
+        val stale=LinkPressure.Bitrate(8_000_000..10_000_000)
+        stale.observeFrame(100,785185,60,false)
+        assertNull(stale.next(1101,true,false,false,10_000_000))
+    }
     @Test fun fixedQualityAndUiMapping() {
         assertEquals(listOf("Скорость","Баланс","Качество"),StreamQualityPreset.entries.map{it.label})
         assertEquals(listOf(StreamResolution.HD,StreamResolution.FULL_HD,StreamResolution.NATIVE),StreamQualityPreset.entries.map{it.resolution})

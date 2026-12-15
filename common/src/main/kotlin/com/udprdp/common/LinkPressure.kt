@@ -28,6 +28,20 @@ class LinkPressure {
         private var pressureSince=-1L
         private var cleanSince=-1L
         private var changed=-1L
+        private var lastLargeAt=-1L
+        private var burstAt=-1L
+        // Feedback from complete encoded AUs, on the same encoder worker.
+        // Use the selected ceiling, not the reduced target, to avoid a
+        // self-amplifying threshold. IDRs and ordinary size variation are exempt.
+        fun observeFrame(now:Long,bytes:Int,fps:Int,key:Boolean) {
+            if(key || bytes<128*1024 || fps<=0)return
+            val nominal=(range.last.toLong()+8L*fps-1)/(8L*fps)
+            if(bytes<maxOf(128*1024L,nominal*6))return
+            if(bytes>=maxOf(256*1024L,nominal*12) ||
+                (lastLargeAt>=0 && now-lastLargeAt in 0L..500L)) {
+                burstAt=now;lastLargeAt=-1L;cleanSince=-1L
+            } else lastLargeAt=now
+        }
         // Receiver recovery and stale ACKs must prohibit increases, not
         // discard evidence of sustained congestion on an active generation.
         fun next(now:Long,ready:Boolean,congested:Boolean,smooth:Boolean,current:Int,canIncrease:Boolean=true):Int? {
@@ -36,14 +50,21 @@ class LinkPressure {
                 pressureSince=-1L;cleanSince=-1L
             }
             sampled=now
-            if(!ready)return null
-            val candidate=if(congested) {
-                cleanSince=-1L
+            if(!ready){lastLargeAt=-1L;burstAt=-1L;return null}
+            val burst=burstAt>=0 && now-burstAt in 0L..1000L
+            if(!burst)burstAt=-1L
+            if(congested) {
                 if(pressureSince<0)pressureSince=now
-                if(now-pressureSince<2000L || (changed>=0 && now-changed<1000L))return null
+            } else pressureSince=-1L
+            val candidate=if(congested || burst) {
+                cleanSince=-1L
+                if((!burst && now-pressureSince<2000L) ||
+                    (changed>=0 && now-changed<1000L))return null
+                // One qualified burst can request at most one bounded step.
+                // Further steps require new output evidence or sustained link pressure.
+                burstAt=-1L;lastLargeAt=-1L
                 maxOf(range.first,current-500_000)
             } else {
-                pressureSince=-1L
                 if(smooth || !canIncrease){cleanSince=-1L;return null}
                 if(cleanSince<0)cleanSince=now
                 if(now-cleanSince<10_000L || (changed>=0 && now-changed<3000L))return null

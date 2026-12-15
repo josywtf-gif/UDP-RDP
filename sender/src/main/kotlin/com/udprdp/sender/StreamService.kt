@@ -1274,6 +1274,7 @@ class StreamService:Service() {
                                 firstOutputMs=outputAtMs-attachedAtMs
                             }
                             encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,completeFrameBytes)
+                            ratePolicy?.observeFrame(outputAtMs,completeFrameBytes,currentSpec.fps,key)
                             sourceProgress.incrementAndGet();lastEncoderOutputMs=outputAtMs
                             outputRecorded=true
                         }
