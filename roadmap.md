@@ -602,3 +602,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 - User-authorized USB correctness fix, not tuning: preserve buffered video bytes after peer CLSE until input EOF, reject obsolete channel writes, serialize local socket publication with existing disconnect lock. Keep all existing settings, buffers, diagnostics, Wi-Fi, audio/control and protocol unchanged. See changelog; base P0 CI PASS, hardware acceptance pending.
 - Regression tests and new CI pending; repeat USB60/30 game, stop/reconnect, Wi-Fi smoke, compare existing logs. No claim that EOF handling caused the prior visual corruption. Single-commit revert if regression; no P1/P2 optimization yet.
+
+## 2026-12-15 — CLEAN-TEST20-001 — WAITING_FOR_TEST
+
+- First bounded cleanup after initial project-wide audit: remove orphaned, unexported TEST20 Activity and unreachable test-only code in production sender/report/plan; retain standard session logs and isolated codec-probe scene/tools. Net 340 source/test lines removed. Base beta.292 CI PASS; hardware acceptance still open. Adapter comparison 80/82 unchanged; two pre-existing obsolete UI anchors block separate probe generation. See changelog.
+- New release CI and normal Wi-Fi/USB smoke pending. Follow-up separately: repair existing probe UI anchors; TCP partial AU age enforcement; updater permission return; lifecycle ownership; prove legacy/diagnostic-only code reachability before removal. No transport/codec/pacing tuning until accepted. Single-commit revert if regression.
