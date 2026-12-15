@@ -100,7 +100,6 @@ class MainActivity:Activity() {
     private var playback:Playback?=null
     private var sessionAudio:SessionAudio?=null
     private var playbackToken=0L
-    private var lastLtrTest=0L
     private var compatibilityAttempt=false
     private var largeInputRequested=false
     private var decoderHistory=""
@@ -627,7 +626,7 @@ class MainActivity:Activity() {
             traceStart("accepted")
             sessionRoute=route
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
-            session=id; peer=from; spec=next;sessionControl=socket;lastLtrTest=0L
+            session=id; peer=from; spec=next;sessionControl=socket
             syncBeacons()
             runtimeAttempts=0;healthySince=0;sourceBlocked=false;diagnosticAt=0
             presentationRetryUsed=false;presentationMismatchSince=0L
@@ -648,7 +647,7 @@ class MainActivity:Activity() {
             val current=spec ?: return
             if(next.generation<current.generation) return
             if(next.generation!=current.generation) {
-                spec=next;lastLtrTest=0L
+                spec=next
                 healthySince=0
                 compatibilityAttempt=runtimeAttempts>=2;largeInputRequested=false;decoderHistory="";receiverError="";cachedDecoder="";decoderRestarted=false;recovery.nextGeneration(now);recoveryVisible=false;videoStallVisible=false;rxLinkMbps=0
                 // Every decoder generation receives a clean BufferQueue, even
@@ -667,17 +666,6 @@ class MainActivity:Activity() {
         probeOnly=j.optBoolean("probeOnly",false)
         sourceBlocked=j.optBoolean("sourceBlocked",false)
         val player=playback
-        val test=j.optLong("ltrTest",0L)
-        if(next.ltr && test>lastLtrTest && player!=null && player.ready) {
-            val token=playbackToken
-            if(player.requestLoopbackLoss { frameId ->
-                handler.post {
-                    if(session==id && spec?.generation==next.generation && playbackToken==token)
-                        reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",next.generation)
-                            .put("detail","Remote forced P AU loss: id="+frameId+"; after assembly"))
-                }
-            })lastLtrTest=test
-        }
         recovery.heartbeat(now,if(j.has("sourceSeq"))j.optLong("sourceSeq") else if(j.has("videoSeq"))j.optLong("videoSeq") else player?.receivedSequence,player?.lastFrameReleasedMs ?: 0L,probeOnly,j.optLong("ackSilenceMs",0),j.optBoolean("sourceBlocked",false))
         updateRecovery()
         if(session!=id)return

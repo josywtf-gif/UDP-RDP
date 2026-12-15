@@ -2,7 +2,7 @@ package com.udprdp.common
 
 import java.nio.ByteBuffer
 
-/** Deliberately narrow AVC reference proof for the local LTR experiment.
+/** Deliberately narrow AVC reference proof for negotiated LTR recovery.
  * Only progressive, POC type 2, two DPB references, single active L0 and
  * single-slice IDR/P pictures. Unknown syntax never authorizes recovery.
  * Reads bounded headers; does not copy the coded picture or inspect pixels. */

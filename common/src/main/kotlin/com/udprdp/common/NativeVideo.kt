@@ -26,10 +26,9 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun feedbackNative(handle:Long):Long
         @JvmStatic private external fun cancelNative(handle: Long)
         @JvmStatic private external fun closeNative(handle: Long)
-        fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false, route:LocalRoute?=null, normalDeltaMbps:Int=0, largeDeltaMbps:Int=0, localLoopback:Boolean=false): NativeVideo {
-            if(localLoopback)LoopbackEndpoint.requireLocal(host,route!=null,spec.isNativeUdp)
+        fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false, route:LocalRoute?=null, normalDeltaMbps:Int=0, largeDeltaMbps:Int=0): NativeVideo {
             check(route==null || route.valid(host)) { "Сетевой интерфейс недоступен или конфликт маршрутов" }
-            val h = openNative(host.address, if(localLoopback)LoopbackEndpoint.VIDEO else Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",if(localLoopback)host.address else route?.local?.address,route?.takeIf { it.pinned }?.interfaceName,ManualTuning.deltaPacing(normalDeltaMbps),ManualTuning.deltaPacing(largeDeltaMbps),spec.fps)
+            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",route?.local?.address,route?.takeIf { it.pinned }?.interfaceName,ManualTuning.deltaPacing(normalDeltaMbps),ManualTuning.deltaPacing(largeDeltaMbps),spec.fps)
             check(h != 0L) { "Не удалось открыть видеотранспорт " + spec.transport }
             return NativeVideo(h)
         }

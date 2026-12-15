@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import org.junit.Assert.*
 import org.junit.Test
 
-class LoopbackLtrTest {
+class LtrRecoveryTest {
     private fun hex(s:String)=s.chunked(2).map{it.toInt(16).toByte()}.toByteArray()
     private fun nal(s:String)=ByteBuffer.wrap(hex("00000001"+s))
     // Bounded header prefixes from the existing Qualcomm AVC LTR phone sample.
@@ -27,38 +27,26 @@ class LoopbackLtrTest {
         assertNull(h.picture(nal(p1+"000001"+p1)))
         assertNull(AvcLtrHeaders.from(byteArrayOf(1,2)))
     }
-    @Test fun needsDecodedAnchorAndExactRecoveryReference() {
-        val g=LoopbackLtr{}
-        g.key(config,nal(idr),10,1)
-        assertFalse(g.begin(nal(p1),1,1))
-        assertFalse(g.decoded(10,0))
-        assertFalse(g.decoded(10,1))
-        assertTrue(g.begin(nal(p1),1,10))
-        assertTrue(g.takeUse(11))
-        assertFalse(g.takeUse(12))
-        assertFalse(g.candidate(nal(p2),12,1))
-        assertTrue(g.expired(130))
-        g.invalidate()
-        assertFalse(g.waiting())
-    }
     @Test fun recoveryCompletesOnlyAtMatchingOutput() {
-        val g=LoopbackLtr{}
-        g.key(config,nal(idr),100,1);g.decoded(100,1)
-        // Skip frame 1 but use the actual sample's explicit slot-0 slice at frame
-        // number 2 (edit only frame_num in the bounded header fixture).
-        assertTrue(g.begin(nal(p1),1,10))
-        assertTrue(g.takeUse(11))
-        assertTrue(g.candidate(nal("41e4b91045ffdbd3"),102,1))
-        assertFalse(g.decoded(102,2))
-        assertFalse(g.decoded(101,1))
-        assertTrue(g.decoded(102,1))
-        assertFalse(g.waiting())
-        assertFalse(g.begin(nal(p2),1,20))
-        g.invalidate()
+        val g=LtrRecovery{}
+        g.key(config,nal(idr),100,1)
+        assertFalse(g.beginGap(nal(p2),1,10))
+        assertFalse(g.decoded(100,0))
+        assertFalse(g.decoded(100,1))
+        assertTrue(g.beginGap(nal(p2),1,10))
+        assertTrue(g.authorizeRemote(100,11))
+        assertFalse(g.candidate(nal(p2),102,1))
+        assertTrue(g.candidate(nal("41e6b91045ffdbd3"),103,1))
+        assertFalse(g.decoded(103,2))
         assertFalse(g.decoded(102,1))
+        assertTrue(g.decoded(103,1))
+        assertFalse(g.waiting())
+        assertFalse(g.beginGap(nal("41eab91045ffdbd3"),1,20))
+        g.invalidate()
+        assertFalse(g.decoded(103,1))
     }
     @Test fun remoteGapNeedsMatchingSenderAnchorAndExplicitReference() {
-        val rx=LoopbackLtr{};val tx=LoopbackLtr{}
+        val rx=LtrRecovery{};val tx=LtrRecovery{}
         rx.key(config,nal(idr),100,1);tx.key(config,nal(idr),100,8)
         assertFalse(rx.beginGap(nal(p2),1,10))
         rx.decoded(100,1)
@@ -76,7 +64,7 @@ class LoopbackLtrTest {
         assertTrue(rx.decoded(103,1))
     }
     @Test fun remoteGapWithoutAckOrExpiredAckCannotConfirm() {
-        val rx=LoopbackLtr{}
+        val rx=LtrRecovery{}
         rx.key(config,nal(idr),100,1);rx.decoded(100,1)
         assertTrue(rx.beginGap(nal(p2),1,10))
         assertFalse(rx.candidate(nal("41e4b91045ffdbd3"),102,1))
@@ -85,12 +73,14 @@ class LoopbackLtrTest {
         rx.invalidate()
         assertFalse(rx.authorizeRemote(100,131))
     }
-    @Test fun failedCommandFallsBackAndNewIdrInvalidatesPendingAttempt() {
-        val g=LoopbackLtr{}
+    @Test fun timeoutAndNewIdrInvalidatePendingAttempt() {
+        val g=LtrRecovery{}
         g.key(config,nal(idr),10,0);g.decoded(10,0)
-        assertTrue(g.begin(nal(p1),0,1));g.takeUse(2);g.commandFailed()
-        assertTrue(g.expired(2));assertFalse(g.candidate(nal("41e4b91045ffdbd3"),12,0))
+        assertTrue(g.beginGap(nal(p2),0,1))
+        assertTrue(g.expired(121))
         g.key(config,nal(idr),20,0)
-        assertFalse(g.waiting());assertFalse(g.begin(nal(p1),0,3))
+        assertFalse(g.waiting())
+        assertFalse(g.authorizeRemote(10,122))
+        assertFalse(g.beginGap(nal(p2),0,123))
     }
 }

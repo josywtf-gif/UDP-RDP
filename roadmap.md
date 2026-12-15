@@ -667,3 +667,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — GOP-ON-DEMAND-001 — WAITING_FOR_TEST
 
 - beta.302 USB ACK CI PASS, hardware gate still open. Explicit user-approved opt-in infinite GOP experiment via existing custom interval setting for Wi-Fi and ADB USB, -1f, 10s session fallback on configuration failure or existing startup no-picture retry. Existing recovery, periodic defaults, one-slot LTR restrictions and stable channel unchanged. No renewable-anchor claim. CI and matched TV tests (10s vs on-demand) pending. See changelog; no default migration until accepted.
+
+
+## 2026-12-15 — REMOVE-LOCAL-LOOPBACK-001 — WAITING_FOR_TEST
+
+- User-approved removal of in-app Loopback and forced P-AU omission, preserving network LTR as LtrRecovery and USB local bridge. beta.303 CI PASS, real TV hardware gate still open; use normal gameplay/natural loss for acceptance instead of manual injection. Existing profile defaults and protocol unchanged. Separate developer probes retained. CI and TV smoke pending. Legacy transport cleanup and LTR improvements remain separate steps.

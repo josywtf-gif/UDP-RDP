@@ -2,9 +2,9 @@ package com.udprdp.common
 
 import java.nio.ByteBuffer
 
-/** Generation-local, one-slot experiment. Called by the existing RX/decoder
+/** Generation-local, one-slot negotiated recovery experiment. Called by the existing RX/decoder
  * workers and encoder drain. No new transport flag, queue or worker. */
-class LoopbackLtr(private val log:(String)->Unit) {
+class LtrRecovery(private val log:(String)->Unit) {
     companion object {
         const val COUNT="vendor.qti-ext-enc-ltr-count.num-ltr-frames"
         const val MARK="vendor.qti-ext-enc-ltr.mark-frame"
@@ -62,12 +62,6 @@ class LoopbackLtr(private val log:(String)->Unit) {
         }
         return true
     }
-    @Synchronized fun begin(data:ByteBuffer,epoch:Int,now:Long):Boolean {
-        if(attempted || deadline!=0L || anchorPts==Long.MIN_VALUE || epoch!=generation)return false
-        val p=next(data) ?: return false
-        if(p.marksZero || p.changesReference)return false
-        return start(now)
-    }
     private fun start(now:Long):Boolean {
         attempted=true;deadline=now+WAIT_MS;requested=true;sent=false;failed=false
         log("LTR recovery requested; slot=0; anchorPtsUs="+anchorPts+"; timeoutMs="+WAIT_MS)
@@ -96,11 +90,6 @@ class LoopbackLtr(private val log:(String)->Unit) {
         attempted=true
         return true
     }
-    @Synchronized fun takeUse(now:Long):Boolean {
-        if(!requested || failed || deadline==0L || now>=deadline)return false
-        requested=false;sent=true;return true
-    }
-    @Synchronized fun commandFailed(){if(deadline!=0L)failed=true}
     @Synchronized fun waiting()=deadline!=0L
     @Synchronized fun expired(now:Long):Boolean {
         val expire=deadline!=0L && (failed || now>=deadline)
