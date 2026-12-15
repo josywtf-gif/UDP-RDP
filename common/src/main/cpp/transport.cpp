@@ -246,9 +246,10 @@ struct NativeFpsTuning {
     int keyTargetMs,deltaTargetMs,slowEnterUs,slowExitUs;
     int gentleKeyMs,gentleDeltaMs,keySpanMinUs,keySpanMaxUs;
     int missingWaitMs,deltaWaitMs,keyWaitMs;
+    bool preflightGentleLarge;
 };
-constexpr NativeFpsTuning NATIVE_30{18,8,27000,23000,16,10,25000,50000,50,65,120};
-constexpr NativeFpsTuning NATIVE_60{18,8,27000,23000,16,10,25000,50000,50,65,120};
+constexpr NativeFpsTuning NATIVE_30{18,8,27000,23000,16,10,25000,50000,50,65,120,false};
+constexpr NativeFpsTuning NATIVE_60{18,8,27000,23000,16,10,25000,50000,50,65,120,true};
 constexpr const NativeFpsTuning& nativeFpsTuning(int fps){return fps==30?NATIVE_30:NATIVE_60;}
 struct Engine {
     explicit Engine(int fps=60):fpsTuning(nativeFpsTuning(fps)){}
@@ -575,7 +576,8 @@ struct Engine {
         const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
         int floorUs=pacingFloorUs(key,capped,n,bitrate,
             n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
-        const bool cleanLarge=!key&&!gentle&&n>=LARGE_DELTA_BYTES&&budgetUs>0;
+        const bool budgetedLarge=!key&&n>=LARGE_DELTA_BYTES&&budgetUs>0;
+        const bool cleanLarge=budgetedLarge&&!gentle;
         // Android System.nanoTime and native steady_clock share CLOCK_MONOTONIC.
         // This is an immutable admission timestamp, not a new native timer.
         const auto deltaWindowEnd=Clock::time_point(std::chrono::duration_cast<Clock::duration>(
@@ -593,7 +595,11 @@ struct Engine {
             if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
             else {txNormalDeltaFrames++;txNormalDeltaMaxMbps=std::max(txNormalDeltaMaxMbps,rate/1000000);}
         }
-        if(cleanLarge&&!largeDeltaFits(wireBits,rate,remainingUs,debtUs))return false;
+        // An adaptive/pressure-limited large P on the 60 FPS native path
+        // must also fit its selected rate. Do not start a doomed partial AU.
+        // Leave explicit smooth, slow source cadence and 30 FPS unchanged.
+        if((cleanLarge||(budgetedLarge&&fpsTuning.preflightGentleLarge&&!smooth&&!slowCadence))&&
+            !largeDeltaFits(wireBits,rate,remainingUs,debtUs))return false;
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing deadline/FEC and interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.

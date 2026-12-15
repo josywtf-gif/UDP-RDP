@@ -536,6 +536,28 @@ static void largeDeltaBudgetRoundTrip(){
     assert(tx.sendFrame(3,0,1033334,0,small.data(),small.size(),12000000,2,false));
     reader.join();assert(frames.size()==3&&frames[1].data==large&&frames[2].data==small&&rx.losses==0);
 }
+static void adaptiveLargeDeltaPreflight(){
+    // beta.306: 786038 bytes, 3 parity shards, 89328 us remaining budget.
+    // The existing gentle 80 Mbps ceiling cannot carry even the ideal wire
+    // payload. No partial AU should reach the socket before recovery.
+    Engine rx(60),tx(60);rx.receiver=true;rx.token=tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);rx.peerLen=sizeof(*a);
+    assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+    assert(tx.init());
+    std::vector<uint8_t> impossible(786038,42),key(4096,17),viable(200000,31);
+    assert(!tx.sendFrame(1,0,1000000,0,impossible.data(),impossible.size(),10000000,3,true,89328));
+    assert(tx.txDatagrams==0&&tx.txCalls==0&&tx.txLargeDeltaMaxMbps==80);
+    // Keep the original discontinuity/IDR path and viable adaptive P delivery.
+    std::vector<Frame> frames;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<2)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
+    assert(tx.sendFrame(2,KEY|DISCONTINUITY,1016667,0,key.data(),key.size(),10000000,3,true,90000));
+    assert(tx.sendFrame(3,0,1033334,0,viable.data(),viable.size(),10000000,3,true,90000));
+    reader.join();
+    assert(frames.size()==2&&frames[0].id==2&&frames[0].data==key&&frames[1].id==3&&frames[1].data==viable&&rx.losses==0);
+}
 static void tcpFailureDiagnostics(){
     Engine tx;tx.tcp=true;
     const uint8_t bytes[]={1,2,3,4};
@@ -662,6 +684,7 @@ static void ordinaryDeltaWindowWakeGuards(){
 }
 int main(){
     {Engine a(30),b(60);assert(&a.fpsTuning!=&b.fpsTuning);
+     assert(!a.fpsTuning.preflightGentleLarge&&b.fpsTuning.preflightGentleLarge);
      for(auto* e:{&a,&b}){
          assert(e->fpsTuning.keyTargetMs==18&&e->fpsTuning.deltaTargetMs==8);
          assert(e->fpsTuning.slowEnterUs==27000&&e->fpsTuning.slowExitUs==23000);
@@ -686,6 +709,7 @@ int main(){
     tcpFailureDiagnostics();tcpBackpressureSnapshot();tcpPartialAssemblyDeadline();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
+    adaptiveLargeDeltaPreflight();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
     explicitDiscontinuityResumesWithoutWaitingForOldReferences();
     highCadenceBudgetReservesTimeForDecode();
