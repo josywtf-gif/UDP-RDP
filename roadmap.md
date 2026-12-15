@@ -19,7 +19,7 @@
 |---|---|---|
 | P0 | Общее ядро LTR для Wi-Fi и ADB USB | WAITING_FOR_TEST — реализовано, CI PASS; проверить согласование, обновление опор и повторное восстановление на обоих транспортах без регрессий. |
 | P1 | Удаление искусственных потерь | Реализация завершена, CI PASS; проверить отсутствие искусственного пропуска в обычном потоке. Не возвращать Loopback, кнопку OK/Enter или тестовые потери в приложение. Автоматические тесты сохранить. |
-| P2 | Восстановление при реальных потерях | WAITING_FOR_TEST — доработано; подтвердить по обычным игровым логам LTR при допустимой реальной потере, корректный резерв IDR и отсутствие повреждения картинки. Если потерь не было, проверка восстановления остаётся открытой. |
+| P2 | Восстановление при реальных потерях | WAITING_FOR_TEST — beta.310 Wi-Fi: 3 из 6 естественных одиночных потерь восстановлены LTR, все 3 обновления опоры подтверждены выходом декодера; 3 корректных IDR fallback без полного successor в 25ms. Pixel integrity и ADB USB не проверены. Локальная P2-FEC-SINGLE-EXPIRY-001 исправляет отсутствие FEC boost после одиночного expiry, CI/устройства pending. |
 | P3 | Оптимизация крупных P-кадров | WAITING_FOR_TEST — пользователь отдельно разрешил локальный P3 до аппаратной приёмки P0–P2. P3-LARGE-P-PREFLIGHT-001: существующая проверка невозможной отправки применяется также к adaptive/pressure native 60 FPS. Генерация больших AU кодером не устранена; сравнить микрофризы, частичные AU, сбросы и IDR. |
 | P4 | Восстановление после сброса очереди | TODO — использовать LTR вместо IDR только при доказанной сохранности опоры и корректности цепочки. Не ослаблять защиту при локальном сбросе, смене поколения или обрыве TCP. |
 | P5 | Согласование механизмов восстановления | TODO — устранить подтверждённые конфликты LTR и IDR в существующем ядре, без параллельной машины состояний. |
@@ -716,3 +716,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — P3-LARGE-P-PREFLIGHT-001 — WAITING_FOR_TEST
 
 - Явно согласованный локальный шаг до общей аппаратной приёмки. beta.306: 786038 B P AU, age30671us, budget89328us, failed elapsed82685us; 3 parity, native large max80Mbps, socket partial/blocked in same interval, 536 missing shards. Existing largeDeltaFits excludes gentle path; even optimistic paced wire service cannot fit. Reuse check on budgeted large P in native 60 FPS (adaptive/pressure, fast cadence), preserve explicit smooth/slow/30/USB, all existing caps/deadlines/queues, key and recovery behavior. No encoder size limit or proof of eliminating all large frames. See changelog. CI and normal Wi-Fi/USB comparison pending; no P4 changes.
+
+
+## 2026-12-15 — P2-FEC-SINGLE-EXPIRY-001 — WAITING_FOR_TEST
+
+- beta.310 CI PASS; пользователь сообщает микрофризы. Реальные Wi-Fi LTR recovery 3/3 попытки (88/55/91ms после запроса), 3 IDR при отсутствии successor в 25ms, 6 частичных expiry, 1533 FEC repairs; после 35s 267 окон, Surface59.62, оценка46.84ms, sender drop/send error/decoder overflow=0. В этом логе нет LargeDeltaWindow, P3 preflight не был задействован; P3 остаётся открыт. Нельзя считать все микрофризы устранёнными. P2: переиспользовать существующий 10s FEC hold при одиночном подтверждённом expiry с missingShards>0 только negotiated LTR native 60fps, сохранить receiver/local pressure gates и FEC2 при насыщении. Без новых слоёв/очередей/таймаутов/смены битрейта; P4–P7 не трогаем. Сравнение обычной игровой сессии, реальные потери и ADB USB остаются обязательными.

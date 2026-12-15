@@ -1622,7 +1622,7 @@ class StreamService:Service() {
                                         if(severeLoss && sessionReport!=null)severeReports++
                                         pressure.observeRecoveryLoss(now,severeLoss)
                                         if(feedback.receiverPressure())receiverPressure=(receiverPressure+2).coerceAtMost(4)
-                                        else if(feedback.repairPressure())fecPressure.set(true)
+                                        else if(feedback.repairPressure(current.ltr && current.transport=="native" && current.fps==60))fecPressure.set(true)
                                         sessionReport?.noteEncoder("LinkFeedback epoch=$e seq=$seq; $feedback; tvMonoUs=${j.optLong("diagMonoUs",-1)}; senderMonoUs=$receivedUs; offsetUs=$clockOffsetUs",current.generation)
                                     }
                                 }
