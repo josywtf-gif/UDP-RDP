@@ -139,10 +139,11 @@ internal object UsbSenderBridge {
                     try { udp.receive(p) } catch (_: SocketTimeoutException) { continue }
                     if (!p.address.isLoopbackAddress || retainedConnection!=id) continue
                     val j = Wire.parse(b, p.length) ?: continue
-                    if (j.optString("type") !in listOf("capabilities","start","probe","stop")) continue
+                    val type=j.optString("type")
                     val endpoint=InetSocketAddress(p.address,p.port)
-                    if(j.optString("type")=="capabilities")negotiation.set(j.optString("nonce") to endpoint)
-                    else peer.set(endpoint)
+                    if(!UsbTunnel.allowsSenderControl(type,peer.get()==endpoint))continue
+                    if(type=="capabilities")negotiation.set(j.optString("nonce") to endpoint)
+                    else if(type!="ltrAck")peer.set(endpoint)
                     UsbTunnel.write(output, UsbTunnel.DATAGRAM, b, p.length)
                 }
             } finally {

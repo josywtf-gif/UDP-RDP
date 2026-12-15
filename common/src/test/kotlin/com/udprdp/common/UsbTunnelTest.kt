@@ -5,6 +5,27 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class UsbTunnelTest {
+    @Test fun ltrAcknowledgementRequiresEstablishedSenderEndpoint() {
+        for(type in listOf("capabilities","start","probe","stop")) {
+            assertTrue(type,UsbTunnel.allowsSenderControl(type,false))
+            assertTrue(type,UsbTunnel.allowsSenderControl(type,true))
+        }
+        assertFalse(UsbTunnel.allowsSenderControl("ltrAck",false))
+        assertTrue(UsbTunnel.allowsSenderControl("ltrAck",true))
+        for(type in listOf("","ltrRequest","ack","heartbeat","videoDiag","unknown")) {
+            assertFalse(type,UsbTunnel.allowsSenderControl(type,false))
+            assertFalse(type,UsbTunnel.allowsSenderControl(type,true))
+        }
+    }
+    @Test fun permittedLtrAckPreservesControlEnvelope() {
+        val payload="""{"type":"ltrAck","generation":1,"decoderEpoch":2,"anchor":123456789}""".toByteArray()
+        val out=ByteArrayOutputStream()
+        if(UsbTunnel.allowsSenderControl("ltrAck",true))
+            UsbTunnel.write(DataOutputStream(out),UsbTunnel.DATAGRAM,payload)
+        val message=UsbTunnel.read(DataInputStream(ByteArrayInputStream(out.toByteArray())))
+        assertEquals(UsbTunnel.DATAGRAM,message.type)
+        assertArrayEquals(payload,message.bytes)
+    }
     @Test fun consecutiveMessagesPreserveDatagramBoundaries() {
         val bytes=ByteArrayOutputStream()
         val out=DataOutputStream(bytes)

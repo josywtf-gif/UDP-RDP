@@ -13,6 +13,13 @@ object UsbTunnel {
     const val DATAGRAM = 2
     const val BUSY = 3
     const val MAX_DATAGRAM = 4096
+    /** Sender control allowlist. An LTR ACK belongs to an established
+     * session endpoint and must never establish or redirect the relay. */
+    fun allowsSenderControl(type: String, currentPeer: Boolean): Boolean = when(type) {
+        "capabilities", "start", "probe", "stop" -> true
+        "ltrAck" -> currentPeer
+        else -> false
+    }
     private const val SOCKET_BUFFER_BYTES = 32 * 1024
     val loopback: InetAddress get() = InetAddress.getByName(HOST)
     fun tcpListener(port: Int, videoIngress: Boolean = false) = ServerSocket().apply {

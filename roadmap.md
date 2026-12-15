@@ -657,3 +657,8 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## 2026-12-15 — LAN-ROUTE-THREAD-001 — WAITING_FOR_TEST
 
 - START-TRACE-001 diagnostic PASS on beta.300, CI PASS. Samsung Wi-Fi startup rejected specifically by UI LAN route recheck. Move peer-route validation and periodic watchdog to existing network worker, retain full route proof and current-socket guard; no policy bypass or USB/media changes. Cause at rejecting branch proven, underlying Android exception hypothesized. Candidate CI and Samsung/TV smoke pending; separate USB issue remains open. See changelog.
+
+
+## 2026-12-15 — LTR-USB-ACK-001 — WAITING_FOR_TEST
+
+- User-approved staged LTR-first migration. beta.301 CI PASS, Samsung START admission now works; TV/USB and network LTR still unverified. Correct confirmed USB control relay omission of ltrAck, only existing sender endpoint, no peer redirection. Preserve other control behavior, Wi-Fi, media and periodic IDR. Two regression tests, CI and TV smoke/controlled omission pending. Follow-up gates: real LTR recovery and pixel integrity, confirmed renewable anchor, conditional removal of routine IDR for supported profiles. See changelog. Stable unchanged.
