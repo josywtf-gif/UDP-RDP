@@ -11,7 +11,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     private val stats=LongArray(45)
     companion object {
         init { System.loadLibrary("udprdp_native") }
-        @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?, normalDeltaMbps:Int, largeDeltaMbps:Int, fps:Int): Long
+        @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?, normalDeltaMbps:Int, largeDeltaMbps:Int, fps:Int, usbVideoTx:Boolean): Long
         @JvmStatic private external fun pinNative(fd: Int, iface: String): Boolean
         @JvmStatic private external fun setDeltaPacingNative(handle:Long,normalMbps:Int,largeMbps:Int)
         fun pinInterface(socket: DatagramSocket, iface: String): Boolean = runCatching {
@@ -26,9 +26,10 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun feedbackNative(handle:Long):Long
         @JvmStatic private external fun cancelNative(handle: Long)
         @JvmStatic private external fun closeNative(handle: Long)
-        fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false, route:LocalRoute?=null, normalDeltaMbps:Int=0, largeDeltaMbps:Int=0): NativeVideo {
+        fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false, route:LocalRoute?=null, normalDeltaMbps:Int=0, largeDeltaMbps:Int=0, usbVideoTx:Boolean=false): NativeVideo {
+            require(!usbVideoTx || (!receiver && spec.transport=="tcp" && host.isLoopbackAddress))
             check(route==null || route.valid(host)) { "Сетевой интерфейс недоступен или конфликт маршрутов" }
-            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",route?.local?.address,route?.takeIf { it.pinned }?.interfaceName,ManualTuning.deltaPacing(normalDeltaMbps),ManualTuning.deltaPacing(largeDeltaMbps),spec.fps)
+            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",route?.local?.address,route?.takeIf { it.pinned }?.interfaceName,ManualTuning.deltaPacing(normalDeltaMbps),ManualTuning.deltaPacing(largeDeltaMbps),spec.fps,usbVideoTx)
             check(h != 0L) { "Не удалось открыть видеотранспорт " + spec.transport }
             return NativeVideo(h)
         }

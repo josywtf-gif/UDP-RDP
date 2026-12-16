@@ -953,7 +953,7 @@ class StreamService:Service() {
             }
             var nativeStatsAt=SystemClock.elapsedRealtime()
             try {
-                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,mediaRoute())
+                if(!legacy) native=NativeVideo.open(requireNotNull(host),currentSpec,false,options?.getBooleanExtra("videoQos",false)==true,mediaRoute(),usbVideoTx=usbTcp)
                 activeNativeTx=native
                 while(active.get() && token==encoderToken && sending.get()) {
                     val at=SystemClock.elapsedRealtime()

@@ -7,6 +7,7 @@
 #endif
 #include <jni.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/ioctl.h>
 #include <linux/sockios.h>
 #include <cstddef>
@@ -273,7 +274,7 @@ struct Engine {
         auto source=localRoute;reinterpret_cast<sockaddr_in*>(&source)->sin_port=0;
         return bind(socket,reinterpret_cast<sockaddr*>(&source),sizeof(sockaddr_in))==0;
     }
-    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
+    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false,usbVideoTx=false;
     int normalDeltaMbps=0,largeDeltaMbps=0;
     void setDeltaPacing(int normal,int large){
         if(tcp||receiver||smooth)return;
@@ -498,20 +499,41 @@ struct Engine {
         }else tcpFailureErrno=connectError;
         closeFd(fd);return false;
     }
-    bool writeAll(const uint8_t* b,size_t n,Clock::time_point deadline){
-        while(n&&!cancelled.load(std::memory_order_relaxed)&&Clock::now()<deadline){
-            ssize_t r=send(fd,b,n,MSG_NOSIGNAL|MSG_DONTWAIT);
-            if(r>0){b+=r;n-=size_t(r);continue;}
+    bool writeTcpFrame(uint8_t (&header)[36],const uint8_t* data,size_t n,Clock::time_point deadline){
+        constexpr int flags=MSG_NOSIGNAL|MSG_DONTWAIT;
+        const size_t total=sizeof(header)+n;
+        size_t sent=0;
+        while(sent<total){
+            const bool stopped=cancelled.load(std::memory_order_relaxed);
+            if(stopped||Clock::now()>=deadline){
+                tcpFailureErrno=stopped?ECANCELED:ETIMEDOUT;
+                break;
+            }
+            ssize_t r;
+            if(sent>=sizeof(header)){
+                r=send(fd,data+(sent-sizeof(header)),total-sent,flags);
+            }else if(usbVideoTx){
+                // A standalone header can cost an extra ADB WRTE. A short sendmsg
+                // may end on either side of the header, so track one stream offset.
+                iovec parts[]={{header+sent,sizeof(header)-sent},{const_cast<uint8_t*>(data),n}};
+                msghdr msg{};msg.msg_iov=parts;msg.msg_iovlen=2;
+                r=sendmsg(fd,&msg,flags);
+            }else{
+                r=send(fd,header+sent,sizeof(header)-sent,flags);
+            }
+            if(r>0){sent+=size_t(r);continue;}
             if(r<0&&errno==EINTR)continue;
             if(r<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
                 ++tcpWouldBlock;pollfd p{fd,POLLOUT,0};const int ready=poll(&p,1,2);
                 tcpLastPoll=ready<0?-errno:p.revents;continue;
             }
-            tcpFailureErrno=r<0?errno:0;tcpBytesRemaining=n;
-            return false;
+            tcpFailureErrno=r<0?errno:0;
+            break;
         }
-        if(n){tcpFailureErrno=cancelled.load(std::memory_order_relaxed)?ECANCELED:ETIMEDOUT;tcpBytesRemaining=n;}
-        return n==0;
+        if(sent==total)return true;
+        tcpFailureStage=sent<sizeof(header)?TCP_HEADER:TCP_BODY;
+        tcpBytesRemaining=(sent<sizeof(header)?sizeof(header):total)-sent;
+        return false;
     }
     bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0,int64_t deltaWindowUntilNs=0){
         if(tcp)resetTcpFailure();
@@ -526,9 +548,7 @@ struct Engine {
             if(left<=0){tcpFailureStage=TCP_DEADLINE;tcpFailureErrno=ETIMEDOUT;return false;}
             if(!connectTcp(int(std::min<int64_t>(45,left)))){tcpFailureStage=TCP_CONNECT;return false;}
             uint8_t b[36];p32(b,TCP_MAGIC);p32(b+4,token);p32(b+8,id);p32(b+12,flags);p64(b+16,pts);p32(b+24,uint32_t(enc));p32(b+28,uint32_t(n));p32(b+32,checksum);
-            if(!writeAll(b,sizeof(b),deadline))tcpFailureStage=TCP_HEADER;
-            else if(!writeAll(data,n,deadline))tcpFailureStage=TCP_BODY;
-            else return true;
+            if(writeTcpFrame(b,data,n,deadline))return true;
             snapshotTcpFailure();closeFd(fd);return false;
         }
         if(fd<0)return false;
@@ -1010,9 +1030,10 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImp
     env->SetLongArrayRegion(result,0,3,values);return result;
 }
 #endif
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps,jint fps){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps,jint fps,jboolean usbVideoTx){
     try{
         auto e=std::make_unique<Engine>(fps);e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
+        e->usbVideoTx=usbVideoTx&&tcp&&!receiver;
         e->setDeltaPacing(normalDeltaMbps,largeDeltaMbps);
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}

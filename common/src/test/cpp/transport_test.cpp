@@ -2,8 +2,9 @@
 #include <cassert>
 #include <iostream>
 
-static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false){
+static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false,bool usbVideoTx=false){
     Engine rx,tx;
+    tx.usbVideoTx=usbVideoTx;
     rx.tcp=tx.tcp=tcp;rx.smooth=tx.smooth=smooth;rx.receiver=true;
     rx.token=tx.token=0xABC123;
     auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
@@ -561,8 +562,42 @@ static void adaptiveLargeDeltaPreflight(){
     reader.join();
     assert(frames.size()==2&&frames[0].id==2&&frames[0].data==key&&frames[1].id==3&&frames[1].data==viable&&rx.losses==0);
 }
-static void tcpFailureDiagnostics(){
-    Engine tx;tx.tcp=true;
+static void tcpWriteBoundaries(bool usb){
+    // Record boundaries expose the number of writes without assuming TCP packetization.
+    int pair[2];assert(socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair)==0);
+    Engine tx;tx.tcp=true;tx.fd=pair[0];tx.usbVideoTx=usb;
+    const uint8_t bytes[]={1,2,3,4};
+    assert(tx.sendFrame(1,0,123,0,bytes,sizeof(bytes),10000000));
+    uint8_t wire[36+sizeof(bytes)]{};
+    const auto first=recv(pair[1],wire,sizeof(wire),MSG_DONTWAIT);
+    assert(first==(usb?40:36));
+    if(!usb)assert(recv(pair[1],wire+36,sizeof(bytes),MSG_DONTWAIT)==4);
+    assert(u32(wire)==TCP_MAGIC && u32(wire+28)==sizeof(bytes));
+    assert(u32(wire+32)==crc32(bytes,sizeof(bytes)));
+    assert(std::equal(bytes,bytes+sizeof(bytes),wire+36));
+    assert(recv(pair[1],wire,sizeof(wire),MSG_DONTWAIT)<0&&errno==EAGAIN);
+    close(pair[1]);
+}
+static void usbShortWrite(){
+    int pair[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+    Engine tx;tx.tcp=true;tx.usbVideoTx=true;tx.fd=pair[0];
+    int small=4096;assert(setsockopt(tx.fd,SOL_SOCKET,SO_SNDBUF,&small,sizeof(small))==0);
+    std::vector<uint8_t> data(256*1024),wire(36+data.size());
+    for(size_t i=0;i<data.size();i++)data[i]=uint8_t(i*7+i/251);
+    std::thread reader([&]{
+        assert(recv(pair[1],wire.data(),wire.size(),MSG_WAITALL)==ssize_t(wire.size()));
+    });
+    uint8_t header[36]{};p32(header,TCP_MAGIC);
+    assert(tx.writeTcpFrame(header,data.data(),data.size(),Clock::now()+2s));
+    shutdown(tx.fd,SHUT_WR);
+    reader.join();
+    assert(std::equal(header,header+36,wire.begin()));
+    assert(std::equal(data.begin(),data.end(),wire.begin()+36));
+    assert(recv(pair[1],wire.data(),wire.size(),0)==0);
+    close(pair[1]);
+}
+static void tcpFailureDiagnostics(bool usb){
+    Engine tx;tx.tcp=true;tx.usbVideoTx=usb;
     const uint8_t bytes[]={1,2,3,4};
     assert(!tx.sendFrame(1,KEY,0,0,bytes,sizeof(bytes),12000000,3,false,1));
     assert(tx.tcpFailureStage==Engine::TCP_DEADLINE&&tx.tcpFailureErrno==ETIMEDOUT);
@@ -571,8 +606,9 @@ static void tcpFailureDiagnostics(){
     assert(!tx.sendFrame(2,KEY,0,0,bytes,sizeof(bytes),12000000));
     assert(tx.tcpFailureStage==Engine::TCP_HEADER&&tx.tcpFailureErrno==EPIPE);
     assert(tx.fd==-1);
-    assert(!tx.writeAll(bytes,sizeof(bytes),Clock::now()-1ms));
-    assert(tx.tcpFailureErrno==ETIMEDOUT);
+    uint8_t header[36]{};
+    assert(!tx.writeTcpFrame(header,bytes,sizeof(bytes),Clock::now()-1ms));
+    assert(tx.tcpFailureErrno==ETIMEDOUT&&tx.tcpBytesRemaining==36);
     assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
     tx.fd=pair[0];
     assert(tx.sendFrame(3,KEY,0,0,bytes,sizeof(bytes),12000000));
@@ -619,8 +655,9 @@ static void tcpPartialAssemblyDeadline(){
         close(pair[1]);
     }
 }
-static void tcpBackpressureSnapshot(){
+static void tcpBackpressureSnapshot(bool usb){
     Engine rx,tx;rx.tcp=tx.tcp=true;rx.receiver=true;rx.token=tx.token=123;
+    tx.usbVideoTx=usb;
     auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
     a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=0;rx.peerLen=sizeof(*a);
     assert(rx.init());sockaddr_in local{};socklen_t len=sizeof(local);
@@ -709,7 +746,10 @@ int main(){
      e.tcp=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
      e.tcp=false;e.receiver=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
      e.receiver=false;e.smooth=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);}
-    tcpFailureDiagnostics();tcpBackpressureSnapshot();tcpPartialAssemblyDeadline();
+    for(bool usb:{false,true}){
+        tcpWriteBoundaries(usb);tcpFailureDiagnostics(usb);tcpBackpressureSnapshot(usb);
+    }
+    usbShortWrite();roundTrip(true,false,true,true);tcpPartialAssemblyDeadline();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
     adaptiveLargeDeltaPreflight();
