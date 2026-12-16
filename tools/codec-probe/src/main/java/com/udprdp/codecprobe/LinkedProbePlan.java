@@ -52,14 +52,41 @@ final class LinkedProbePlan {
     static int pframeIndex(long elapsed){return (int)Math.min(PFRAME_COUNT,Math.max(0,elapsed)/PFRAME_SLOT_MS);}
     static final int OR_COUNT=6, OR_SLOT_MS=60000, OR_MS=OR_COUNT*OR_SLOT_MS;
     private static final int[] OR_ORDER={90,60,60,90,90,60};
-    // Three balanced passes: native gap proof only, then one encoder parameter at a time.
+    // Three balanced passes: FAST control, early USE, early USE with same-slot reuse, and independent backlog deadline.
     static final int LTR_COUNT=12, LTR_MS=LTR_COUNT*OR_SLOT_MS;
     private static final int[] LTR_ORDER={0,1,2,3,3,2,1,0,1,3,0,2};
-    private static final String[] LTR_LABELS={"LTR_BASE","LTR_FAST","LTR_FAST_CAM2","LTR_FAST_CAM3"};
+    private static final String[] LTR_LABELS={"LTR_FAST","LTR_EARLY","LTR_EARLY_REPEAT","LTR_FAST_TAIL30"};
     static boolean multiLtr(int index){return index>=0&&index<LTR_COUNT;}
-    static boolean fastLtr(int index){return LTR_ORDER[index]!=0;}
-    static int camValue(int index){int mode=LTR_ORDER[index];return mode>=2?mode:-1;}
+    static boolean fastLtr(int index){return multiLtr(index);}
+    static int ltrMode(int index){return LTR_ORDER[index];}
+    static boolean early(int mode){return mode==1||mode==2;}
+    // Snapshot of the existing AU FIFO, not the native datagram batch.
+    // A conservative 256 KiB upper bound leaves room for 3/10 FEC, headers and setup.
+    static int tailBudget(int mode,boolean clean,boolean key,int bytes,int tail,int originalUs){
+        return mode==3&&clean&&!key&&tail>0&&bytes>=128*1024&&bytes<=256*1024&&originalUs>30000?30000:originalUs;
+    }
     static Stage ltrStage(int index){return pframeStage(90,LTR_LABELS[LTR_ORDER[index]]);}
+    // Loopback receipt: same generation, exact output-confirmed PTS, exact reset identity.
+    // The test never treats a codec API return as decoder output.
+    static final class LtrReceipt {
+        private int generation=-1,mode=0;
+        private long anchor=Long.MIN_VALUE,issuedAt=0,repairPts=Long.MIN_VALUE;
+        synchronized void start(int g,int m){generation=g;mode=m;anchor=Long.MIN_VALUE;issuedAt=0;repairPts=Long.MIN_VALUE;}
+        synchronized int mode(int g){return g==generation?mode:0;}
+        synchronized void invalidate(int g){if(g==generation){anchor=Long.MIN_VALUE;issuedAt=0;repairPts=Long.MIN_VALUE;}}
+        synchronized void anchor(int g,long pts){if(g==generation&&early(mode)&&pts>0){anchor=pts;issuedAt=0;repairPts=Long.MIN_VALUE;}}
+        synchronized boolean ready(int g,long pts){return g==generation&&early(mode)&&pts>0&&pts==anchor;}
+        synchronized boolean issue(int g,long pts,long at){
+            if(!ready(g,pts)||at<=0||(issuedAt!=0&&repairPts==Long.MIN_VALUE)||at<=issuedAt)return false;
+            issuedAt=at;repairPts=Long.MIN_VALUE;return true;
+        }
+        synchronized boolean authorized(int g,long pts,long at){return ready(g,pts)&&at>0&&at==issuedAt;}
+        synchronized boolean complete(int g,long pts,long at,long repair){
+            if(!authorized(g,pts,at)||repair<=pts||repairPts!=Long.MIN_VALUE)return false;
+            repairPts=repair;return true;
+        }
+        synchronized boolean completed(int g,long pts,long at){return authorized(g,pts,at)&&repairPts!=Long.MIN_VALUE;}
+    }
     static boolean exactSeries(int generation,int before,int after,int count,long resetAt,int rxGeneration,int previous,int successor,int lost,long now){
         return generation==rxGeneration && previous==before && successor==after && lost==count &&
             count>=2 && count<=9 && after-before==count+1 && now>=resetAt && now-resetAt<120;

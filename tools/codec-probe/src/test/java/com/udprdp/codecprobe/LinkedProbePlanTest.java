@@ -33,7 +33,7 @@ public final class LinkedProbePlanTest {
             check(LinkedProbePlan.orElapsed(i,-1)==i*60000L&&LinkedProbePlan.orElapsed(i,65000)==(i+1)*60000L);
         }
         check(LinkedProbePlan.LTR_COUNT==12&&LinkedProbePlan.LTR_MS==720000);
-        String[] labels={"LTR_BASE","LTR_FAST","LTR_FAST_CAM2","LTR_FAST_CAM3"};
+        String[] labels={"LTR_FAST","LTR_EARLY","LTR_EARLY_REPEAT","LTR_FAST_TAIL30"};
         int[] order={0,1,2,3,3,2,1,0,1,3,0,2};
         for(int pass=0;pass<3;pass++){
             boolean[] seen=new boolean[4];
@@ -41,8 +41,8 @@ public final class LinkedProbePlanTest {
                 int i=pass*4+j,mode=order[i];check(!seen[mode]);seen[mode]=true;
                 LinkedProbePlan.Stage s=LinkedProbePlan.ltrStage(i);
                 check(LinkedProbePlan.multiLtr(i)&&s.rate==90&&s.cap==70&&s.mbps==10&&s.cbr&&s.idr==-1);
-                check(s.id.equals(labels[mode])&&LinkedProbePlan.fastLtr(i)==(mode!=0));
-                check(LinkedProbePlan.camValue(i)==(mode>=2?mode:-1));
+                check(s.id.equals(labels[mode])&&LinkedProbePlan.fastLtr(i));
+                check(LinkedProbePlan.ltrMode(i)==mode&&LinkedProbePlan.early(mode)==(mode==1||mode==2));
             }
         }
         check(LinkedProbePlan.exactSeries(2,100,109,8,1000,2,100,109,8,1119));
@@ -51,6 +51,29 @@ public final class LinkedProbePlanTest {
         check(!LinkedProbePlan.exactSeries(2,100,109,8,1000,2,101,109,8,1001));
         check(!LinkedProbePlan.exactSeries(2,100,109,8,1000,2,100,109,7,1001));
         check(!LinkedProbePlan.exactSeries(2,100,110,8,1000,2,100,110,8,1001));
+        LinkedProbePlan.LtrReceipt receipt=new LinkedProbePlan.LtrReceipt();
+        receipt.start(7,2);
+        check(!receipt.ready(7,100)&&!receipt.issue(7,100,1000));
+        receipt.anchor(6,100);check(!receipt.ready(7,100));
+        receipt.anchor(7,100);check(receipt.ready(7,100)&&!receipt.ready(7,101));
+        check(receipt.issue(7,100,1000)&&!receipt.issue(7,100,1001));
+        check(receipt.authorized(7,100,1000)&&!receipt.authorized(7,100,1001));
+        check(!receipt.complete(7,100,1001,200)&&!receipt.complete(7,100,1000,100));
+        check(receipt.complete(7,100,1000,200)&&receipt.completed(7,100,1000));
+        check(!receipt.complete(7,100,1000,201)&&receipt.issue(7,100,1100));
+        check(!receipt.completed(7,100,1000)&&!receipt.completed(7,100,1100));
+        receipt.invalidate(6);check(receipt.ready(7,100));receipt.invalidate(7);check(!receipt.ready(7,100));
+        receipt.anchor(7,300);check(!receipt.authorized(7,100,1100));
+        receipt.start(8,0);receipt.anchor(8,400);check(!receipt.ready(8,400));
+        check(LinkedProbePlan.tailBudget(3,true,false,128*1024,1,90000)==30000);
+        check(LinkedProbePlan.tailBudget(3,true,false,256*1024,1,40000)==30000);
+        check(LinkedProbePlan.tailBudget(3,true,false,257*1024,1,90000)==90000);
+        check(LinkedProbePlan.tailBudget(3,true,false,674*1024,1,90000)==90000);
+        check(LinkedProbePlan.tailBudget(3,true,false,200*1024,0,90000)==90000);
+        check(LinkedProbePlan.tailBudget(3,false,false,200*1024,1,90000)==90000);
+        check(LinkedProbePlan.tailBudget(3,true,true,200*1024,1,90000)==90000);
+        check(LinkedProbePlan.tailBudget(1,true,false,200*1024,1,90000)==90000);
+        check(LinkedProbePlan.tailBudget(3,true,false,200*1024,1,20000)==20000);
         System.out.println("LinkedProbePlanTest PASS");
     }
 }

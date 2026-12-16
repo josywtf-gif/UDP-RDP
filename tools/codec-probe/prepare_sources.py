@@ -13,7 +13,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
     "a": "import com.udprdp.common.*",
-    "b": "import com.udprdp.common.*\nimport com.udprdp.codecprobe.DiagnosticSuite",
+    "b": "import com.udprdp.common.*\nimport com.udprdp.codecprobe.DiagnosticSuite\nimport com.udprdp.codecprobe.ProbeLtrRecovery as LtrRecovery",
     "count": 1
   },
   {
@@ -49,7 +49,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
     "a": "    private fun foreground() {",
-    "b": "    // Diagnostic-only stage controller. The real service retains projection,\n    // route, control socket, session id, and existing generation/decoder handshake.\n    private var diagnosticIsolation:com.udprdp.codecprobe.DiagnosticIsolation?=null\n    @Volatile private var diagnosticIndex=0\n    @Volatile private var diagnosticOrigin=0L\n    private var diagnosticRequestedAt=0L\n    @Volatile private var diagnosticReadyAt=0L\n    private var diagnosticMeasuredGeneration=0\n    private var diagnosticPreviousGeneration=0\n    private var diagnosticLastSample=0L\n    private var diagnosticAudioChanged=false\n    @Volatile private var diagnosticPictureGeneration=0\n    private val diagnosticReleaseMaxUs=AtomicInteger()\n    private val diagnosticTick=object:Runnable {\n        override fun run(){\n            if(!active.get())return\n            val now=SystemClock.elapsedRealtime()\n            try {\n                val physical=getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate\n                val thermal=getSystemService(PowerManager::class.java).currentThermalStatus\n                val battery=registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED))\n                val temp=battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Int.MIN_VALUE) ?: Int.MIN_VALUE\n                val level=battery?.getIntExtra(BatteryManager.EXTRA_LEVEL,-1) ?: -1\n                val scale=battery?.getIntExtra(BatteryManager.EXTRA_SCALE,-1) ?: -1\n                val pct=if(level>=0&&scale>0)100*level/scale else -1\n                check(physical!=null && kotlin.math.abs(physical-60f)<=1f){\"DIAG_HZ_STOP actual=$physical\"}\n                check(thermal<PowerManager.THERMAL_STATUS_SEVERE && temp<450 && (pct<0||pct>15)){\"DIAG_THERMAL_OR_BATTERY_STOP thermal=$thermal temp=$temp pct=$pct\"}\n                check(DiagnosticSuite.sceneFailure()==null){\"DIAG_3D_FAILED \"+DiagnosticSuite.sceneFailure()}\n                val ready=generation>diagnosticPreviousGeneration && diagnosticPictureGeneration==generation && connected && !configurationInFlight && spec!=null\n                if(diagnosticReadyAt==0L && ready){\n                    diagnosticReadyAt=now\n                    if(diagnosticOrigin==0L){diagnosticOrigin=now;DiagnosticSuite.sceneBegin(now);DiagnosticSuite.applyPframe(0)}\n                    if(DiagnosticSuite.orAb){diagnosticMeasuredGeneration=generation;DiagnosticSuite.sceneBegin(now);DiagnosticSuite.applyPframe(diagnosticIndex)}\n                    sessionReport?.noteEncoder(\"DIAG_READY stage=\"+(diagnosticIndex+1)+\" session=$session transitionMs=\"+(now-diagnosticRequestedAt)+\" actual=\"+lockedSummary,generation)\n                }\n                check(diagnosticReadyAt!=0L || now-diagnosticRequestedAt<30000L){\"DIAG_TRANSITION_TIMEOUT stage=\"+(diagnosticIndex+1)}\n                val readyElapsed=if(diagnosticReadyAt==0L)0L else now-diagnosticReadyAt\n                if(DiagnosticSuite.orAb && diagnosticReadyAt!=0L)check(ready && generation==diagnosticMeasuredGeneration){\"LTRSERIES_UNPLANNED_TRANSITION stage=\"+(diagnosticIndex+1)}\n                val elapsed=if(DiagnosticSuite.orAb)DiagnosticSuite.orElapsed(diagnosticIndex,readyElapsed) else if(diagnosticOrigin==0L)0L else now-diagnosticOrigin\n                val desired=if(DiagnosticSuite.orAb)DiagnosticSuite.orNext(diagnosticIndex,readyElapsed) else DiagnosticSuite.indexAt(elapsed)\n                DiagnosticSuite.remainingMs=(DiagnosticSuite.TOTAL_MS-elapsed).coerceAtLeast(0)\n                if(DiagnosticSuite.pframe && !DiagnosticSuite.orAb && diagnosticOrigin!=0L){\n                    // Fixed encoder/session; mode changes only on the next large AU.\n                    val stream=spec\n                    if(stream!=null)check(stream.codec==\"video/avc\" && stream.width==1920 && stream.height==1080 && stream.fps==60 && stream.ltr && stream.transport==\"native\" && actualBitrate==10_000_000){\"PFRAME_CONFIG_MISMATCH actual=\"+lockedSummary+\" ltr=\"+stream.ltr}\n                    if(desired>diagnosticIndex){\n                        check(desired==diagnosticIndex+1){\"PFRAME_STAGE_MISSED\"}\n                        sessionReport?.noteEncoder(\"DIAG_STAGE_END stage=\"+(diagnosticIndex+1)+\" mode=\"+DiagnosticSuite.stageName(diagnosticIndex)+\" elapsedMs=$elapsed pictureReady=$ready\",generation)\n                        if(desired==DiagnosticSuite.COUNT){\n                            DiagnosticSuite.clearPframe()\n                            endReason=\"DIAG_COMPLETE PFRAME stages=\"+DiagnosticSuite.COUNT+\" elapsedMs=$elapsed; completed schedule, not quality PASS\"\n                            sessionReport?.noteEncoder(endReason,generation)\n                            DiagnosticSuite.status=\"Прогон завершён; отчёт в Downloads\"\n                            main.post{if(active.get())stopSelf()}\n                            return\n                        }\n                        diagnosticIndex=desired\n                        DiagnosticSuite.applyPframe(desired)\n                        sessionReport?.noteEncoder(\"DIAG_STAGE_BEGIN stage=\"+(desired+1)+\" elapsedMs=$elapsed \"+DiagnosticSuite.describe(desired),generation)\n                    }\n                    val phase=DiagnosticSuite.pframePhase(elapsed)\n                    DiagnosticSuite.status=\"Этап \"+(diagnosticIndex+1)+\"/\"+DiagnosticSuite.COUNT+\" · \"+DiagnosticSuite.stageName(diagnosticIndex)+\" · \"+phase\n                    val dt=if(diagnosticLastSample==0L)1000L else (now-diagnosticLastSample).coerceAtLeast(1)\n                    diagnosticLastSample=now\n                    sessionReport?.noteEncoder(\"DIAG_WINDOW stage=\"+(diagnosticIndex+1)+\" mode=\"+DiagnosticSuite.stageName(diagnosticIndex)+\" phase=$phase suiteMs=$elapsed connected=$connected reconnecting=$reconnecting pictureReady=$ready physicalHz=$physical thermal=$thermal batteryTempDeciC=$temp batteryPct=$pct releaseMaxUs=\"+diagnosticReleaseMaxUs.getAndSet(0)+\" \"+DiagnosticSuite.sample(dt),generation)\n                    handler.postDelayed(this, minOf(1000L, (60000L-elapsed%60000L).coerceAtLeast(1L)))\n                    return\n                }\n                val phase=if(diagnosticReadyAt==0L)\"TRANSITION\" else if(now-diagnosticReadyAt<DiagnosticSuite.WARMUP_MS)\"WARMUP\" else \"MEASURE\"\n                val offset=if(localLoopback&&!DiagnosticSuite.orAb)4 else 0\n                DiagnosticSuite.status=\"Этап \"+(diagnosticIndex+1+offset)+\"/\"+(DiagnosticSuite.COUNT+offset)+\" · \"+DiagnosticSuite.stageName(diagnosticIndex)+\" · \"+phase\n                DiagnosticSuite.impairment(diagnosticIndex,phase==\"MEASURE\" && desired==diagnosticIndex && ready)\n                val dt=if(diagnosticLastSample==0L)1000L else (now-diagnosticLastSample).coerceAtLeast(1)\n                diagnosticLastSample=now\n                sessionReport?.noteEncoder(\"DIAG_WINDOW stage=\"+(diagnosticIndex+1)+\" phase=$phase suiteMs=$elapsed session=$session connected=$connected reconnecting=$reconnecting pictureReady=$ready controlSilenceMs=\"+(if(lastAck>0)now-lastAck else -1)+\" physicalHz=$physical thermal=$thermal batteryTempDeciC=$temp batteryPct=$pct releaseMaxUs=\"+diagnosticReleaseMaxUs.getAndSet(0)+\" \"+DiagnosticSuite.sample(dt),generation)\n                if(desired>diagnosticIndex){\n                    check(desired==diagnosticIndex+1 && diagnosticReadyAt>0L && !configurationInFlight && spec!=null){\"DIAG_STAGE_INCOMPLETE stage=\"+(diagnosticIndex+1)}\n                    sessionReport?.noteEncoder(\"DIAG_STAGE_END stage=\"+(diagnosticIndex+1)+\" session=$session elapsedMs=$elapsed pictureReady=$ready\",generation)\n                    DiagnosticSuite.clearImpairment()\n                    if(desired==DiagnosticSuite.COUNT){\n                        DiagnosticSuite.clearPframe()\n                        endReason=(if(DiagnosticSuite.orAb)\"DIAG_COMPLETE LTRFASTCAM stages=\" else \"DIAG_COMPLETE stages=\")+DiagnosticSuite.COUNT+\" elapsedMs=$elapsed; completed schedule, not quality PASS\"\n                        sessionReport?.noteEncoder(endReason,generation)\n                        DiagnosticSuite.status=\"Прогон завершён; отчёт в Downloads\"\n                        main.post{if(active.get())stopSelf()}\n                        return\n                    }\n                    diagnosticIndex=desired;diagnosticReadyAt=0L;diagnosticRequestedAt=now;diagnosticPreviousGeneration=generation\n                    val next=DiagnosticSuite.configure(requireNotNull(options),diagnosticIndex)\n                    diagnosticAudioChanged=audioEnabled!=next.getBooleanExtra(\"audio\",true)\n                    audioEnabled=next.getBooleanExtra(\"audio\",true)\n                    receiverOptions=DiagnosticSuite.receiverOptions(diagnosticIndex)\n                    options=next\n                    lockedProfile=null\n                    asyncRejected=false;vendorLatencyRejected=false\n                    sourceRecoveryCount=0;lastSourceRecoveryMs=0L;sourceRecoveryNoticeMs=0L\n                    DiagnosticSuite.sceneBegin(now)\n                    sessionReport?.noteEncoder(\"DIAG_STAGE_BEGIN stage=\"+(diagnosticIndex+1)+\" session=$session \"+DiagnosticSuite.describe(diagnosticIndex),generation)\n                    scheduleConfiguration(sourceW,sourceH)\n                }\n                handler.postDelayed(this,if(DiagnosticSuite.orAb&&diagnosticReadyAt>0L)minOf(1000L,(60000L-(now-diagnosticReadyAt)).coerceAtLeast(1L)) else 1000L)\n            }catch(e:Exception){fail(e)}\n        }\n    }\n    private fun foreground() {",
+    "b": "    // Diagnostic-only stage controller. The real service retains projection,\n    // route, control socket, session id, and existing generation/decoder handshake.\n    private var diagnosticIsolation:com.udprdp.codecprobe.DiagnosticIsolation?=null\n    @Volatile private var diagnosticIndex=0\n    @Volatile private var diagnosticOrigin=0L\n    private var diagnosticRequestedAt=0L\n    @Volatile private var diagnosticReadyAt=0L\n    private var diagnosticMeasuredGeneration=0\n    private var diagnosticPreviousGeneration=0\n    private var diagnosticLastSample=0L\n    private var diagnosticAudioChanged=false\n    @Volatile private var diagnosticPictureGeneration=0\n    private val diagnosticReleaseMaxUs=AtomicInteger()\n    private val diagnosticTick=object:Runnable {\n        override fun run(){\n            if(!active.get())return\n            val now=SystemClock.elapsedRealtime()\n            try {\n                val physical=getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate\n                val thermal=getSystemService(PowerManager::class.java).currentThermalStatus\n                val battery=registerReceiver(null,IntentFilter(Intent.ACTION_BATTERY_CHANGED))\n                val temp=battery?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Int.MIN_VALUE) ?: Int.MIN_VALUE\n                val level=battery?.getIntExtra(BatteryManager.EXTRA_LEVEL,-1) ?: -1\n                val scale=battery?.getIntExtra(BatteryManager.EXTRA_SCALE,-1) ?: -1\n                val pct=if(level>=0&&scale>0)100*level/scale else -1\n                check(physical!=null && kotlin.math.abs(physical-60f)<=1f){\"DIAG_HZ_STOP actual=$physical\"}\n                check(thermal<PowerManager.THERMAL_STATUS_SEVERE && temp<450 && (pct<0||pct>15)){\"DIAG_THERMAL_OR_BATTERY_STOP thermal=$thermal temp=$temp pct=$pct\"}\n                check(DiagnosticSuite.sceneFailure()==null){\"DIAG_3D_FAILED \"+DiagnosticSuite.sceneFailure()}\n                val ready=generation>diagnosticPreviousGeneration && diagnosticPictureGeneration==generation && connected && !configurationInFlight && spec!=null\n                if(diagnosticReadyAt==0L && ready){\n                    diagnosticReadyAt=now\n                    if(diagnosticOrigin==0L){diagnosticOrigin=now;DiagnosticSuite.sceneBegin(now);DiagnosticSuite.applyPframe(0)}\n                    if(DiagnosticSuite.orAb){diagnosticMeasuredGeneration=generation;DiagnosticSuite.sceneBegin(now);DiagnosticSuite.applyPframe(diagnosticIndex)}\n                    sessionReport?.noteEncoder(\"DIAG_READY stage=\"+(diagnosticIndex+1)+\" session=$session transitionMs=\"+(now-diagnosticRequestedAt)+\" actual=\"+lockedSummary,generation)\n                }\n                check(diagnosticReadyAt!=0L || now-diagnosticRequestedAt<30000L){\"DIAG_TRANSITION_TIMEOUT stage=\"+(diagnosticIndex+1)}\n                val readyElapsed=if(diagnosticReadyAt==0L)0L else now-diagnosticReadyAt\n                if(DiagnosticSuite.orAb && diagnosticReadyAt!=0L)check(ready && generation==diagnosticMeasuredGeneration){\"LTRSERIES_UNPLANNED_TRANSITION stage=\"+(diagnosticIndex+1)}\n                val elapsed=if(DiagnosticSuite.orAb)DiagnosticSuite.orElapsed(diagnosticIndex,readyElapsed) else if(diagnosticOrigin==0L)0L else now-diagnosticOrigin\n                val desired=if(DiagnosticSuite.orAb)DiagnosticSuite.orNext(diagnosticIndex,readyElapsed) else DiagnosticSuite.indexAt(elapsed)\n                DiagnosticSuite.remainingMs=(DiagnosticSuite.TOTAL_MS-elapsed).coerceAtLeast(0)\n                if(DiagnosticSuite.pframe && !DiagnosticSuite.orAb && diagnosticOrigin!=0L){\n                    // Fixed encoder/session; mode changes only on the next large AU.\n                    val stream=spec\n                    if(stream!=null)check(stream.codec==\"video/avc\" && stream.width==1920 && stream.height==1080 && stream.fps==60 && stream.ltr && stream.transport==\"native\" && actualBitrate==10_000_000){\"PFRAME_CONFIG_MISMATCH actual=\"+lockedSummary+\" ltr=\"+stream.ltr}\n                    if(desired>diagnosticIndex){\n                        check(desired==diagnosticIndex+1){\"PFRAME_STAGE_MISSED\"}\n                        sessionReport?.noteEncoder(\"DIAG_STAGE_END stage=\"+(diagnosticIndex+1)+\" mode=\"+DiagnosticSuite.stageName(diagnosticIndex)+\" elapsedMs=$elapsed pictureReady=$ready\",generation)\n                        if(desired==DiagnosticSuite.COUNT){\n                            DiagnosticSuite.clearPframe()\n                            endReason=\"DIAG_COMPLETE PFRAME stages=\"+DiagnosticSuite.COUNT+\" elapsedMs=$elapsed; completed schedule, not quality PASS\"\n                            sessionReport?.noteEncoder(endReason,generation)\n                            DiagnosticSuite.status=\"Прогон завершён; отчёт в Downloads\"\n                            main.post{if(active.get())stopSelf()}\n                            return\n                        }\n                        diagnosticIndex=desired\n                        DiagnosticSuite.applyPframe(desired)\n                        sessionReport?.noteEncoder(\"DIAG_STAGE_BEGIN stage=\"+(desired+1)+\" elapsedMs=$elapsed \"+DiagnosticSuite.describe(desired),generation)\n                    }\n                    val phase=DiagnosticSuite.pframePhase(elapsed)\n                    DiagnosticSuite.status=\"Этап \"+(diagnosticIndex+1)+\"/\"+DiagnosticSuite.COUNT+\" · \"+DiagnosticSuite.stageName(diagnosticIndex)+\" · \"+phase\n                    val dt=if(diagnosticLastSample==0L)1000L else (now-diagnosticLastSample).coerceAtLeast(1)\n                    diagnosticLastSample=now\n                    sessionReport?.noteEncoder(\"DIAG_WINDOW stage=\"+(diagnosticIndex+1)+\" mode=\"+DiagnosticSuite.stageName(diagnosticIndex)+\" phase=$phase suiteMs=$elapsed connected=$connected reconnecting=$reconnecting pictureReady=$ready physicalHz=$physical thermal=$thermal batteryTempDeciC=$temp batteryPct=$pct releaseMaxUs=\"+diagnosticReleaseMaxUs.getAndSet(0)+\" \"+DiagnosticSuite.sample(dt),generation)\n                    handler.postDelayed(this, minOf(1000L, (60000L-elapsed%60000L).coerceAtLeast(1L)))\n                    return\n                }\n                val phase=if(diagnosticReadyAt==0L)\"TRANSITION\" else if(now-diagnosticReadyAt<DiagnosticSuite.WARMUP_MS)\"WARMUP\" else \"MEASURE\"\n                val offset=if(localLoopback&&!DiagnosticSuite.orAb)4 else 0\n                DiagnosticSuite.status=\"Этап \"+(diagnosticIndex+1+offset)+\"/\"+(DiagnosticSuite.COUNT+offset)+\" · \"+DiagnosticSuite.stageName(diagnosticIndex)+\" · \"+phase\n                DiagnosticSuite.impairment(diagnosticIndex,phase==\"MEASURE\" && desired==diagnosticIndex && ready)\n                val dt=if(diagnosticLastSample==0L)1000L else (now-diagnosticLastSample).coerceAtLeast(1)\n                diagnosticLastSample=now\n                sessionReport?.noteEncoder(\"DIAG_WINDOW stage=\"+(diagnosticIndex+1)+\" phase=$phase suiteMs=$elapsed session=$session connected=$connected reconnecting=$reconnecting pictureReady=$ready controlSilenceMs=\"+(if(lastAck>0)now-lastAck else -1)+\" physicalHz=$physical thermal=$thermal batteryTempDeciC=$temp batteryPct=$pct releaseMaxUs=\"+diagnosticReleaseMaxUs.getAndSet(0)+\" \"+DiagnosticSuite.sample(dt),generation)\n                if(desired>diagnosticIndex){\n                    check(desired==diagnosticIndex+1 && diagnosticReadyAt>0L && !configurationInFlight && spec!=null){\"DIAG_STAGE_INCOMPLETE stage=\"+(diagnosticIndex+1)}\n                    sessionReport?.noteEncoder(\"DIAG_STAGE_END stage=\"+(diagnosticIndex+1)+\" session=$session elapsedMs=$elapsed pictureReady=$ready\",generation)\n                    DiagnosticSuite.clearImpairment()\n                    if(desired==DiagnosticSuite.COUNT){\n                        DiagnosticSuite.clearPframe()\n                        endReason=(if(DiagnosticSuite.orAb)\"DIAG_COMPLETE LTRFASTUSE stages=\" else \"DIAG_COMPLETE stages=\")+DiagnosticSuite.COUNT+\" elapsedMs=$elapsed; completed schedule, not quality PASS\"\n                        sessionReport?.noteEncoder(endReason,generation)\n                        DiagnosticSuite.status=\"Прогон завершён; отчёт в Downloads\"\n                        main.post{if(active.get())stopSelf()}\n                        return\n                    }\n                    diagnosticIndex=desired;diagnosticReadyAt=0L;diagnosticRequestedAt=now;diagnosticPreviousGeneration=generation\n                    val next=DiagnosticSuite.configure(requireNotNull(options),diagnosticIndex)\n                    diagnosticAudioChanged=audioEnabled!=next.getBooleanExtra(\"audio\",true)\n                    audioEnabled=next.getBooleanExtra(\"audio\",true)\n                    receiverOptions=DiagnosticSuite.receiverOptions(diagnosticIndex)\n                    options=next\n                    lockedProfile=null\n                    asyncRejected=false;vendorLatencyRejected=false\n                    sourceRecoveryCount=0;lastSourceRecoveryMs=0L;sourceRecoveryNoticeMs=0L\n                    DiagnosticSuite.sceneBegin(now)\n                    sessionReport?.noteEncoder(\"DIAG_STAGE_BEGIN stage=\"+(diagnosticIndex+1)+\" session=$session \"+DiagnosticSuite.describe(diagnosticIndex),generation)\n                    scheduleConfiguration(sourceW,sourceH)\n                }\n                handler.postDelayed(this,if(DiagnosticSuite.orAb&&diagnosticReadyAt>0L)minOf(1000L,(60000L-(now-diagnosticReadyAt)).coerceAtLeast(1L)) else 1000L)\n            }catch(e:Exception){fail(e)}\n        }\n    }\n    private fun foreground() {",
     "count": 1
   },
   {
@@ -559,7 +559,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/SessionReport.kt",
     "a": "val version=app.packageManager.getPackageInfo(app.packageName,0).versionName ?: \"unknown\"",
-    "b": "val version=(app.packageManager.getPackageInfo(app.packageName,0).versionName ?: \"unknown\") + if(com.udprdp.codecprobe.DiagnosticSuite.orAb) \"-LTRFASTCAM\" else if(com.udprdp.codecprobe.DiagnosticSuite.pframe) \"-PFRAME30\" else \"\"",
+    "b": "val version=(app.packageManager.getPackageInfo(app.packageName,0).versionName ?: \"unknown\") + if(com.udprdp.codecprobe.DiagnosticSuite.orAb) \"-LTRFASTUSE\" else if(com.udprdp.codecprobe.DiagnosticSuite.pframe) \"-PFRAME30\" else \"\"",
     "count": 1
   },
   {
@@ -618,38 +618,140 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "        var failedWithLtr=false\n        val preserveVendor=",
-    "b": "        var failedWithLtr=false\n        val diagCam=DiagnosticSuite.camValue(diagnosticIndex)\n        val diagCamKey=\"vendor.qti-ext-enc-content-adaptive-mode.value\"\n        var diagCamRejected=false\n        var diagCamRetry=false\n        val preserveVendor=",
+    "a": "        remoteLtrRequest.set(null)",
+    "b": "        DiagnosticSuite.startLtrGeneration(generation,diagnosticIndex)\n        remoteLtrRequest.set(null)",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "                if(ltrHint){failedWithLtr=true;format.setInteger(LtrRecovery.COUNT,1)}",
-    "b": "                if(ltrHint){failedWithLtr=true;format.setInteger(LtrRecovery.COUNT,1)}\n                if(diagCam>=0 && !diagCamRejected){\n                    val supported=runCatching { diagCamKey in c.supportedVendorParameters && c.getParameterDescriptor(diagCamKey)?.type==MediaFormat.TYPE_INTEGER }.getOrDefault(false)\n                    if(supported)format.setInteger(diagCamKey,diagCam)\n                    else {diagCamRejected=true;sessionReport?.noteEncoder(\"PFRAME_CAM stage=\"+(diagnosticIndex+1)+\" value=$diagCam status=UNSUPPORTED; stage not scored\",generation+1)}\n                }",
+    "a": "val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr) { detail ->",
+    "b": "val diagLtrMode=DiagnosticSuite.ltrReceipt.mode(currentSpec.generation)\n        val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr,role=1,streamGeneration=currentSpec.generation,diagMode=diagLtrMode) { detail ->",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
+    "a": "import com.udprdp.common.*",
+    "b": "import com.udprdp.common.*\nimport com.udprdp.codecprobe.DiagnosticSuite\nimport com.udprdp.codecprobe.ProbeLtrRecovery as LtrRecovery",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
+    "a": "LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),log=reportRemoteLtr)",
+    "b": "LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),role=2,streamGeneration=spec.generation,diagMode=DiagnosticSuite.ltrReceipt.mode(spec.generation),log=reportRemoteLtr)",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "                codecCall(\"start\"){c.start()}\n                encoder=c;surface=input;encoderOutput=callbacks",
-    "b": "                codecCall(\"start\"){c.start()}\n                if(diagCam>=0 && format.containsKey(diagCamKey)){\n                    val echoed=runCatching { c.inputFormat.getInteger(diagCamKey) }.getOrNull()\n                    sessionReport?.noteEncoder(\"PFRAME_CAM stage=\"+(diagnosticIndex+1)+\" value=$diagCam echoed=$echoed status=\"+(if(echoed==diagCam)\"ECHOED\" else \"NOT_ECHOED; stage not scored\")+\"; firmware effect unverified\",generation+1)\n                }\n                encoder=c;surface=input;encoderOutput=callbacks",
+    "a": "                    val accepted=synchronized(sendEpoch) {",
+    "b": "                    var earlyReset=0L\n                    var earlyEpoch=-1\n                    val accepted=synchronized(sendEpoch) {",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "                failedWithVendor=vendorHint\n                throw e",
-    "b": "                failedWithVendor=vendorHint\n                if(format.containsKey(diagCamKey)){\n                    diagCamRejected=true;diagCamRetry=true\n                    sessionReport?.noteEncoder(\"PFRAME_CAM stage=\"+(diagnosticIndex+1)+\" value=$diagCam status=REJECTED; baseline retry; stage not scored: \"+e.message,generation+1)\n                }\n                throw e",
+    "a": "                                    seriesCount=dropped;seriesCutoff=ptsUs;seriesAt=SystemClock.elapsedRealtime()",
+    "b": "                                    seriesCount=dropped;seriesCutoff=ptsUs;seriesAt=SystemClock.elapsedRealtime()\n                                    if(diagLtrMode==1 || diagLtrMode==2){earlyReset=seriesAt;earlyEpoch=epoch}",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "                if(format.containsKey(LtrRecovery.COUNT))format.removeKey(LtrRecovery.COUNT)",
-    "b": "                if(format.containsKey(LtrRecovery.COUNT))format.removeKey(LtrRecovery.COUNT)\n                if(format.containsKey(diagCamKey))format.removeKey(diagCamKey)",
+    "a": "                    if(!accepted)continue\n                    } finally {",
+    "b": "                    // Encoder drain owns MediaCodec commands. Never hold the TX epoch lock across a vendor call.\n                    if(earlyReset>0L) {\n                        val anchor=remoteTracker?.proactiveAnchor(earlyEpoch)\n                        if(anchor!=null && sendEpoch.get()==earlyEpoch && token==encoderToken &&\n                            acknowledged && !requestSync.get() && !confirmedLossSync.get()) {\n                            val ok=runCatching { codecCall(\"requestLTR\") { codec.setParameters(Bundle().apply { putInt(LtrRecovery.USE,LtrRecovery.USE_VALUE) }) } }.isSuccess\n                            val valid=ok && sendEpoch.get()==earlyEpoch && token==encoderToken &&\n                                remoteTracker?.proactiveIssued(anchor,earlyEpoch,earlyReset,SystemClock.elapsedRealtime())==true\n                            sessionReport?.noteEncoder(\"LTR_EARLY_USE anchorPtsUs=$anchor resetAt=$earlyReset accepted=$ok proof=$valid\",currentSpec.generation)\n                            if(ok && !valid)synchronized(sendEpoch) {\n                                if(sendEpoch.get()==earlyEpoch){\n                                    val discarded=resetQueue(earlyEpoch).coerceAtLeast(0)\n                                    sourceDrops.addAndGet(discarded);queueDrops.addAndGet(discarded)\n                                    needsKey=true;syncOutstanding=false;requestSync.set(true)\n                                }\n                            }\n                        } else sessionReport?.noteEncoder(\"LTR_EARLY_USE skipped: no current output-confirmed anchor; reactive path\",currentSpec.generation)\n                    }\n                    if(!accepted)continue\n                    } finally {",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "                catch(e:Exception) {\n                    // A codec can advertise",
-    "b": "                catch(e:Exception) {\n                    if(diagCamRetry){diagCamRetry=false;continue}\n                    // A codec can advertise",
+    "a": "                val now=SystemClock.elapsedRealtime()\n                if(seriesEnabled) synchronized(sendEpoch) {",
+    "b": "                val now=SystemClock.elapsedRealtime()\n                val earlyDone=remoteTracker?.pollProactiveCompletion(sendEpoch.get()) ?: 0L\n                if(earlyDone>0L)synchronized(sendEpoch){if(seriesCount==0 && seriesAt==earlyDone)seriesAt=0L}\n                if(seriesEnabled) synchronized(sendEpoch) {",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "                        val ok=runCatching { codecCall(\"requestLTR\") { codec.setParameters(Bundle().apply { putInt(LtrRecovery.USE,LtrRecovery.USE_VALUE) }) } }.isSuccess\n                        sessionReport?.noteEncoder(\"Remote LTR use: anchorPtsUs=\"+request.anchor+\"; accepted=\"+ok,currentSpec.generation)",
+    "b": "                        val reused=remoteTracker?.alreadyProactive(request.anchor,sendEpoch.get())==true\n                        val ok=reused || runCatching { codecCall(\"requestLTR\") { codec.setParameters(Bundle().apply { putInt(LtrRecovery.USE,LtrRecovery.USE_VALUE) }) } }.isSuccess\n                        sessionReport?.noteEncoder(\"Remote LTR use: anchorPtsUs=\"+request.anchor+\"; accepted=\"+ok+\"; alreadyEarly=\"+reused,currentSpec.generation)",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "                            remoteTracker?.remoteUseIssued(SystemClock.elapsedRealtime(),sendEpoch.get())",
+    "b": "                            if(!reused)remoteTracker?.remoteUseIssued(SystemClock.elapsedRealtime(),sendEpoch.get())",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "                            (!guardEnabled || remaining>0) && native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,",
+    "b": "                            if(diagLtrMode==3 && !reliableTcp && !key && unit.payload.size>=128*1024) {\n                                val tail=sendQueue.size()\n                                val limited=DiagnosticSuite.tailBudget(diagLtrMode,!videoCongested && !smoothPackets,key,unit.payload.size,tail,remaining)\n                                if(tail>0)sessionReport?.noteEncoder(\"LTR_TAIL30 bytes=\"+unit.payload.size+\" tail=$tail originalUs=$remaining budgetUs=$limited\",currentSpec.generation)\n                                remaining=limited\n                            }\n                            (!guardEnabled || remaining>0) && native.sendDirect(id,wireFlags,unit.ptsUs,unit.encodeUs,",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "package com.udprdp.common",
+    "b": "package com.udprdp.codecprobe\n\nimport com.udprdp.common.Wire",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->Unit) {",
+    "b": "internal class ProbeLtrRecovery(private val renewable:Boolean=false,private val role:Int=0,private val streamGeneration:Int=0,private val diagMode:Int=0,private val log:(String)->Unit) {",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "    private var localGapReserved=false",
+    "b": "    private var localGapReserved=false\n    private var earlyAt=0L\n    private val proactive get()=diagMode==1 || diagMode==2\n    private val receipt get()=DiagnosticSuite.ltrReceipt",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "        headers=null;candidatePts=Long.MIN_VALUE;anchorPts=Long.MIN_VALUE",
+    "b": "        if(proactive && role==2)receipt.invalidate(streamGeneration)\n        earlyAt=0L\n        headers=null;candidatePts=Long.MIN_VALUE;anchorPts=Long.MIN_VALUE",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "            anchorPts=Long.MIN_VALUE;candidatePts=pts;localGapReserved=false",
+    "b": "            if(proactive && role==2)receipt.invalidate(streamGeneration)\n            earlyAt=0L\n            anchorPts=Long.MIN_VALUE;candidatePts=pts;localGapReserved=false",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "        lastNum=(lastNum+lost)%p.modulus\n        return start(lossAt)",
+    "b": "        lastNum=(lastNum+lost)%p.modulus\n        start(lossAt)\n        // The loopback metadata must have matched exact local IDs and reset time before beginGap.\n        // No real one-AU loss can take this path.\n        if(proactive && role==2 && lost>1 && receipt.authorized(streamGeneration,anchorPts,lossAt)){\n            earlyAt=lossAt;sent=true;requested=!p.usesZero\n            log(\"LTR_EARLY_RX firstUsesZero=\"+p.usesZero+\"; anchorPtsUs=\"+anchorPts+\"; resetAt=\"+earlyAt)\n        }\n        return true",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "    @Synchronized fun reserveLocalGap(failedPts:Long,epoch:Int):Boolean {",
+    "b": "    @Synchronized fun reserveLocalGap(failedPts:Long,epoch:Int):Boolean {\n        if(proactive && markRequested)return false",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "    @Synchronized fun allowRemoteUse(anchor:Long,epoch:Int):Boolean {\n        if(attempted",
+    "b": "    @Synchronized fun proactiveAnchor(epoch:Int):Long? =\n        candidatePts.takeIf { proactive && role==1 && localGapReserved && !attempted && !markRequested &&\n            epoch==generation && receipt.ready(streamGeneration,it) }\n    @Synchronized fun proactiveIssued(anchor:Long,epoch:Int,resetAt:Long,now:Long):Boolean {\n        if(proactiveAnchor(epoch)!=anchor || now-resetAt !in 0 until WAIT_MS ||\n            !receipt.issue(streamGeneration,anchor,resetAt))return false\n        attempted=true;earlyAt=resetAt;remoteUseIssued(now,epoch);return true\n    }\n    @Synchronized fun alreadyProactive(anchor:Long,epoch:Int):Boolean =\n        proactive && role==1 && attempted && epoch==generation && candidatePts==anchor &&\n            earlyAt>0L && receipt.authorized(streamGeneration,anchor,earlyAt)\n    @Synchronized fun pollProactiveCompletion(epoch:Int):Long {\n        if(!proactive || role!=1 || epoch!=generation || earlyAt<=0L || !useObserved ||\n            !receipt.completed(streamGeneration,candidatePts,earlyAt))return 0L\n        val at=earlyAt;earlyAt=0L\n        if(diagMode==2 && !markRequested){\n            attempted=false;localGapReserved=false;resetRenewal()\n            log(\"LTR_REPEAT_TX rearmed same anchorPtsUs=\"+candidatePts+\"; resetAt=\"+at)\n        }\n        return at\n    }\n    @Synchronized fun allowRemoteUse(anchor:Long,epoch:Int):Boolean {\n        if(proactive && markRequested)return false\n        if(alreadyProactive(anchor,epoch))return true\n        if(attempted",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "        if(!renewable || !attempted || generation!=epoch || !useObserved ||",
+    "b": "        if(diagMode==2 && earlyAt>0L)return false\n        if(!renewable || !attempted || generation!=epoch || !useObserved ||",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "            anchorPts=pts;candidatePts=Long.MIN_VALUE",
+    "b": "            anchorPts=pts;candidatePts=Long.MIN_VALUE\n            if(proactive && role==2)receipt.anchor(streamGeneration,pts)",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt",
+    "a": "        log(\"LTR recovery confirmed at decoder output; ptsUs=\"+pts+\"; pixelIntegrity=NOT_MEASURED\")",
+    "b": "        if(proactive && role==2 && earlyAt>0L){\n            val at=earlyAt;earlyAt=0L\n            val confirmed=receipt.complete(streamGeneration,anchorPts,at,pts)\n            log(\"LTR_EARLY_OUTPUT anchorPtsUs=\"+anchorPts+\"; repairPtsUs=\"+pts+\"; resetAt=\"+at+\"; confirmed=\"+confirmed)\n            if(diagMode==2 && confirmed){\n                attempted=false;localGapReserved=false\n                log(\"LTR_REPEAT_RX rearmed same anchorPtsUs=\"+anchorPts)\n            }\n        }\n        log(\"LTR recovery confirmed at decoder output; ptsUs=\"+pts+\"; pixelIntegrity=NOT_MEASURED\")",
+    "count": 1
+  },
+  {
+    "path": "common/src/main/kotlin/com/udprdp/common/AvcLtrHeaders.kt",
+    "a": "package com.udprdp.common",
+    "b": "package com.udprdp.codecprobe",
     "count": 1
   }
 ]''')
@@ -668,6 +770,11 @@ def main():
             if module == "sender" and path.name in ("MainActivity.kt", "AccordionMotion.kt", "SettingArt.kt", "ModeLauncherActivity.kt"):
                 continue
             files[str(path.relative_to(root))] = (relative, path.read_text(encoding="utf-8"))
+    # Derive diagnostic-only LTR classes from the exact production sources.
+    # No second hand-maintained parser or production behavior switch.
+    for original, generated in (("LtrRecovery.kt", "ProbeLtrRecovery.kt"), ("AvcLtrHeaders.kt", "AvcLtrHeaders.kt")):
+        path = root / "common/src/main/kotlin/com/udprdp/common" / original
+        files[str(path.relative_to(root))] = (pathlib.Path("com/udprdp/codecprobe") / generated, path.read_text(encoding="utf-8"))
     for p in PATCHES:
         relative, code = files[p["path"]]
         count = code.count(p["a"])
