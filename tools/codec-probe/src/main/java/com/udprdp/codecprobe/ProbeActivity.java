@@ -15,7 +15,8 @@ import java.util.zip.*;
 public final class ProbeActivity extends Activity {
     private static final int EXPORT=1, IMPORT=2, CAPTURE=3, EXPORT_SOURCE=4;
     private File sourceExport;
-    private Button source,sourceSave,frameControl;
+    private Button source,sourceSave,frameControl,vbv;
+    private boolean vbvSelected;
     private TextView sourceStatus;
     private boolean sourceStarting,tv;
     private FrameLayout content;
@@ -67,6 +68,8 @@ public final class ProbeActivity extends Activity {
             try(FileOutputStream out=new FileOutputStream(f)){out.write(result.toString().getBytes(StandardCharsets.UTF_8));}
             append("Готово: нажмите 5 и выберите "+f.getName());
         }));
+        vbv=new Button(this);vbv.setText("7. Qualcomm VBV — 6 минут");root.addView(vbv);
+        vbv.setOnClickListener(v->chooseVbv());
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
         video=new SurfaceView(this);
@@ -74,7 +77,7 @@ public final class ProbeActivity extends Activity {
         scroll=new ScrollView(this);
         report=new TextView(this);report.setTextIsSelectable(true);
         scroll.addView(report);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,2f));
-        controls=new Button[]{local,load,save,source,sourceSave,frameControl};
+        controls=new Button[]{local,load,save,source,sourceSave,frameControl,vbv};
         for(Button b:controls)com.udprdp.common.Ui.INSTANCE.styleButton(this,b,b==source,false);
         root.setBackground(ambient);
         if(tv){
@@ -129,7 +132,7 @@ public final class ProbeActivity extends Activity {
         boolean ready=s!=null&&s.isValid();
         local.setEnabled(idle&&ready);load.setEnabled(idle&&ready);save.setEnabled(idle);
         source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Qualcomm EXTREME — 60 Гц");
-        source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);frameControl.setEnabled(idle);
+        source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);frameControl.setEnabled(idle);vbv.setEnabled(idle&&!tv);
         sourceStatus.setText(SourceProbeService.status);
         if(tv)updateRemoteFocus();
     }
@@ -176,8 +179,8 @@ public final class ProbeActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
     private void updateGameHud(){
-        long seconds=(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
-        String text=String.format(Locale.ROOT,"QUALCOMM EXTREME  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
+        long seconds=vbvSelected&&!SourceProbeService.running?360:(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
+        String text=String.format(Locale.ROOT,"%s  %02d:%02d\n%s\n%s",vbvSelected?"QUALCOMM VBV":"QUALCOMM EXTREME",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
         if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
     }
     private void closeGame(){
@@ -190,12 +193,18 @@ public final class ProbeActivity extends Activity {
         if(SourceProbeService.running||sourceStarting)startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));
     }
     @Override public void onBackPressed(){if(game!=null){stopGame();return;}super.onBackPressed();}
+    private void chooseVbv(){
+        if(worker!=null||sourceStarting||SourceProbeService.running)return;
+        new android.app.AlertDialog.Builder(this).setTitle("Qualcomm VBV — 6 минут")
+            .setMessage("60 Гц вручную, остановите UDP-RDP, заряд выше 15%. Шесть этапов по 60 секунд: штатный, 200, 150, 100, 50, штатный. Не сворачивайте приложение. Один TXT через кнопку 5.")
+            .setPositiveButton("Начать",(d,which)->{vbvSelected=true;requestSourceConsent();}).setNegativeButton("Отмена",null).show();
+    }
     private void chooseSource(){
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
         new android.app.AlertDialog.Builder(this).setTitle("Qualcomm EXTREME — 60 Гц")
             .setMessage("Вручную установите 60 Гц в настройках смартфона. Остановите UDP-RDP. Непрерывный тест: "+SourceProbeProfile.AUTO_COUNT+" этапов, без охлаждающих пауз. При отклонении герцовки, перегреве или низком заряде тест остановится. Следующий запуск продолжит незавершённый этап. Без зарядки, не сворачивайте приложение.")
-            .setPositiveButton("Начать",(d,which)->requestSourceConsent())
+            .setPositiveButton("Начать",(d,which)->{vbvSelected=false;requestSourceConsent();})
             .setNegativeButton("Отмена",null).show();
     }
     private void chooseSourceReport(){
@@ -222,10 +231,10 @@ public final class ProbeActivity extends Activity {
         super.onActivityResult(request,result,data);
         if(result!=RESULT_OK||data==null||worker!=null||SourceProbeService.running)return;
         if(request==CAPTURE){
-            Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data);
+            Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("vbvTest",vbvSelected);
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append("EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
+                append(vbvSelected?"VBV: 6 этапов, CBR10, физические 60 Гц.":"EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
             }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();

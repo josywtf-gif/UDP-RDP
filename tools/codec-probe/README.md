@@ -88,3 +88,7 @@ One local button, planned 3600 s: 4×95 s isolated scene, capture-only (RGBA acq
 ## P3-FRAME-CONTROL-DISCOVERY-001 — read-only capability inventory
 
 Stop UDP-RDP, open Diagnostics → Other modes/history → Local tests/history → button 6. No TV, capture permission, test scene, network or codec configuration required. API 31+ lists Qualcomm hardware AVC/HEVC canonical names, 1080p60/CBR/qp-bounds and every advertised vendor parameter with descriptor type. Button 5 exports the new frame-control TXT from the existing report folder. No vendor parameters are written, no bitstream measured; discovery alone does not establish a writable AU/VBV control or its units/range/effect. Do not select or set a key by name alone. Next step only after inspecting the actual device report. Production unchanged.
+
+
+## P3-VBV-SWEEP-001
+Button 7 in local tests: one fresh six-slot experiment, 60s each (10s warmup separately reported), default/200/150/100/50/default. Fixed AVC 1920x1080 CBR10, CAP70 rate90, LTR slot count1, no B, GOP -1, existing 3D source and thermal/60Hz/battery checks. No transport or decoder; no LTR use/mark commands. Key omitted in baseline; candidate values are exploratory, not proven firmware units. Non-key AU size summary, P95/P99 upper KiB, counts over 128/256/512 KiB, age and cadence. Partial buffers abort the VBV test rather than miscount. Skipped/rejected stages clearly labeled; no silent substitution. Button 5 exports source-vbv10 TXT. No quality/panel latency proof; production untouched.

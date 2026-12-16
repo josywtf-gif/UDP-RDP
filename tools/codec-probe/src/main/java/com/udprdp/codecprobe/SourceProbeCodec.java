@@ -8,6 +8,11 @@ import java.util.function.Consumer;
 final class SourceProbeCodec {
     static final class UnsupportedProfile extends Exception {UnsupportedProfile(String reason){super(reason);}}
     static MediaCodec create(SourceProbeProfile profile,int width,int height,int rate,int cap,MediaCodec.Callback callback,Handler h,Consumer<String> log) throws Exception {
+        return create(profile,width,height,rate,cap,callback,h,log,-2);
+    }
+    static MediaCodec create(SourceProbeProfile profile,int width,int height,int rate,int cap,MediaCodec.Callback callback,Handler h,Consumer<String> log,int vbv) throws Exception {
+        final boolean vbvTest=vbv>=-1;
+        final int bitrate=vbvTest?10000000:profile.bitrate();
         String mime=profile.mime();
         MediaCodecInfo selected=null;
         for(MediaCodecInfo info:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
@@ -25,17 +30,17 @@ final class SourceProbeCodec {
             throw new UnsupportedProfile("Exact operating rate "+rate+" not advertised; no silent substitution");
         }
         int bitrateMode=profile==SourceProbeProfile.VBR?MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR:MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
-        if(!caps.getVideoCapabilities().getBitrateRange().contains(profile.bitrate()))throw new UnsupportedProfile("Requested bitrate unavailable");
+        if(!caps.getVideoCapabilities().getBitrateRange().contains(bitrate))throw new UnsupportedProfile("Requested bitrate unavailable");
         log.accept("CAPABILITY canonical="+selected.getCanonicalName()+" name="+selected.getName()+" bitrateRange="+caps.getVideoCapabilities().getBitrateRange()+" qpBounds="+(Build.VERSION.SDK_INT>=31&&caps.isFeatureSupported("qp-bounds")));
         if(!caps.getEncoderCapabilities().isBitrateModeSupported(bitrateMode))throw new UnsupportedProfile("Requested bitrate mode unavailable; no silent fallback");
         MediaFormat f=MediaFormat.createVideoFormat(mime,width,height);
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
-        f.setInteger(MediaFormat.KEY_BIT_RATE,profile.bitrate());f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
+        f.setInteger(MediaFormat.KEY_BIT_RATE,bitrate);f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
         f.setInteger(MediaFormat.KEY_FRAME_RATE,profile.fps());
         if(rate>0)f.setInteger(MediaFormat.KEY_OPERATING_RATE,rate);
         
         if(cap>0)f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,(float)cap);
-        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,profile.idrSeconds());
+        f.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,vbvTest?-1f:profile.idrSeconds());
         if(profile!=SourceProbeProfile.NO_LATENCY)f.setInteger(MediaFormat.KEY_LATENCY,0);
         // Keep live baseline hint for comparison; Android documents it for decoders.
         if(Build.VERSION.SDK_INT>=30&&profile!=SourceProbeProfile.NO_STD_LL)f.setInteger(MediaFormat.KEY_LOW_LATENCY,1);
@@ -58,6 +63,17 @@ final class SourceProbeCodec {
         boolean async=profile!=SourceProbeProfile.SYNC;
         log.accept("VENDOR_HINT available="+vendorAvailable+" enabled="+vendorEnabled);
         if(vendorEnabled)f.setInteger(vendor,1);
+        if(vbvTest){
+            final String key="vendor.qti-ext-enc-vbvdelay.value";
+            final String count="vendor.qti-ext-enc-ltr-count.num-ltr-frames";
+            for(String required:new String[]{key,count,"vendor.qti-ext-enc-ltr.mark-frame","vendor.qti-ext-enc-ltr.use-frame","vendor.qti-ext-enc-info-ltr.ltr-use-mark"}){
+                MediaCodec.ParameterDescriptor d=codec.getSupportedVendorParameters().contains(required)?codec.getParameterDescriptor(required):null;
+                if(d==null||d.getType()!=MediaFormat.TYPE_INTEGER)throw new UnsupportedProfile("Missing integer vendor parameter "+required);
+            }
+            f.setInteger(count,1);
+            if(vbv>=0)f.setInteger(key,vbv);
+            log.accept("VBV_REQUEST "+vbv+" (default=-1) LTR count=1; not proof of application");
+        }
         log.accept("ENC "+codec.getName()+" canonical="+codec.getCanonicalName()+" async="+async+" requested="+f);
 
         if(async)codec.setCallback(callback,h);

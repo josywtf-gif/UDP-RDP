@@ -31,6 +31,13 @@ public final class SourceProbeService extends Service {
     private float minHz,maxHz;
     private int dpi;
     private int stage;
+    private boolean vbvTest;
+    private static final int[] VBV_VALUES={-1,200,150,100,50,-1};
+    private int stageCount(){return vbvTest?VBV_VALUES.length:SourceProbeProfile.AUTO_COUNT;}
+    private int slotSeconds(){return vbvTest?60:SourceProbeProfile.durationSeconds(stage);}
+    private SourceProbeProfile stageProfile(){return vbvTest?SourceProbeProfile.P1080_16_9:SourceProbeProfile.autoStage(stage);}
+    private String stageLabel(){return vbvTest?(VBV_VALUES[stage]<0?"VBV-default":"VBV-"+VBV_VALUES[stage]):profile.id;}
+    private void beginScene(){if(vbvTest)SourceGameClock.beginLinked(stageOrigin,(stageCount()-stage)*60000L);else SourceGameClock.begin(stageOrigin,stage);}
     private long suiteStart,stageOrigin;
     private SharedPreferences checkpoint;
     private long bestCapScore=Long.MAX_VALUE,bestRateScore=Long.MAX_VALUE;
@@ -53,7 +60,7 @@ public final class SourceProbeService extends Service {
         if(STOP.equals(i.getAction())){if(h!=null)h.post(()->finish("user stop"));else stopSelf();return START_NOT_STICKY;}
         if(running)return START_NOT_STICKY;
         Intent permission=i.getParcelableExtra("permission");
-        profile=SourceProbeProfile.autoStage(0);window=new SourceProbeWindow(profile.fps());
+        vbvTest=i.getBooleanExtra("vbvTest",false);stage=0;profile=stageProfile();window=new SourceProbeWindow(profile.fps());
         if(permission==null){stopSelf();return START_NOT_STICKY;}
         try{
             NotificationManager nm=getSystemService(NotificationManager.class);
@@ -61,7 +68,7 @@ public final class SourceProbeService extends Service {
             PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,SourceProbeService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             PendingIntent open=PendingIntent.getActivity(this,2,new Intent(this,ProbeActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n=new Notification.Builder(this,"source-probe").setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle("UDP-RDP: тест задержки").setContentText("EXTREME, только 60 Гц. Не сворачивайте приложение.")
+                .setContentTitle(vbvTest?"UDP-RDP: VBV TEST":"UDP-RDP: тест задержки").setContentText("Только 60 Гц. Не сворачивайте приложение.")
                 .setOngoing(true).setContentIntent(open).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Остановить",stop).build()).build();
             startForeground(61,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             running=true;status="Подготовка "+profile.id;hud="Подготовка";
@@ -74,6 +81,8 @@ public final class SourceProbeService extends Service {
         try{
             File dir=new File(getFilesDir(),"source-reports");
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("report directory");
+            if(vbvTest){stage=0;reportName="source-vbv10-"+System.currentTimeMillis()+".txt";}
+            else {
             checkpoint=getSharedPreferences("source-extreme60-v11",MODE_PRIVATE);
             stage=checkpoint.getInt("next",0);
             reportName=checkpoint.getString("report",null);
@@ -86,23 +95,26 @@ public final class SourceProbeService extends Service {
             bestCap=checkpoint.getInt("cap",70);bestRate=checkpoint.getInt("rate",90);
             bestCapScore=checkpoint.getLong("capScore",Long.MAX_VALUE);bestRateScore=checkpoint.getLong("rateScore",Long.MAX_VALUE);
             completed=checkpoint.getInt("completed",0);unsupported=checkpoint.getInt("unsupported",0);failed=checkpoint.getInt("failed",0);
-            profile=SourceProbeProfile.autoStage(stage);
+            }
+            profile=stageProfile();
+            File report=new File(dir,reportName);
             out=new PrintWriter(new BufferedWriter(new FileWriter(report,true)));
             width=profile.width();height=profile.height();
             dpi=getResources().getDisplayMetrics().densityDpi;
             suiteStart=SystemClock.elapsedRealtime();
-            note("W05-DIAG-010 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile=qualcomm60-extreme duration="+DURATION+" size="+width+"x"+height+" dpi="+dpi);
+            note("W05-DIAG-010 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile="+(vbvTest?"vbv10":"qualcomm60-extreme")+" duration="+(vbvTest?360:DURATION)+" size="+width+"x"+height+" dpi="+dpi);
             note("SESSION_BEGIN epoch="+System.currentTimeMillis()+" resumeIndex="+(stage+1)+" report="+reportName+" bestCap="+bestCap+" bestRate="+bestRate);
             note("DEVICE build="+Build.FINGERPRINT+" hardware="+Build.HARDWARE+" soc="+(Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:"unknown"));
-            note("THERMAL_POLICY no cooling slots; stop at severe or higher, reported battery >=45 C or charge <=15%; restart unfinished stage");
+            note("THERMAL_POLICY no cooling slots; stop at severe or higher, reported battery >=45 C or charge <=15%; "+(vbvTest?"new run starts at baseline":"restart unfinished stage"));
             Display initial=getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
             if(initial==null||!SourceProbeProfile.matchesHz(initial.getRefreshRate())){finish("HZ_STOP: установите 60 Гц вручную");return;}
             note("PTS age assumes nanoTime clock as in sender; includes capture/encode/callback. No saved pixels or source recovery. Canvas fixed within each stage; use landscape.");
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,permission);
             if(projection==null)throw new IllegalStateException("MediaProjection unavailable");
             projection.registerCallback(projectionCallback,h);
-            note("AUTO_PLAN stages="+SourceProbeProfile.AUTO_COUNT+" slotSeconds="+SourceProbeProfile.SLOT_SECONDS+" warmupSeconds="+SourceProbeProfile.WARMUP_SECONDS+"; manual physical 60 Hz only; control after three variants; final repeat CAP/rate candidates; one projection/display per session");
-            note("DISPLAY_POLICY manual 60 Hz only; never change settings; abort current stage on any sampled mismatch; resume with fresh capture consent");
+            note("AUTO_PLAN stages="+stageCount()+" slotSeconds="+SourceProbeProfile.SLOT_SECONDS+" warmupSeconds="+SourceProbeProfile.WARMUP_SECONDS+"; manual physical 60 Hz only; "+(vbvTest?"baseline at start/end":"control after three variants; final repeat CAP/rate candidates")+"; one projection/display per session");
+            if(vbvTest)note("VBV_PLAN requested="+Arrays.toString(VBV_VALUES)+" CBR10 1920x1080 60fps cap70 rate90 LTR1 GOP=-1; units/firmware effect UNVERIFIED; default means key omitted");
+            note("DISPLAY_POLICY manual 60 Hz only; never change settings; abort on any sampled mismatch; "+(vbvTest?"fresh series on next launch":"resume with fresh capture consent"));
             Display physical=getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
             if(physical!=null)for(Display.Mode m:physical.getSupportedModes())note("DISPLAY_MODE id="+m.getModeId()+" size="+m.getPhysicalWidth()+"x"+m.getPhysicalHeight()+" hz="+m.getRefreshRate());
             note("CADENCE bins=interval/targetPeriod:<0.75/0.75..1.25/>1.25..1.5/>1.5; target=0 capture only; fpsOutsideTarget1 uses abs(fps-target)>1, dt>=500ms");
@@ -138,7 +150,7 @@ public final class SourceProbeService extends Service {
             }
             @Override public void onOutputFormatChanged(MediaCodec c,MediaFormat f){if(!done&&c==codec)note("OUTPUT "+f);}
             @Override public void onError(MediaCodec c,MediaCodec.CodecException e){if(!done&&c==codec)finish("FAILED codec "+e);}
-        },h,this::note);
+        },h,this::note,vbvTest?VBV_VALUES[stage]:-2);
         input=codec.createInputSurface();codec.start();codecStarted=true;
         note("INPUT "+codec.getInputFormat());
     }
@@ -146,7 +158,7 @@ public final class SourceProbeService extends Service {
         long now=System.nanoTime()/1000;
         try{
             if(start>0&&b.size>0&&(b.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
-                if((b.flags&MediaCodec.BUFFER_FLAG_PARTIAL_FRAME)!=0)window.partial();
+                if((b.flags&MediaCodec.BUFFER_FLAG_PARTIAL_FRAME)!=0){window.partial();if(vbvTest)throw new IllegalStateException("Partial AU: cannot compare complete frame sizes");}
                 else {
                     boolean key=(b.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0;
                     window.observe(now,b.presentationTimeUs,b.size,key);
@@ -187,12 +199,12 @@ public final class SourceProbeService extends Service {
         int batteryTemp=batteryTemp();
         int requested=SourceProbeProfile.DISPLAY_HZ;
         modeMatchedWindows=modeMismatchedWindows=0;minHz=Float.POSITIVE_INFINITY;maxHz=Float.NEGATIVE_INFINITY;
-        note("STAGE_BEGIN index="+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" profile="+profile.id+" requestedHz="+requested+" size="+width+"x"+height+" targetFps="+profile.fps()+" cap="+effectiveCap()+" rate="+effectiveRate()+" bitrate="+profile.bitrate()+" batteryTempDeciC="+batteryTemp+" suiteMs="+(SystemClock.elapsedRealtime()-suiteStart));
+        note("STAGE_BEGIN index="+(stage+1)+"/"+stageCount()+" profile="+stageLabel()+" requestedHz="+requested+" size="+width+"x"+height+" targetFps="+profile.fps()+" cap="+effectiveCap()+" rate="+effectiveRate()+" bitrate="+(vbvTest?10000000:profile.bitrate())+" batteryTempDeciC="+batteryTemp+" suiteMs="+(SystemClock.elapsedRealtime()-suiteStart));
     }
     private void autoTick(long now,float hz,int thermal) throws Exception {
-        long end=stageOrigin+SourceProbeProfile.durationSeconds(stage)*1000L;
+        long end=stageOrigin+slotSeconds()*1000L;
         long warm=stageOrigin+SourceProbeProfile.WARMUP_SECONDS*1000L;
-        status="Этап "+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" · "+profile.id;
+        status="Этап "+(stage+1)+"/"+stageCount()+" · "+stageLabel();
         Intent battery=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         int temp=battery==null?Integer.MIN_VALUE:battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE,Integer.MIN_VALUE);
         int level=battery==null?-1:battery.getIntExtra(BatteryManager.EXTRA_LEVEL,-1),scale=battery==null?-1:battery.getIntExtra(BatteryManager.EXTRA_SCALE,-1);
@@ -211,8 +223,9 @@ public final class SourceProbeService extends Service {
             if(!SourceGameClock.hasFrames())throw new IllegalStateException("No 3D frames during warmup");
             note("SCENE_VIEWPORT "+SourceGameClock.viewport+" renderer="+SourceGameClock.renderer);
             note("WARMUP_END suiteMs="+(now-suiteStart)+" "+window.snapshot(System.nanoTime()/1000,now-last)+" "+SourceGameClock.drain(now-last));
+            if(vbvTest)note("WARMUP_SUMMARY "+window.summary());
             window=new SourceProbeWindow(profile.fps());last=now;lastCpuMs=android.os.Process.getElapsedCpuTime();measuring=true;
-            note("MEASURE_BEGIN profile="+profile.id+" requestedHz="+requestedHz+" actualHz="+hz+" modeRequest=MANUAL"+" hzMatch="+hzMatch+" suiteMs="+(now-suiteStart));
+            note("MEASURE_BEGIN profile="+stageLabel()+" requestedHz="+requestedHz+" actualHz="+hz+" modeRequest=MANUAL"+" hzMatch="+hzMatch+" suiteMs="+(now-suiteStart));
         }else if(!skipped&&measuring&&now>last){
             if(profile==SourceProbeProfile.REQUEST_SYNC&&!syncAttempted&&now>=warm+15000){
                 syncAttempted=true;syncRequestedUs=System.nanoTime()/1000;
@@ -234,19 +247,19 @@ public final class SourceProbeService extends Service {
             last=now;
         }
         if(skipped||now>=end){
-            if(skipped)note("STAGE_SKIPPED index="+(stage+1)+" profile="+profile.id);
-            else {completed++;if(profile==SourceProbeProfile.REQUEST_SYNC)note("REQUEST_KEY_RESULT requestedUs="+syncRequestedUs+" nextFlagAfterUs="+nextKeyAfterRequestUs);note("STAGE_END index="+(stage+1)+" profile="+profile.id+" requestedHz="+requestedHz+" hzMatchedWindows="+modeMatchedWindows+" hzMismatchedWindows="+modeMismatchedWindows+" minHz="+minHz+" maxHz="+maxHz+" requestedModeVerified="+(modeMatchedWindows>0&&modeMismatchedWindows==0)+" "+window.summary());}
-            if(!skipped)recordCandidate();
+            if(skipped)note("STAGE_SKIPPED index="+(stage+1)+" profile="+stageLabel());
+            else {completed++;if(profile==SourceProbeProfile.REQUEST_SYNC)note("REQUEST_KEY_RESULT requestedUs="+syncRequestedUs+" nextFlagAfterUs="+nextKeyAfterRequestUs);note("STAGE_END index="+(stage+1)+" profile="+stageLabel()+" requestedHz="+requestedHz+" hzMatchedWindows="+modeMatchedWindows+" hzMismatchedWindows="+modeMismatchedWindows+" minHz="+minHz+" maxHz="+maxHz+" requestedModeVerified="+(modeMatchedWindows>0&&modeMismatchedWindows==0)+" "+window.summary());}
+            if(!vbvTest&&!skipped)recordCandidate();
             if(out==null||out.checkError())throw new IOException("Report write failed");
-            if(!checkpoint.edit().putInt("next",stage+1).putInt("completed",completed).putInt("unsupported",unsupported).putInt("failed",failed)
+            if(!vbvTest&&!checkpoint.edit().putInt("next",stage+1).putInt("completed",completed).putInt("unsupported",unsupported).putInt("failed",failed)
                 .putInt("cap",bestCap).putInt("rate",bestRate).putLong("capScore",bestCapScore).putLong("rateScore",bestRateScore).commit())
                 throw new IOException("Checkpoint write failed");
-            note("CHECKPOINT nextIndex="+(stage+2)+" bestCap="+bestCap+" bestRate="+bestRate);
+            if(!vbvTest)note("CHECKPOINT nextIndex="+(stage+2)+" bestCap="+bestCap+" bestRate="+bestRate);
             start=0;
-            if(++stage==SourceProbeProfile.AUTO_COUNT){finish("COMPLETE qualcomm60extreme completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
+            if(++stage==stageCount()){finish("COMPLETE "+(vbvTest?"vbv10":"qualcomm60extreme")+" completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
             display.setSurface(null);releaseConsumer();startStage();
         }
-        long next=stageOrigin+((measuring||skipped)?SourceProbeProfile.durationSeconds(stage):SourceProbeProfile.WARMUP_SECONDS)*1000L;
+        long next=stageOrigin+((measuring||skipped)?slotSeconds():SourceProbeProfile.WARMUP_SECONDS)*1000L;
         h.postDelayed(tick,Math.max(1,Math.min(1000,next-SystemClock.elapsedRealtime())));
     }
     private int effectiveCap(){return profile.combo()?bestCap:profile.maxFps();}
@@ -260,8 +273,8 @@ public final class SourceProbeService extends Service {
     }
     private void startStage() throws Exception {
         measuring=false;skipped=false;start=0;
-        profile=SourceProbeProfile.autoStage(stage);window=new SourceProbeWindow(profile.fps());
-        status="Этап "+(stage+1)+"/"+SourceProbeProfile.AUTO_COUNT+" · "+profile.id;hud="Прогрев";
+        profile=stageProfile();window=new SourceProbeWindow(profile.fps());
+        status="Этап "+(stage+1)+"/"+stageCount()+" · "+stageLabel();hud="Прогрев";
         int nextWidth=profile.width(),nextHeight=profile.height();
         if(width!=nextWidth||height!=nextHeight){width=nextWidth;height=nextHeight;display.resize(width,height,dpi);}
         noteStage();
@@ -269,18 +282,18 @@ public final class SourceProbeService extends Service {
         try{
             prepareConsumer();
             stageOrigin=start=last=SystemClock.elapsedRealtime();
-            SourceGameClock.begin(stageOrigin,stage);
+            beginScene();
             display.setSurface(input);
             note("ATTACHED suiteMs="+(stageOrigin-suiteStart)+" virtualHz="+display.getDisplay().getRefreshRate());
             if(profile==SourceProbeProfile.SYNC)h.post(poll);
         }catch(SourceProbeCodec.UnsupportedProfile e){
-            if(profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
-            display.setSurface(null);releaseConsumer();skipped=true;start=0;unsupported++;note("UNSUPPORTED profile="+profile.id+" "+e.getMessage());
-            stageOrigin=SystemClock.elapsedRealtime();SourceGameClock.begin(stageOrigin,stage);
+            if((vbvTest&&VBV_VALUES[stage]<0)||profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
+            display.setSurface(null);releaseConsumer();skipped=true;start=0;unsupported++;note("UNSUPPORTED profile="+stageLabel()+" "+e.getMessage());
+            stageOrigin=SystemClock.elapsedRealtime();beginScene();
         }catch(IllegalArgumentException|MediaCodec.CodecException e){
-            if(profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
-            display.setSurface(null);releaseConsumer();skipped=true;start=0;failed++;note("FAILED_START profile="+profile.id+" "+e);
-            stageOrigin=SystemClock.elapsedRealtime();SourceGameClock.begin(stageOrigin,stage);
+            if((vbvTest&&VBV_VALUES[stage]<0)||profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
+            display.setSurface(null);releaseConsumer();skipped=true;start=0;failed++;note("FAILED_START profile="+stageLabel()+" "+e);
+            stageOrigin=SystemClock.elapsedRealtime();beginScene();
         }
     }
     private void releaseConsumer(){
@@ -299,7 +312,7 @@ public final class SourceProbeService extends Service {
         if(done)return;done=true;
         if(h!=null)h.removeCallbacksAndMessages(null);
         if(start>0){long now=SystemClock.elapsedRealtime();if(now>last)note((!measuring?"FINAL_WARMUP":"FINAL")+" tMs="+(now-start)+" "+window.snapshot(System.nanoTime()/1000,now-last)+" "+SourceGameClock.drain(now-last));
-            note("STAGE_INCOMPLETE index="+(stage+1)+" profile="+profile.id+" measuring="+measuring+" "+window.summary());}
+            note("STAGE_INCOMPLETE index="+(stage+1)+" profile="+stageLabel()+" measuring="+measuring+" "+window.summary());}
         note("END "+reason);
         if(display!=null){try{display.release();}catch(Exception ignored){}display=null;}
         if(projection!=null){try{projection.unregisterCallback(projectionCallback);projection.stop();}catch(Exception ignored){}projection=null;}
