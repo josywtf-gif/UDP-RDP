@@ -52,6 +52,13 @@ final class LinkedProbePlan {
     static int pframeIndex(long elapsed){return (int)Math.min(PFRAME_COUNT,Math.max(0,elapsed)/PFRAME_SLOT_MS);}
     static final int OR_COUNT=6, OR_SLOT_MS=60000, OR_MS=OR_COUNT*OR_SLOT_MS;
     private static final int[] OR_ORDER={90,60,60,90,90,60};
+    private static final boolean[] LTR_ORDER={false,true,true,false,false,true};
+    static boolean multiLtr(int index){return LTR_ORDER[index];}
+    static Stage ltrStage(int index){return pframeStage(90,multiLtr(index)?"LTR_SERIES":"IDR_BASE");}
+    static boolean exactSeries(int generation,int before,int after,int count,long resetAt,int rxGeneration,int previous,int successor,int lost,long now){
+        return generation==rxGeneration && previous==before && successor==after && lost==count &&
+            count>=2 && count<=9 && after-before==count+1 && now>=resetAt && now-resetAt<120;
+    }
     static Stage pframeStage(){return pframeStage(90,"PFRAME");}
     static Stage orStage(int index){int rate=OR_ORDER[index];return pframeStage(rate,"OR"+rate);}
     private static Stage pframeStage(int rate,String id){return new Stage(id,AVC,1080,60,10,-1,true,false,true,true,true,true,false,70,rate,true,true,true,true,true);}

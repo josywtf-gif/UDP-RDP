@@ -32,6 +32,17 @@ public final class LinkedProbePlanTest {
             check(LinkedProbePlan.orNext(i,0)==i&&LinkedProbePlan.orNext(i,59999)==i&&LinkedProbePlan.orNext(i,60000)==i+1);
             check(LinkedProbePlan.orElapsed(i,-1)==i*60000L&&LinkedProbePlan.orElapsed(i,65000)==(i+1)*60000L);
         }
+        boolean[] multi={false,true,true,false,false,true};
+        for(int i=0;i<6;i++){
+            check(LinkedProbePlan.multiLtr(i)==multi[i]&&LinkedProbePlan.ltrStage(i).rate==90);
+            check(LinkedProbePlan.ltrStage(i).id.equals(multi[i]?"LTR_SERIES":"IDR_BASE"));
+        }
+        check(LinkedProbePlan.exactSeries(2,100,109,8,1000,2,100,109,8,1119));
+        check(!LinkedProbePlan.exactSeries(2,100,109,8,1000,2,100,109,8,1120));
+        check(!LinkedProbePlan.exactSeries(2,100,109,8,1000,3,100,109,8,1001));
+        check(!LinkedProbePlan.exactSeries(2,100,109,8,1000,2,101,109,8,1001));
+        check(!LinkedProbePlan.exactSeries(2,100,109,8,1000,2,100,109,7,1001));
+        check(!LinkedProbePlan.exactSeries(2,100,110,8,1000,2,100,110,8,1001));
         System.out.println("LinkedProbePlanTest PASS");
     }
 }

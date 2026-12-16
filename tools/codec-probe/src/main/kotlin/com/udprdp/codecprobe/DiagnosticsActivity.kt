@@ -78,7 +78,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         val emblem=ImageView(this).apply{setImageResource(com.udprdp.codecprobe.R.drawable.diag_pulse);contentDescription=null;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
         hero.addView(emblem,LinearLayout.LayoutParams(dp(136),dp(136)).apply{gravity=Gravity.CENTER_HORIZONTAL;bottomMargin=dp(16)})
         heroAdd(centered("Полная диагностика",25f).apply{typeface=android.graphics.Typeface.create("sans-serif-medium",0)})
-        modeLabel=centered("LOOPBACK · OR60 / OR90 · 1080p60 / 10 Мбит/с",15f,true);heroAdd(modeLabel,0)
+        modeLabel=centered("LOOPBACK · LTR серии / IDR · 1080p60 / 10 Мбит/с",15f,true);heroAdd(modeLabel,0)
         durationValue=centered("06:00",42f).apply{typeface=android.graphics.Typeface.create("sans-serif-medium",0)};heroAdd(durationValue,12)
         heroAdd(centered("Планируемая продолжительность",14f,true),0)
         val hzRow=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
@@ -93,7 +93,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         add(button("Другие режимы и история"){advanced.visibility=if(advanced.visibility==View.VISIBLE)View.GONE else View.VISIBLE},16)
         add(advanced,0)
         fun extra(v:View){advanced.addView(v,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})}
-        pframeLocal=button("Смартфон · OR60 / OR90 · 6 мин"){select(false,true,true)}
+        pframeLocal=button("Смартфон · LTR серии / IDR · 6 мин"){select(false,true,true)}
         wifi=button("Wi-Fi · крупные P-кадры · 30 мин"){select(false,false,true)}
         usb=button("ADB USB · TCP · 30 мин"){select(true)}
         loopback=button("Полная диагностика · LOOPBACK"){select(false,true)}
@@ -145,8 +145,8 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         hzValue.text=hz?.let{String.format(Locale.ROOT,"%.0f Гц",it)} ?: "—"
         hzValue.setTextColor(if(hz!=null&&SourceProbeProfile.matchesHz(hz))Ui.mint else Ui.danger)
         durationValue.text=if(useLoopback&&usePframe)"06:00" else if(useLoopback)"60:00" else "30:00"
-        start.text=if(useLoopback&&usePframe)"▷  Сравнить OR60 и OR90" else if(usePframe)"▷  Тест крупных P-кадров" else "▷  Запустить полную диагностику"
-        modeLabel.text=if(useLoopback&&usePframe)"LOOPBACK · OR60 / OR90 · 1080p60 / 10 Мбит/с" else if(usePframe)"Wi-Fi · крупные P-кадры · 1080p60 / 10 Мбит/с" else if(useLoopback)"Все подсистемы · LOOPBACK" else "ADB USB · TCP"
+        start.text=if(useLoopback&&usePframe)"▷  Сравнить LTR и IDR" else if(usePframe)"▷  Тест крупных P-кадров" else "▷  Запустить полную диагностику"
+        modeLabel.text=if(useLoopback&&usePframe)"LOOPBACK · LTR серии / IDR · 1080p60 / 10 Мбит/с" else if(usePframe)"Wi-Fi · крупные P-кадры · 1080p60 / 10 Мбит/с" else if(useLoopback)"Все подсистемы · LOOPBACK" else "ADB USB · TCP"
         val busy=awaiting||StreamService.running||StreamService.cleaningUp
         wifi.isEnabled=!busy;usb.isEnabled=!busy;loopback.isEnabled=!busy;pframeLocal.isEnabled=!busy;receiver.isEnabled=!busy;local.isEnabled=!busy
         start.isEnabled=!busy&&found.isNotEmpty()

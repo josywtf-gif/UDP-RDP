@@ -158,6 +158,30 @@ class LtrRecoveryTest {
         assertFalse(g.beginGap(nal(p2),1,220,100))
         assertTrue(g.canRecover())
     }
+    @Test fun exactLocalSeriesRequiresConfirmedAnchorAndMatchingFrameNum() {
+        val rx=LtrRecovery(renewable=true){}
+        val successor="41e6208bffdbd3c0" // frame_num=3, normal reference
+        val repair="41e8b91045ffdbd3" // frame_num=4, explicit L0 slot zero
+        rx.key(config,nal(idr),100,1)
+        assertFalse(rx.beginGap(nal(successor),1,10,0,2))
+        rx.decoded(100,1)
+        assertFalse(rx.beginGap(nal(successor),1,10,0,1))
+        assertFalse(rx.beginGap(nal(successor),1,10,0,3))
+        assertFalse(rx.beginGap(nal(successor),2,10,0,2))
+        assertFalse(rx.beginGap(nal(successor),1,120,0,2))
+        assertFalse(rx.beginGap(nal(successor),1,10,0,10))
+        assertTrue(rx.beginGap(nal(successor),1,10,0,2))
+        assertEquals(100L,rx.remoteAnchor())
+        assertFalse(rx.authorizeRemote(99,11))
+        assertTrue(rx.authorizeRemote(100,11))
+        assertFalse(rx.candidate(nal(successor),103,1))
+        assertTrue(rx.candidate(nal(repair),104,1))
+        assertFalse(rx.decoded(104,2))
+        assertTrue(rx.decoded(104,1))
+        val legacy=LtrRecovery{}
+        legacy.key(config,nal(idr),100,1);legacy.decoded(100,1)
+        assertFalse(legacy.beginGap(nal(successor),1,10,0,2))
+    }
     @Test fun admissionUsesNegotiatedAvcAndNoBNotResolutionFpsOrCodecName() {
         for(transport in listOf("native","native_smooth","tcp")) {
             assertTrue(LtrRecovery.eligible(true,"video/avc",true,transport))

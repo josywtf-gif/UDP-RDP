@@ -109,11 +109,13 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
     @Synchronized fun canRecover()= !attempted && deadline==0L && anchorPts!=Long.MIN_VALUE
     /** A real one-AU hole: the next complete P must prove exactly one skipped
      * frame_num. Sender must independently verify the same decoded anchor. */
-    @Synchronized fun beginGap(successor:ByteBuffer,epoch:Int,now:Long,lossAt:Long=now):Boolean {
-        if(!canRecover() || epoch!=generation || now-lossAt !in 0 until WAIT_MS)return false
+    @Synchronized fun beginGap(successor:ByteBuffer,epoch:Int,now:Long,lossAt:Long=now,lost:Int=1):Boolean {
+        // More than one AU requires an explicitly verified local series count.
+        // Ordinary transport callers retain the default one-picture proof.
+        if(lost !in 1..9 || (lost>1 && !renewable) || !canRecover() || epoch!=generation || now-lossAt !in 0 until WAIT_MS)return false
         val p=headers?.picture(successor) ?: return false
-        if(p.idr || p.marksZero || p.changesReference || p.num!=(lastNum+2)%p.modulus)return false
-        lastNum=(lastNum+1)%p.modulus
+        if(lost>=p.modulus-1 || p.idr || p.marksZero || p.changesReference || p.num!=(lastNum+lost+1)%p.modulus)return false
+        lastNum=(lastNum+lost)%p.modulus
         return start(lossAt)
     }
     @Synchronized fun remoteAnchor():Long? = anchorPts.takeIf { requested && deadline!=0L && !failed && it!=Long.MIN_VALUE }

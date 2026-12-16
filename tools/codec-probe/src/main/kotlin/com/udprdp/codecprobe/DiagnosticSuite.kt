@@ -10,8 +10,22 @@ internal object DiagnosticSuite {
     val orAb get()=pframe&&local
     val COUNT get()=if(orAb)LinkedProbePlan.OR_COUNT else if(pframe)LinkedProbePlan.PFRAME_COUNT else LinkedProbePlan.count(local)
     val TOTAL_MS get()=if(orAb)LinkedProbePlan.OR_MS else if(pframe)LinkedProbePlan.PFRAME_MS else LinkedProbePlan.linkedMs(local)
-    private fun stage(index:Int)=if(orAb)LinkedProbePlan.orStage(index) else if(pframe)LinkedProbePlan.pframeStage() else LinkedProbePlan.at(index)
+    private fun stage(index:Int)=if(orAb)LinkedProbePlan.ltrStage(index) else if(pframe)LinkedProbePlan.pframeStage() else LinkedProbePlan.at(index)
     fun operatingRate(index:Int):Int=stage(index).rate
+    fun multiLtr(index:Int):Boolean=orAb&&LinkedProbePlan.multiLtr(index)
+    // Loopback-only proof of a locally discarded, numbered series. Not a new wire message.
+    private data class LocalSeries(val generation:Int,val before:Int,val after:Int,val count:Int,val resetAt:Long)
+    private var series:LocalSeries?=null
+    @Synchronized fun clearSeries(){series=null}
+    @Synchronized fun publishSeries(generation:Int,before:Int,after:Int,count:Int,resetAt:Long){
+        series=LocalSeries(generation,before,after,count,resetAt)
+    }
+    @Synchronized fun consumeSeries(generation:Int,previous:Int,successor:Int,lost:Int,now:Long):Long?{
+        val s=series ?: return null
+        if(!LinkedProbePlan.exactSeries(s.generation,s.before,s.after,s.count,s.resetAt,generation,previous,successor,lost,now))return null
+        series=null
+        return s.resetAt
+    }
     fun orElapsed(index:Int,readyElapsed:Long)=LinkedProbePlan.orElapsed(index,readyElapsed)
     fun orNext(index:Int,readyElapsed:Long)=LinkedProbePlan.orNext(index,readyElapsed)
     @Volatile var sceneView:GameStressView?=null
@@ -45,10 +59,10 @@ internal object DiagnosticSuite {
     @Synchronized fun impairment(index:Int,enabled:Boolean){val mode=if(local&&!pframe&&enabled)LinkedProbePlan.impairment(index) else 0;if(mode!=impairmentMode){DiagnosticImpairment.setMode(mode);impairmentMode=mode}}
     @Synchronized fun clearImpairment(){if(impairmentMode!=0){DiagnosticImpairment.setMode(0);impairmentMode=0}}
     fun impairmentSample():String {if(!local)return "";val a=DiagnosticImpairment.takeCounters();return " injectMode=$impairmentMode injectDropped=${a[0]} injectReorderedBatches=${a[1]} injectStalls=${a[2]}"}
-    fun describe(index:Int)=if(orAb)"ORAB LOOPBACK "+stageName(index)+" AVC 1920x1080 60fps CBR10 LTR GOP=-1 CAP70; AUTO TX; 10s warmup/50s measured after ready" else if(pframe)"PFRAME WIFI "+stageName(index)+" AVC 1920x1080 60fps CBR10 LTR GOP=-1 CAP70 OR90; changes only >=128KiB UDP non-key AU" else LinkedProbePlan.describe(index)
+    fun describe(index:Int)=if(orAb)"LTRSERIES LOOPBACK "+stageName(index)+" AVC 1920x1080 60fps CBR10 LTR GOP=-1 CAP70; AUTO TX; 10s warmup/50s measured after ready" else if(pframe)"PFRAME WIFI "+stageName(index)+" AVC 1920x1080 60fps CBR10 LTR GOP=-1 CAP70 OR90; changes only >=128KiB UDP non-key AU" else LinkedProbePlan.describe(index)
     fun stageName(index:Int)=if(orAb)stage(index).id else if(pframe)LinkedProbePlan.pframeName(index) else LinkedProbePlan.at(index).id
     fun sceneFailure():String?=SourceGameClock.failure
-    fun reset(loopback:Boolean,largeP:Boolean=false){clearImpairment();DiagnosticImpairment.setPframeMode(-1);local=loopback;pframe=largeP;status="Подготовка…";remainingMs=if(pframe)TOTAL_MS.toLong() else LinkedProbePlan.totalMs(local).toLong();SourceGameClock.reset();sceneBegin(SystemClock.elapsedRealtime())}
+    fun reset(loopback:Boolean,largeP:Boolean=false){clearImpairment();clearSeries();DiagnosticImpairment.setPframeMode(-1);local=loopback;pframe=largeP;status="Подготовка…";remainingMs=if(pframe)TOTAL_MS.toLong() else LinkedProbePlan.totalMs(local).toLong();SourceGameClock.reset();sceneBegin(SystemClock.elapsedRealtime())}
     fun sceneBegin(now:Long)=SourceGameClock.beginLinked(now,if(orAb)LinkedProbePlan.OR_SLOT_MS.toLong() else TOTAL_MS.toLong())
     fun sample(dt:Long):String=SourceGameClock.drain(dt)+" sceneDrawCalls="+SourceGameClock.drawCalls+" sceneTriangles="+SourceGameClock.triangles+impairmentSample()
 }
