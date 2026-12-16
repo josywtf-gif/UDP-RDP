@@ -162,6 +162,20 @@ class LtrRecoveryTest {
         assertFalse(g.expired(219))
         assertTrue(g.expired(220)) // total deadline from native loss, not successor
     }
+    @Test fun isolatedTailSharesTheSuccessorAndRecoveryDeadlines() {
+        val now=100L
+        val start=now-20L
+        assertEquals(LtrRecovery.GapAction.WAIT,LtrRecovery.nativeGap(1,false,LtrRecovery.canWaitForSuccessor(20),now,-1))
+        assertEquals(LtrRecovery.GapAction.TRY,LtrRecovery.nativeGap(0,true,true,now+4,start))
+        assertEquals(LtrRecovery.GapAction.IDR,LtrRecovery.nativeGap(0,false,true,now+5,start))
+        for(wait in listOf(25L,46L))
+            assertEquals(LtrRecovery.GapAction.IDR,LtrRecovery.nativeGap(1,false,LtrRecovery.canWaitForSuccessor(wait),now,-1))
+        val rx=LtrRecovery{}
+        rx.key(config,nal(idr),100,1);rx.decoded(100,1)
+        assertTrue(rx.beginGap(nal(p2),1,now,now-46))
+        assertFalse(rx.expired(now+73))
+        assertTrue(rx.expired(now+74))
+    }
     @Test fun realNativeLossNeverDefersMultipleOrUnprovenHoles() {
         val gap=LtrRecovery.Companion
         assertEquals(LtrRecovery.GapAction.IDR,gap.nativeGap(2,false,true,100,-1))

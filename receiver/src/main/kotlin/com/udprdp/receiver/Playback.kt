@@ -792,7 +792,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             consumeInputReset()
                             val previous=lastNativeId
                             val gapNow=SystemClock.elapsedRealtime()
-                            val eligible=spec.ltr && !waitingKey && previous!=null && ltr?.canRecover()==true
+                            // Count native tail recovery once, even when no AU was returned.
+                            // A ready successor can still prove the gap within the original LTR deadline.
+                            val tailMs=if(lost==1 && pendingGapAt<0L)n.tailWaitMs else 0L
+                            val gapStart=if(pendingGapAt>=0L)pendingGapAt else gapNow-tailMs
+                            val eligible=spec.ltr && !waitingKey && previous!=null && ltr?.canRecover()==true &&
+                                (frame!=null || LtrRecovery.canWaitForSuccessor(tailMs))
                             // Ordinary real loss keeps the isolated-gap policy.
                             // Only a negotiated exact local series may skip several IDs.
                             val localSeriesAt=if(eligible && spec.isNativeUdp && !usbSession &&
@@ -805,9 +810,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 LtrRecovery.GapAction.TRY
                             else LtrRecovery.GapAction.IDR
                             if(action==LtrRecovery.GapAction.WAIT) {
-                                if(pendingGapAt<0L)pendingGapAt=gapNow
+                                pendingGapAt=gapStart
                             } else {
-                                val lossAt=localSeriesAt ?: if(pendingGapAt>=0L)pendingGapAt else gapNow
+                                val lossAt=localSeriesAt ?: gapStart
                                 val totalLost=lost+if(pendingGapAt>=0L)1 else 0
                                 pendingGapAt=-1L
                                 val started=action==LtrRecovery.GapAction.TRY && frame!=null && previous!=null &&

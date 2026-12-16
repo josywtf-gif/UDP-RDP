@@ -33,9 +33,10 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
                 Wire.localSeriesCount(flags)==lost
         // At most a short successor wait within the existing recovery budget.
         const val SUCCESSOR_WAIT_MS=25L
+        fun canWaitForSuccessor(waitedMs:Long)=waitedMs in 0 until SUCCESSOR_WAIT_MS
         fun nativeGap(lost:Int,hasFrame:Boolean,eligible:Boolean,now:Long,pendingSince:Long):GapAction {
             if(pendingSince>=0L) {
-                if(!eligible || lost!=0 || now-pendingSince !in 0 until SUCCESSOR_WAIT_MS)return GapAction.IDR
+                if(!eligible || lost!=0 || !canWaitForSuccessor(now-pendingSince))return GapAction.IDR
                 return if(hasFrame)GapAction.TRY else GapAction.WAIT
             }
             if(lost!=1 || !eligible)return GapAction.IDR

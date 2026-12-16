@@ -230,6 +230,7 @@ struct Pending {
     uint32_t id,flags,total,crc;uint64_t pts;int32_t enc;
     int k,count,received=0;
     Clock::time_point first=Clock::now(),last=first,lastProgress=first;
+    std::chrono::milliseconds tailAfter{0}; // original expiry, relative to first
     std::vector<rs::Shard> data;
     std::vector<Group> groups;
     Pending(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum=0):
@@ -238,7 +239,7 @@ struct Pending {
     void reset(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum){
         id=i;flags=f;total=t;crc=checksum;pts=ts;enc=e;k=groupSize(f);
         count=int((t+rs::SHARD-1)/rs::SHARD);received=0;
-        first=last=lastProgress=Clock::now();verifiedFrame.reset();
+        first=last=lastProgress=Clock::now();tailAfter=0ms;verifiedFrame.reset();
         data.resize(count);groups.resize((count+k-1)/k);
         // Only the short last shard needs zero padding. Absent shards are
         // never read by RS until reconstructed. Parity is reset on insertion.
@@ -285,8 +286,9 @@ constexpr NativeFpsTuning NATIVE_30{18,8,27000,23000,16,10,25000,50000,50,65,120
 constexpr NativeFpsTuning NATIVE_60{18,8,27000,23000,16,10,25000,50000,50,65,120,true};
 constexpr const NativeFpsTuning& nativeFpsTuning(int fps){return fps==30?NATIVE_30:NATIVE_60;}
 struct Engine {
-    explicit Engine(int fps=60):fpsTuning(nativeFpsTuning(fps)){}
+    explicit Engine(int fps=60):fpsTuning(nativeFpsTuning(fps)),fps60(fps==60){}
     const NativeFpsTuning& fpsTuning;
+    const bool fps60;
 #ifdef UDPRDP_DIAGNOSTIC
     uint64_t diagBatch=0;
     int impairmentMode() const {
@@ -312,6 +314,7 @@ struct Engine {
     uint64_t previousTxPts=0;int64_t cadenceUs=16667;bool slowCadence=false;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
+    int64_t tailWaitMs=0;
     int64_t partialExpired=0,missingSkipped=0,windowSkipped=0,crcFailed=0;
     int64_t socketDrops=0,fullRxBatches=0;
     int receiveBuffer=-1;
@@ -394,6 +397,18 @@ struct Engine {
         // measured cadence only after enough samples; never shorten key waits.
         const auto whole=std::clamp<int64_t>(rxCadenceUs*7/1000,100,180);
         return std::chrono::milliseconds(std::clamp<int64_t>(whole-15,85,105));
+    }
+    // At 60 fps the shared 7-frame age limit leaves 101 ms before the decode reserve.
+    auto tailLimit()const {return std::min(deltaRecoveryCap(),101ms);}
+    bool canWaitForTail(const Pending& f)const {
+        return receiver&&!tcp&&!smooth&&ltrExtended&&fps60&&cadenceSamples>=12&&
+            rxCadenceUs>=14000&&rxCadenceUs<=20000&&!memoryPressure&&
+            lastDeliveredPts&&expected==lastDeliveredId+1u&&f.flags==0&&f.total<LARGE_DELTA_BYTES&&
+            f.count-f.received>=1&&f.count-f.received<=2;
+    }
+    void chargeTailWait(const Pending& f,Clock::time_point now){
+        if(f.tailAfter>0ms)
+            tailWaitMs=std::chrono::duration_cast<std::chrono::milliseconds>(now-f.first-f.tailAfter).count();
     }
     std::chrono::milliseconds recoveryWait(bool key,bool missing,Clock::time_point now)const {
         const auto baseline=std::chrono::milliseconds(missing?fpsTuning.missingWaitMs:(key?fpsTuning.keyWaitMs:fpsTuning.deltaWaitMs));
@@ -863,7 +878,14 @@ struct Engine {
         pendingMax=std::max<int64_t>(pendingMax,pending.size());
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
-        if(!f.complete()) { const int before=f.received;f.last=Clock::now();repaired+=f.add(idx,parity,b+HEADER,n-HEADER);if(f.received>before)f.lastProgress=f.last; }
+        if(!f.complete()) {
+            const auto now=Clock::now();
+            // A readable socket can finish a batch after the last idle expiry check.
+            if(f.tailAfter>0ms&&now-f.first>tailLimit())return;
+            const int before=f.received;f.last=now;
+            repaired+=f.add(idx,parity,b+HEADER,n-HEADER);
+            if(f.received>before)f.lastProgress=f.last;
+        }
     }
     std::unique_ptr<Frame> nextFrame(bool allowSkip=true,bool queuedDatagrams=false){
         if(!haveExpected)return nullptr;
@@ -879,6 +901,7 @@ struct Engine {
                 assemblyEwmaUs=assemblySamples==0?bounded:(assemblyEwmaUs*7+bounded)/8;
                 if(assemblySamples<1000)assemblySamples++;
             }
+            if(!good)chargeTailWait(*it->second,Clock::now());
             retirePending(it);expected++;gap={};
             if(!good){invalid++;losses++;crcFailed++;rememberSkip(f->id,1);recycleFrame(std::move(f));return nextFrame(allowSkip,queuedDatagrams);}
             if(lastDeliveredPts && delta(f->id,lastDeliveredId)==1 && f->pts>lastDeliveredPts){
@@ -974,7 +997,16 @@ struct Engine {
         const auto partialLimit=it!=pending.end() ?
             ((highCadence&&!(it->second->flags&KEY)&&now-it->second->lastProgress>12ms)?
                 std::min(partialWait(*it->second,now),readySuccessors>=4?40ms:45ms):partialWait(*it->second,now)):0ms;
-        const bool expired=it!=pending.end()&&now-it->second->first>partialLimit+grace;
+        bool expired=it!=pending.end()&&now-it->second->first>partialLimit+grace;
+        if(allowSkip&&it!=pending.end()){
+            auto& f=*it->second;
+            // Only defer an actual isolated expiry. A successor or pressure ends the
+            // extension. Neither progress nor queued datagrams renew its deadline.
+            if(expired&&f.tailAfter==0ms&&best==pending.end()&&canWaitForTail(f)&&now-f.first<tailLimit())
+                f.tailAfter=partialLimit+grace;
+            if(f.tailAfter>0ms)
+                expired=best!=pending.end()||memoryPressure||now-f.first>=tailLimit();
+        }
         // A confirmed >=100 ms kernel silence followed by a forward RTP hole
         // is not ordinary reordering. Still allow a bounded catch-up window.
         const bool blackoutGap=lastBlackout!=Clock::time_point{}&&gap>=lastBlackout&&gap-lastBlackout<=35ms;
@@ -990,7 +1022,10 @@ struct Engine {
             const uint32_t next=best!=pending.end()?best->first:expected+1;
             const int skipped=delta(next,expected);
             rememberSkip(expected,skipped);
-            if(partial){missingShards+=it->second->count-it->second->received;retirePending(it);}
+            if(partial){
+                chargeTailWait(*it->second,now);
+                missingShards+=it->second->count-it->second->received;retirePending(it);
+            }
             if(pressure&&!(allowSkip&&(expired||gapExpired)))windowSkipped+=skipped;
             else{
                 if(partial)partialExpired++;
@@ -1208,7 +1243,13 @@ extern "C" JNIEXPORT jint JNICALL Java_com_udprdp_common_NativeVideo_stageReceiv
     try{
         // Never silently abandon a staged reference picture.
         if(e->stagedRx){e->stagedRx.reset();e->losses++;}
+        e->tailWaitMs=0;
         e->stagedRx=e->tcp?e->receiveTcp():e->receiveUdp();
+        // The loss can be reported with no AU. Kotlin clears this slot before each call.
+        if(e->tailWaitMs>0&&e->losses==1&&env->GetArrayLength(meta)>=6){
+            const jlong waited=e->tailWaitMs;
+            env->SetLongArrayRegion(meta,5,1,&waited);
+        }
         if(!e->stagedRx)return 0;
         const auto& f=*e->stagedRx;
         const jlong age=f.firstPacket==Clock::time_point{}?0:std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-f.firstPacket).count());

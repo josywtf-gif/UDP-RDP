@@ -7,7 +7,9 @@ import java.nio.ByteBuffer
 
 /** Each handle belongs exclusively to its network worker. No JNI call can race close(). */
 class NativeVideo private constructor(private var handle: Long) : AutoCloseable {
-    private val metadata=LongArray(5)
+    private val metadata=LongArray(6)
+    /** Extra assembly time charged to a single loss in the latest receivePooled call. */
+    val tailWaitMs:Long get()=metadata[5]
     private val stats=LongArray(45)
     companion object {
         init { System.loadLibrary("udprdp_native") }
@@ -45,6 +47,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     }
     /** Worker-owned staging; no Java byte array is allocated for native RX. */
     fun receivePooled(pool:VideoBufferPool):VideoAccessUnit? {
+        metadata[5]=0L
         val size=stageReceiveNative(handle,metadata)
         if(size<=0)return null
         val lease=try {pool.tryAcquire(size)} catch(t:Throwable){copyReceiveNative(handle,null,0);throw t}

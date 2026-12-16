@@ -153,6 +153,109 @@ static void ingestSingle(Engine& rx,uint32_t id,uint8_t value,uint16_t sequence=
     p32(p.data()+36,crc32(&value,1));p[HEADER]=value;
     rx.ingest(p.data(),p.size());
 }
+// Model the two beta.343 gaps using packet ages, independent of host scheduling.
+static void isolatedDeltaTail(){
+    constexpr uint32_t id=11138;
+    std::vector<uint8_t> bytes(3*rs::SHARD);
+    for(size_t i=0;i<bytes.size();i++)bytes[i]=uint8_t(i*13+i/11);
+    const auto checksum=crc32(bytes.data(),bytes.size());
+    auto packet=[&](Engine& rx,int index,int parity=0,const uint8_t* payload=nullptr){
+        std::array<uint8_t,HEADER+rs::SHARD> p{};
+        p[0]=0x80;p[1]=96;p16(p.data()+2,uint16_t(index+3*parity));p32(p.data()+8,rx.token);
+        p32(p.data()+12,id);p32(p.data()+16,bytes.size());p64(p.data()+20,1000000);
+        p16(p.data()+32,index);p[35]=parity;p32(p.data()+36,checksum);
+        memcpy(p.data()+HEADER,payload?payload:bytes.data()+index*rs::SHARD,rs::SHARD);
+        rx.ingest(p.data(),p.size());
+    };
+    auto start=[&](Engine& rx){
+        rx.receiver=true;rx.ltrExtended=true;rx.token=123;
+        rx.cadenceSamples=rx.assemblySamples=20;rx.rxCadenceUs=16667;rx.assemblyEwmaUs=5000;
+        rx.lastDeliveredId=id-1;rx.lastDeliveredPts=983333;
+        packet(rx,0);
+        auto& f=*rx.pending.at(id);
+        f.first=f.last=f.lastProgress=Clock::now()-60ms; // normal limit 55 ms
+    };
+    for(bool fec:{false,true}){
+        Engine rx;start(rx);
+        assert(!rx.nextFrame()&&rx.losses==0&&rx.expected==id);
+        rx.pending.at(id)->first=Clock::now()-96ms;
+        packet(rx,0); // duplicate cannot complete or restart the deadline
+        if(fec){
+            rs::Shard p{},q{};
+            for(int i=0;i<3;i++)rs::accumulate(p,q,bytes.data()+i*rs::SHARD,rs::SHARD,i);
+            packet(rx,0,2,q.data());packet(rx,0,1,p.data());
+        }else{packet(rx,2);packet(rx,1);}
+        auto f=rx.nextFrame();
+        assert(f&&f->id==id&&f->data==bytes&&rx.losses==0&&rx.partialExpired==0);
+        assert(rx.repaired==(fec?2:0)&&rx.crcFailed==0&&rx.tailWaitMs==0);
+        ingestSingle(rx,id+1,7);
+        assert(rx.pending.at(id+1)->tailAfter==0ms);
+        auto next=rx.nextFrame();assert(next&&next->id==id+1);
+    }
+    {
+        Engine rx;start(rx);packet(rx,1);
+        auto& f=*rx.pending.at(id);
+        f.last=f.lastProgress=f.first;
+        assert(!rx.nextFrame()&&rx.losses==0&&f.tailAfter==55ms);
+        rx.memoryPressure=true;
+        assert(!rx.nextFrame()&&rx.losses==1&&rx.missingShards==1);
+    }
+    // At most the smaller of the measured cap and 101 ms, even on a busy socket.
+    for(int cadence:{14000,16667,20000}){
+        Engine rx;start(rx);rx.rxCadenceUs=cadence;
+        const auto limit=cadence==14000?85ms:101ms;
+        assert(rx.tailLimit()==limit);
+        assert(!rx.nextFrame()&&rx.losses==0);
+        packet(rx,1);
+        rx.pending.at(id)->first=Clock::now()-limit-2ms;
+        packet(rx,2);
+        assert(!rx.nextFrame(false)&&rx.losses==0);
+        assert(!rx.nextFrame(true,true)&&rx.losses==1&&rx.partialExpired==1);
+        assert(rx.missingShards==1&&rx.tailWaitMs>=(limit-55ms).count());
+        packet(rx,2);
+        assert(rx.lateSkippedPackets==1&&rx.pending.empty()&&rx.expected==id+1);
+    }
+    {
+        Engine rx;start(rx);assert(!rx.nextFrame());
+        rs::Shard bad{};packet(rx,1,0,bad.data());packet(rx,2);
+        assert(!rx.nextFrame()&&rx.losses==1&&rx.crcFailed==1&&rx.tailWaitMs>=5);
+    }
+    {
+        Engine rx;start(rx);assert(!rx.nextFrame());
+        ingestSingle(rx,id+1,11);
+        assert(!rx.nextFrame(false)&&rx.losses==0);
+        auto next=rx.nextFrame();
+        assert(next&&next->id==id+1&&rx.losses==1&&rx.tailWaitMs>=5);
+    }
+    auto unchanged=[&](auto setup,int fps=60){
+        Engine rx(fps);start(rx);setup(rx);
+        rx.nextFrame();
+        assert(rx.partialExpired==1&&rx.tailWaitMs==0);
+    };
+    unchanged([](Engine&){},30);
+    unchanged([](Engine& rx){rx.smooth=true;});
+    unchanged([](Engine& rx){rx.ltrExtended=false;});
+    unchanged([](Engine& rx){rx.rxCadenceUs=25000;});
+    unchanged([](Engine& rx){rx.memoryPressure=true;});
+    unchanged([&](Engine& rx){ingestSingle(rx,id+1,11);});
+    unchanged([&](Engine& rx){rx.pending.at(id)->flags=8;}); // local series
+    {
+        Engine rx;start(rx);
+        auto& f=*rx.pending.at(id);
+        f.flags=KEY;assert(!rx.canWaitForTail(f));
+        f.flags=0;f.total=LARGE_DELTA_BYTES;assert(!rx.canWaitForTail(f));
+    }
+    // At 2:22 six missing shards and ready successors must keep the original deadline.
+    Engine rx;start(rx);rx.pending.clear();rx.expected=8206;rx.lastDeliveredId=8205;
+    auto f=rx.acquirePending(8206,0,7*rs::SHARD,1000000,0,0);
+    f->add(0,0,bytes.data(),rs::SHARD);
+    f->first=f->last=f->lastProgress=Clock::now()-60ms;
+    rx.pending.emplace(8206,std::move(f));
+    assert(!rx.canWaitForTail(*rx.pending.at(8206)));
+    for(int i=8207;i<=8209;i++)ingestSingle(rx,i,42);
+    auto next=rx.nextFrame();
+    assert(next&&next->id==8207&&rx.losses==1&&rx.missingShards==6&&rx.tailWaitMs==0);
+}
 static void wideGapKeepsCompleteSuccessors(){
     Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
     for(uint32_t id=11;id<=20;id++){
@@ -760,7 +863,7 @@ int main(){
     explicitSendDeadlineIncludesPacingDebt();cancellationStopsTransport();roundTrip(false,false,true);roundTrip(true,false,true);
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
-    partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
+    partialProgressDoesNotExtendForever();isolatedDeltaTail();adaptivePacingRoundTrip();
     // Independent fast-path normal/large delta targets.
     assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES-1,10000000,0,0)==0);
     assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES,10000000,0,0)==50);
