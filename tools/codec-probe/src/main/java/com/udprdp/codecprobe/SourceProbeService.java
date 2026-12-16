@@ -31,6 +31,9 @@ public final class SourceProbeService extends Service {
     private int dpi;
     private int stage;
     private boolean vbvTest;
+    private Bundle frameQpParams;
+    private long qpRequests,qpMaxCallUs;
+    private boolean qpStatsAvailable,qpStatsFailed;
     private int stageCount(){return vbvTest?EncoderSweepPlan.count():SourceProbeProfile.AUTO_COUNT;}
     private int slotSeconds(){return vbvTest?EncoderSweepPlan.SLOT_SECONDS:SourceProbeProfile.durationSeconds(stage);}
     private SourceProbeProfile stageProfile(){return vbvTest?SourceProbeProfile.P1080_16_9:SourceProbeProfile.autoStage(stage);}
@@ -100,7 +103,7 @@ public final class SourceProbeService extends Service {
             width=profile.width();height=profile.height();
             dpi=getResources().getDisplayMetrics().densityDpi;
             suiteStart=SystemClock.elapsedRealtime();
-            note("W05-DIAG-010 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile="+(vbvTest?"frame-control40":"qualcomm60-extreme")+" duration="+(vbvTest?EncoderSweepPlan.seconds():DURATION)+" size="+width+"x"+height+" dpi="+dpi);
+            note("W05-DIAG-010 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile="+(vbvTest?"frame-qp6":"qualcomm60-extreme")+" duration="+(vbvTest?EncoderSweepPlan.seconds():DURATION)+" size="+width+"x"+height+" dpi="+dpi);
             note("SESSION_BEGIN epoch="+System.currentTimeMillis()+" resumeIndex="+(stage+1)+" report="+reportName+" bestCap="+bestCap+" bestRate="+bestRate);
             note("DEVICE build="+Build.FINGERPRINT+" hardware="+Build.HARDWARE+" soc="+(Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:"unknown"));
             note("THERMAL_POLICY no cooling slots; stop at severe or higher, reported battery >=45 C or charge <=15%; "+(vbvTest?"new run starts at baseline":"restart unfinished stage"));
@@ -110,9 +113,9 @@ public final class SourceProbeService extends Service {
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,permission);
             if(projection==null)throw new IllegalStateException("MediaProjection unavailable");
             projection.registerCallback(projectionCallback,h);
-            note("AUTO_PLAN stages="+stageCount()+" slotSeconds="+SourceProbeProfile.SLOT_SECONDS+" warmupSeconds="+SourceProbeProfile.WARMUP_SECONDS+"; manual physical 60 Hz only; "+(vbvTest?"four baseline stages, mirrored candidate order":"control after three variants; final repeat CAP/rate candidates")+"; one projection/display per session");
+            note("AUTO_PLAN stages="+stageCount()+" slotSeconds="+SourceProbeProfile.SLOT_SECONDS+" warmupSeconds="+SourceProbeProfile.WARMUP_SECONDS+"; manual physical 60 Hz only; "+(vbvTest?"two baseline stages, mirrored QP40 requests":"control after three variants; final repeat CAP/rate candidates")+"; one projection/display per session");
             if(vbvTest){
-                note("FRAME_SWEEP_PLAN CBR10 1920x1080 60fps cap70 rate90 LTR1 GOP=-1; 18 candidates twice, four defaults; units/firmware effect UNVERIFIED; default means all experiment keys omitted; quality NOT_MEASURED");
+                note("FRAME_SWEEP_PLAN CBR10 1920x1080 60fps cap70 rate90 LTR1 GOP=-1; QP40 value-only and value+enable, twice each; two defaults; requests after complete output are not synchronized to Surface input; quality NOT_MEASURED");
                 for(int n=0;n<EncoderSweepPlan.count();n++)note("PLAN "+(n+1)+" "+EncoderSweepPlan.at(n).label);
             }
             note("DISPLAY_POLICY manual 60 Hz only; never change settings; abort on any sampled mismatch; "+(vbvTest?"fresh series on next launch":"resume with fresh capture consent"));
@@ -157,21 +160,42 @@ public final class SourceProbeService extends Service {
         input=codec.createInputSurface();codec.start();codecStarted=true;
         if(vbvTest&&EncoderSweepPlan.at(stage).runtime){
             EncoderSweepPlan.Stage variant=EncoderSweepPlan.at(stage);
-            Bundle params=new Bundle();params.putInt(variant.key,variant.value);
-            if(variant.enableKey!=null)params.putInt(variant.enableKey,1);
-            codec.setParameters(params);
-            note("RUNTIME_REQUEST accepted by API "+variant.label+"; persistence/effect UNVERIFIED");
+            frameQpParams=new Bundle();frameQpParams.putInt(variant.key,variant.value);
+            if(variant.enableKey!=null)frameQpParams.putInt(variant.enableKey,1);
+            requestFrameQp(codec);
+            note("RUNTIME_REQUEST accepted by API "+variant.label+"; repeated per output AU, exact input association UNVERIFIED");
+        }
+        if(vbvTest&&Build.VERSION.SDK_INT>=33){
+            qpStatsAvailable=codec.getCodecInfo().getCapabilitiesForType(profile.mime()).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_EncodingStatistics);
         }
         note("INPUT "+codec.getInputFormat());
     }
+    private void requestFrameQp(MediaCodec c){
+        long before=System.nanoTime();
+        c.setParameters(frameQpParams);
+        qpRequests++;qpMaxCallUs=Math.max(qpMaxCallUs,(System.nanoTime()-before)/1000);
+    }
     private void observe(MediaCodec c,int i,MediaCodec.BufferInfo b){
         long now=System.nanoTime()/1000;
+        boolean repeat=false;
         try{
             if(start>0&&b.size>0&&(b.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
                 if((b.flags&MediaCodec.BUFFER_FLAG_PARTIAL_FRAME)!=0){window.partial();if(vbvTest)throw new IllegalStateException("Partial AU: cannot compare complete frame sizes");}
                 else {
                     boolean key=(b.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0;
                     window.observe(now,b.presentationTimeUs,b.size,key);
+                    if(vbvTest){
+                        int qp=-1,picture=0;
+                        if(qpStatsAvailable&&!qpStatsFailed){
+                            try{
+                                MediaFormat perFrame=c.getOutputFormat(i);
+                                qp=perFrame.getInteger(MediaFormat.KEY_VIDEO_QP_AVERAGE,-1);
+                                picture=perFrame.getInteger(MediaFormat.KEY_PICTURE_TYPE,0);
+                            }catch(RuntimeException e){qpStatsFailed=true;note("QP_STATS_READ_FAILED "+e);}
+                        }
+                        window.observeEncodingStats(qp,picture,b.size,key);
+                        repeat=frameQpParams!=null&&!skipped;
+                    }
                     if(!firstOutputLogged){firstOutputLogged=true;note("FIRST_OUTPUT elapsedMs="+(SystemClock.elapsedRealtime()-start)+" key="+key);}
                     if(key&&syncRequestedUs>0&&nextKeyAfterRequestUs<0&&b.presentationTimeUs>=syncRequestedUs){
                         nextKeyAfterRequestUs=now-syncRequestedUs;
@@ -180,6 +204,16 @@ public final class SourceProbeService extends Service {
                 }
             }
         }finally{c.releaseOutputBuffer(i,false);}
+        // Request for future input, never for the already completed AU.
+        if(repeat){
+            try{requestFrameQp(c);}
+            catch(RuntimeException e){
+                failed++;skipped=true;
+                note("QP_RUNTIME_REJECTED "+stageLabel()+" requests="+qpRequests+" "+e);
+                note("QP_PARTIAL "+window.summary());
+                start=0;
+            }
+        }
     }
     private final MediaCodec.BufferInfo pollInfo=new MediaCodec.BufferInfo();
     private final Runnable poll=new Runnable(){@Override public void run(){
@@ -259,6 +293,7 @@ public final class SourceProbeService extends Service {
         if(skipped||now>=end){
             if(skipped)note("STAGE_SKIPPED index="+(stage+1)+" profile="+stageLabel());
             else {completed++;if(profile==SourceProbeProfile.REQUEST_SYNC)note("REQUEST_KEY_RESULT requestedUs="+syncRequestedUs+" nextFlagAfterUs="+nextKeyAfterRequestUs);note("STAGE_END index="+(stage+1)+" profile="+stageLabel()+" requestedHz="+requestedHz+" hzMatchedWindows="+modeMatchedWindows+" hzMismatchedWindows="+modeMismatchedWindows+" minHz="+minHz+" maxHz="+maxHz+" requestedModeVerified="+(modeMatchedWindows>0&&modeMismatchedWindows==0)+" "+window.summary());}
+            if(vbvTest)note("QP_STAGE_REQUESTS profile="+stageLabel()+" acceptedCalls="+qpRequests+" maxCallUs="+qpMaxCallUs+" statsAdvertised="+qpStatsAvailable+" statsReadFailed="+qpStatsFailed+"; includes warmup; input association UNVERIFIED");
             if(!vbvTest&&!skipped)recordCandidate();
             if(out==null||out.checkError())throw new IOException("Report write failed");
             if(!vbvTest&&!checkpoint.edit().putInt("next",stage+1).putInt("completed",completed).putInt("unsupported",unsupported).putInt("failed",failed)
@@ -266,7 +301,7 @@ public final class SourceProbeService extends Service {
                 throw new IOException("Checkpoint write failed");
             if(!vbvTest)note("CHECKPOINT nextIndex="+(stage+2)+" bestCap="+bestCap+" bestRate="+bestRate);
             start=0;
-            if(++stage==stageCount()){finish("COMPLETE "+(vbvTest?"frame-control40":"qualcomm60extreme")+" completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
+            if(++stage==stageCount()){finish("COMPLETE "+(vbvTest?"frame-qp6":"qualcomm60extreme")+" completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
             display.setSurface(null);releaseConsumer();startStage();
         }
         long next=stageOrigin+((measuring||skipped)?slotSeconds():SourceProbeProfile.WARMUP_SECONDS)*1000L;
@@ -283,6 +318,7 @@ public final class SourceProbeService extends Service {
     }
     private void startStage() throws Exception {
         measuring=false;skipped=false;start=0;
+        frameQpParams=null;qpRequests=qpMaxCallUs=0;qpStatsAvailable=qpStatsFailed=false;
         profile=stageProfile();window=new SourceProbeWindow(profile.fps());
         status="Этап "+(stage+1)+"/"+stageCount()+" · "+stageLabel();hud="Прогрев";
         int nextWidth=profile.width(),nextHeight=profile.height();
@@ -308,7 +344,7 @@ public final class SourceProbeService extends Service {
     }
     private void releaseConsumer(){
         if(h!=null)h.removeCallbacks(poll);
-        MediaCodec previous=codec;codec=null;
+        MediaCodec previous=codec;codec=null;frameQpParams=null;
         boolean started=codecStarted;codecStarted=false;
         try{
             if(previous!=null){try{if(started)previous.stop();}finally{previous.release();}}

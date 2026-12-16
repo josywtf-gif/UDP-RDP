@@ -7,6 +7,17 @@ final class SourceProbeWindow {
     private final long[] ageHistogram=new long[1002], gapHistogram=new long[1002];
     private final long[] deltaSizeKiB=new long[4097];
     private long deltaCount,deltaPeak,delta128,delta256,delta512,windowDeltaPeak;
+    private long qpCount,qpSum,largeQpCount,largeQpSum,statsLargestBytes,statsP,statsI;
+    private int qpAtLargest=-1,qpMin=52,qpMax=-1;
+    void observeEncodingStats(int qp,int picture,int size,boolean key){
+        if(key||size<=0)return;
+        if(picture==2)statsP++;else if(picture==1)statsI++;
+        boolean valid=qp>=0&&qp<=51;
+        if(size>statsLargestBytes){statsLargestBytes=size;qpAtLargest=valid?qp:-1;}
+        if(!valid)return;
+        qpCount++;qpSum+=qp;qpMin=Math.min(qpMin,qp);qpMax=Math.max(qpMax,qp);
+        if(size>128*1024){largeQpCount++;largeQpSum+=qp;}
+    }
     private long sizePercentile(int p){if(deltaCount==0)return -1;long rank=(deltaCount*p+99)/100,seen=0;for(int i=0;i<deltaSizeKiB.length;i++){seen+=deltaSizeKiB[i];if(seen>=rank)return i==4096?Math.max(4096,(deltaPeak+1023)/1024):i;}return -1;}
     private long ageCount,peakKeyAge,peakDeltaAge,peakKeyBytes,totalKeys,oldRunStart=-1,longestOldRunUs,oldRuns;
     private int frames,valid,n,invalid,old,backwards,keys,partial;
@@ -109,6 +120,8 @@ final class SourceProbeWindow {
             " ptsMeanAbsDeviationUs="+mean(totalPtsDeviation,totalPtsCadence)+" outMeanAbsDeviationUs="+mean(totalOutDeviation,totalOutCadence)+" fpsOutsideTarget1Windows="+totalOutsideTarget+
             " stageAgeP50UpperMs="+stageAgeUpperMs(50)+" stageAgeP95UpperMs="+stageAgeUpperMs(95)+" stageAgeP99UpperMs="+stageAgeUpperMs(99)+" stageAgeSamples="+ageCount+" ageOver1000ms="+ageHistogram[1001]+
             " stageKeyFrames="+totalKeys+" stageMaxKeyAgeUs="+peakKeyAge+" stageMaxDeltaAgeUs="+peakDeltaAge+" stageMaxKeyBytes="+peakKeyBytes+" oldRuns="+oldRuns+" longestOldRunUs="+longestOldRunUs+" stageOutputGapP95UpperMs="+gapPercentile(95)+" stageOutputGapP99UpperMs="+gapPercentile(99)+" output1pctLowFpsLowerBound="+lowFps(100)+" output0_1pctLowFpsLowerBound="+lowFps(1000)+
-            " nonKeyFrames="+deltaCount+" maxNonKeyBytes="+deltaPeak+" nonKeyP95UpperKiB="+sizePercentile(95)+" nonKeyP99UpperKiB="+sizePercentile(99)+" nonKeyOver128_256_512KiB="+delta128+"/"+delta256+"/"+delta512;
+            " nonKeyFrames="+deltaCount+" maxNonKeyBytes="+deltaPeak+" nonKeyP95UpperKiB="+sizePercentile(95)+" nonKeyP99UpperKiB="+sizePercentile(99)+" nonKeyOver128_256_512KiB="+delta128+"/"+delta256+"/"+delta512+
+            " nonKeyQpSamples="+qpCount+" nonKeyQpMean="+(qpCount==0?-1:qpSum/(double)qpCount)+" nonKeyQpMin="+(qpCount==0?-1:qpMin)+" nonKeyQpMax="+qpMax+
+            " largeQpSamples="+largeQpCount+" largeQpMean="+(largeQpCount==0?-1:largeQpSum/(double)largeQpCount)+" qpAtLargestNonKey="+qpAtLargest+" reportedNonKeyP="+statsP+" reportedNonKeyI="+statsI;
     }
 }

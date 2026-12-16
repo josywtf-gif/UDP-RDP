@@ -34,6 +34,11 @@ final class SourceProbeCodec {
         log.accept("CAPABILITY canonical="+selected.getCanonicalName()+" name="+selected.getName()+" bitrateRange="+caps.getVideoCapabilities().getBitrateRange()+" qpBounds="+(Build.VERSION.SDK_INT>=31&&caps.isFeatureSupported("qp-bounds")));
         if(!caps.getEncoderCapabilities().isBitrateModeSupported(bitrateMode))throw new UnsupportedProfile("Requested bitrate mode unavailable; no silent fallback");
         MediaFormat f=MediaFormat.createVideoFormat(mime,width,height);
+        if(vbvTest&&Build.VERSION.SDK_INT>=33){
+            boolean stats=caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_EncodingStatistics);
+            log.accept("QP_STATS_SUPPORTED "+stats);
+            if(stats)f.setInteger(MediaFormat.KEY_VIDEO_ENCODING_STATISTICS_LEVEL,MediaFormat.VIDEO_ENCODING_STATISTICS_LEVEL_1);
+        }
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(MediaFormat.KEY_BIT_RATE,bitrate);f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
         f.setInteger(MediaFormat.KEY_FRAME_RATE,profile.fps());
@@ -81,7 +86,7 @@ final class SourceProbeCodec {
                     if(experiment.enableKey!=null)f.setInteger(experiment.enableKey,1);
                 }
             }
-            log.accept("SWEEP_REQUEST "+experiment.label+" key="+experiment.key+" value="+experiment.value+" enableKey="+experiment.enableKey+" route="+(experiment.runtime?"setParameters once before capture":"configure")+"; LTR count=1; firmware effect UNVERIFIED");
+            log.accept("SWEEP_REQUEST "+experiment.label+" key="+experiment.key+" value="+experiment.value+" enableKey="+experiment.enableKey+" route="+(experiment.runtime?"setParameters before capture and after each complete output AU":"configure")+"; LTR count=1; firmware effect UNVERIFIED");
         }
         log.accept("ENC "+codec.getName()+" canonical="+codec.getCanonicalName()+" async="+async+" requested="+f);
 
