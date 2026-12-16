@@ -29,7 +29,7 @@ final class SourceProbeCodec {
         if(rate>profile.fps()&&!caps.getVideoCapabilities().areSizeAndRateSupported(width,height,rate)){
             throw new UnsupportedProfile("Exact operating rate "+rate+" not advertised; no silent substitution");
         }
-        int bitrateMode=profile==SourceProbeProfile.VBR?MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR:MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
+        int bitrateMode=(profile==SourceProbeProfile.VBR||(vbvTest&&experiment.vbr))?MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR:MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
         if(!caps.getVideoCapabilities().getBitrateRange().contains(bitrate))throw new UnsupportedProfile("Requested bitrate unavailable");
         log.accept("CAPABILITY canonical="+selected.getCanonicalName()+" name="+selected.getName()+" bitrateRange="+caps.getVideoCapabilities().getBitrateRange()+" qpBounds="+(Build.VERSION.SDK_INT>=31&&caps.isFeatureSupported("qp-bounds")));
         if(!caps.getEncoderCapabilities().isBitrateModeSupported(bitrateMode))throw new UnsupportedProfile("Requested bitrate mode unavailable; no silent fallback");
@@ -75,18 +75,21 @@ final class SourceProbeCodec {
                 if(d==null||d.getType()!=MediaFormat.TYPE_INTEGER)throw new UnsupportedProfile("Missing integer vendor parameter "+required);
             }
             f.setInteger(count,1);
-            if(!experiment.baseline()){
-                for(String required:new String[]{experiment.key,experiment.enableKey}){
-                    if(required==null)continue;
-                    MediaCodec.ParameterDescriptor d=codec.getSupportedVendorParameters().contains(required)?codec.getParameterDescriptor(required):null;
-                    if(d==null||d.getType()!=MediaFormat.TYPE_INTEGER)throw new UnsupportedProfile("Missing integer vendor parameter "+required);
+            if(experiment.key!=null){
+                if(EncoderSweepPlan.QTI_P_MIN.equals(experiment.key)){
+                    MediaCodec.ParameterDescriptor d=codec.getSupportedVendorParameters().contains(experiment.key)
+                        ?codec.getParameterDescriptor(experiment.key):null;
+                    if(d==null||d.getType()!=MediaFormat.TYPE_INTEGER)
+                        throw new UnsupportedProfile("Missing integer vendor parameter "+experiment.key);
+                }else if(!caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_QpBounds)){
+                    // Probe the public API 31 key in isolation, even if the device
+                    // omits the feature. Accepted configuration alone proves nothing.
+                    log.accept("UNADVERTISED_QP_BOUNDS isolated request "+experiment.key);
                 }
-                if(!experiment.runtime){
-                    f.setInteger(experiment.key,experiment.value);
-                    if(experiment.enableKey!=null)f.setInteger(experiment.enableKey,1);
-                }
+                f.setInteger(experiment.key,experiment.value);
             }
-            log.accept("SWEEP_REQUEST "+experiment.label+" key="+experiment.key+" value="+experiment.value+" enableKey="+experiment.enableKey+" route="+(experiment.runtime?"setParameters before capture and after each complete output AU":"configure")+"; LTR count=1; firmware effect UNVERIFIED");
+            log.accept("SWEEP_REQUEST "+experiment.label+" key="+experiment.key+" value="+experiment.value+
+                " mode="+bitrateMode+" target="+bitrate+" LTR=1 effect=UNVERIFIED");
         }
         log.accept("ENC "+codec.getName()+" canonical="+codec.getCanonicalName()+" async="+async+" requested="+f);
 

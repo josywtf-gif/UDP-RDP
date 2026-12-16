@@ -22,13 +22,13 @@ public final class ProbeActivity extends Activity {
     private FrameLayout content;
     private LinearLayout menu;
     private final com.udprdp.common.AmbientBackground ambient=new com.udprdp.common.AmbientBackground();
-    private GameStressView game;
+    private android.opengl.GLSurfaceView game;
     private TextView gameHud;
     private int previousOrientation;
     private Button[] controls;
     private Button preferredFocus;
     private final android.os.Handler sourceUi=new android.os.Handler(android.os.Looper.getMainLooper());
-    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)closeGame();buttons();if(gameHud!=null){updateGameHud();}sourceUi.postDelayed(this,500);}}};
+    private final Runnable refreshSource=new Runnable(){public void run(){if(!destroyed){if(SourceProbeService.running)sourceStarting=false;else if(!sourceStarting&&game!=null)finishGame();buttons();if(gameHud!=null){updateGameHud();}sourceUi.postDelayed(this,500);}}};
     private static final long SAMPLE_LIMIT=24L*1024*1024, TOTAL_LIMIT=100L*1024*1024;
     private Button local,load,save;
     private TextView report;
@@ -68,7 +68,7 @@ public final class ProbeActivity extends Activity {
             try(FileOutputStream out=new FileOutputStream(f)){out.write(result.toString().getBytes(StandardCharsets.UTF_8));}
             append("Готово: нажмите 5 для сохранения "+f.getName());
         }));
-        vbv=new Button(this);vbv.setText("7. Qualcomm Frame QP — 6 минут");root.addView(vbv);
+        vbv=new Button(this);vbv.setText("7. Всплески P-кадров · до 12 мин");root.addView(vbv);
         vbv.setOnClickListener(v->chooseVbv());
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
@@ -113,6 +113,7 @@ public final class ProbeActivity extends Activity {
         });
         append("Тестовая программа не изменяет настройки UDP-RDP. Кнопки 1–3: синтетический тест кодеков. Кнопки 4–5: захват экрана без ТВ и экспорт статистики.");
         buttons();
+        if(state==null&&!tv&&getIntent().getBooleanExtra("burst",false))chooseVbv();
     }
     private void pick(Intent i,int code) {
         try{startActivityForResult(i,code);}
@@ -168,7 +169,13 @@ public final class ProbeActivity extends Activity {
     private void openGame(){
         previousOrientation=getRequestedOrientation();
         SourceGameClock.reset();
-        ambient.setAnimating(false);game=new GameStressView(this);game.setVbvTransitions(vbvSelected);menu.setVisibility(View.GONE);
+        ambient.setAnimating(false);
+        if(vbvSelected){
+            BurstGameView burst=new BurstGameView(this);
+            burst.setVbvTransitions(true);
+            game=burst;
+        }else game=new GameStressView(this);
+        menu.setVisibility(View.GONE);
         content.addView(game,new FrameLayout.LayoutParams(-1,-1));
         gameHud=new TextView(this);gameHud.setTextColor(0xffe6f5ea);gameHud.setTextSize(12);
         gameHud.setTypeface(android.graphics.Typeface.MONOSPACE);gameHud.setBackgroundColor(0xb5101715);
@@ -181,13 +188,25 @@ public final class ProbeActivity extends Activity {
     private void updateGameHud(){
         if(vbvSelected){
             // Avoid changing captured HUD every second during static phases.
-            String text="QUALCOMM FRAME QP · 6 минут\n"+(SourceProbeService.running?SourceProbeService.status:"Подготовка");
+            String text="P-КАДРЫ · 1080p60\n"+(SourceProbeService.running?SourceProbeService.status:"Подготовка");
             if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
             return;
         }
         long seconds=(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
         String text=String.format(Locale.ROOT,"%s  %02d:%02d\n%s\n%s","QUALCOMM EXTREME",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
         if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
+    }
+    private void finishGame(){
+        closeGame();
+        String name=SourceProbeService.burstReport;
+        if(!vbvSelected||name==null||isFinishing())return;
+        File file=new File(getFilesDir(),"source-reports/"+name);
+        if(!file.isFile())return;
+        new android.app.AlertDialog.Builder(this)
+            .setTitle(SourceProbeService.status.startsWith("COMPLETE")?"Тест завершён":"Тест остановлен")
+            .setMessage(SourceProbeService.status+"\n\nСохраните отчёт "+name+".")
+            .setPositiveButton("Сохранить TXT",(dialog,which)->exportReport(file))
+            .setNegativeButton("Позже",null).show();
     }
     private void closeGame(){
         if(game==null)return;
@@ -201,8 +220,8 @@ public final class ProbeActivity extends Activity {
     @Override public void onBackPressed(){if(game!=null){stopGame();return;}super.onBackPressed();}
     private void chooseVbv(){
         if(worker!=null||sourceStarting||SourceProbeService.running)return;
-        new android.app.AlertDialog.Builder(this).setTitle("Qualcomm Frame QP — 6 минут")
-            .setMessage("60 Гц вручную, остановите UDP-RDP, желательно заряд от 70%. 6 этапов по 60 секунд: два штатных прогона, QP40 без и с qpEnable (каждый дважды). Команда повторяется после каждого готового кадра; измеряется размер и фактический QP, если доступен. При перегреве или заряде ≤15% остановка. Старые отчёты этой серии удаляются при старте нового теста. Не сворачивайте приложение. Один TXT через кнопку 5.")
+        new android.app.AlertDialog.Builder(this).setTitle("Всплески P-кадров · до 12 мин")
+            .setMessage("Установите 60 Гц и остановите трансляцию UDP-RDP. Разрешите захват всего экрана. Держите смартфон горизонтально и не сворачивайте приложение.\n\nСравним обычный CBR, ограничения QP и VBR при 10 Мбит/с. Неподдерживаемые режимы пропускаются. При перегреве или заряде ≤15% тест остановится.\n\nПосле теста сохраните TXT кнопкой 5. Изображения не сохраняются.")
             .setPositiveButton("Начать",(d,which)->{vbvSelected=true;requestSourceConsent();}).setNegativeButton("Отмена",null).show();
     }
     private void chooseSource(){
@@ -216,6 +235,9 @@ public final class ProbeActivity extends Activity {
     private void chooseSourceReport(){
         File latest=EncoderSweepPlan.latestReport(new File(getFilesDir(),"source-reports"));
         if(latest==null){append("Нет TXT-отчётов");return;}
+        exportReport(latest);
+    }
+    private void exportReport(File latest){
         sourceExport=latest;
         pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,latest.getName()),EXPORT_SOURCE);
     }
@@ -235,9 +257,10 @@ public final class ProbeActivity extends Activity {
         if(result!=RESULT_OK||data==null||worker!=null||SourceProbeService.running)return;
         if(request==CAPTURE){
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("vbvTest",vbvSelected);
+            if(vbvSelected)SourceProbeService.burstReport=null;
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append(vbvSelected?"Frame QP: 6 этапов, CBR10, физические 60 Гц.":"EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
+                append(vbvSelected?"P-кадры · 1080p60 · 10 Мбит/с. Для экспорта нажмите 5.":"EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
             }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();

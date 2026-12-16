@@ -625,7 +625,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
     "a": "val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr) { detail ->",
-    "b": "val diagLtrMode=DiagnosticSuite.ltrReceipt.mode(currentSpec.generation)\n        val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr,role=1,streamGeneration=currentSpec.generation,diagMode=diagLtrMode) { detail ->",
+    "b": "val diagLtrMode=DiagnosticSuite.receiptMode(currentSpec.generation)\n        val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr,role=1,streamGeneration=currentSpec.generation,diagMode=diagLtrMode) { detail ->",
     "count": 1
   },
   {
@@ -637,7 +637,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
     "a": "LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),log=reportRemoteLtr)",
-    "b": "LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),role=2,streamGeneration=spec.generation,diagMode=DiagnosticSuite.ltrReceipt.mode(spec.generation),log=reportRemoteLtr)",
+    "b": "LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),role=2,streamGeneration=spec.generation,diagMode=DiagnosticSuite.receiptMode(spec.generation),log=reportRemoteLtr)",
     "count": 1
   },
   {
@@ -775,6 +775,16 @@ def main():
     for original, generated in (("LtrRecovery.kt", "ProbeLtrRecovery.kt"), ("AvcLtrHeaders.kt", "AvcLtrHeaders.kt")):
         path = root / "common/src/main/kotlin/com/udprdp/common" / original
         files[str(path.relative_to(root))] = (pathlib.Path("com/udprdp/codecprobe") / generated, path.read_text(encoding="utf-8"))
+    # The source-only sweep replays the same city at each cut. Keep the
+    # shared renderer, linked tests and release APK untouched.
+    path = root / "common/src/main/java/com/udprdp/codecprobe/GameStressView.java"
+    view = path.read_text(encoding="utf-8")
+    phase = "long phaseMs=SourceGameClock.phaseMs(SystemClock.elapsedRealtime());"
+    if view.count(phase) != 1:
+        raise ValueError("Source probe renderer phase anchor changed")
+    view = view.replace("GameStressView", "BurstGameView").replace(
+        phase, "long phaseMs=EncoderSweepPlan.renderMs(System.nanoTime()/1000L);")
+    files[str(path.relative_to(root))] = (pathlib.Path("com/udprdp/codecprobe/BurstGameView.java"), view)
     for p in PATCHES:
         relative, code = files[p["path"]]
         count = code.count(p["a"])
@@ -787,7 +797,7 @@ def main():
         dest = out / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(code, encoding="utf-8")
-    print(f"Diagnostics: reused {len(files)} Kotlin sources; validated {len(PATCHES)} adapter anchors")
+    print(f"Diagnostics: reused {len(files)} sources; validated {len(PATCHES)} adapter anchors")
 
 if __name__ == "__main__":
     main()

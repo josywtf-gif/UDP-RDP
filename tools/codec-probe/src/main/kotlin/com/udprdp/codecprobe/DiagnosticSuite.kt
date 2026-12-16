@@ -14,6 +14,7 @@ internal object DiagnosticSuite {
     fun operatingRate(index:Int):Int=stage(index).rate
     fun multiLtr(index:Int):Boolean=orAb&&LinkedProbePlan.multiLtr(index)
     val ltrReceipt=LinkedProbePlan.LtrReceipt()
+    fun receiptMode(generation:Int):Int=ltrReceipt.mode(generation)
     fun ltrMode(index:Int):Int=if(orAb)LinkedProbePlan.ltrMode(index) else 0
     fun startLtrGeneration(generation:Int,index:Int){ltrReceipt.start(generation,ltrMode(index))}
     fun tailBudget(mode:Int,clean:Boolean,key:Boolean,bytes:Int,tail:Int,originalUs:Int)=

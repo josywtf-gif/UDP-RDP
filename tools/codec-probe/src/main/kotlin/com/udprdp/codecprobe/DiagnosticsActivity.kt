@@ -31,6 +31,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
     private lateinit var loopback:Button
     private lateinit var pframeLocal:Button
     private lateinit var receiver:Button
+    private lateinit var burst:Button
     private lateinit var local:Button
     private lateinit var hzValue:TextView
     private lateinit var durationValue:TextView
@@ -71,6 +72,10 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         add(Ui.text(this,"⌁  UDP-RDP Diagnostics",26f).apply{typeface=android.graphics.Typeface.create("sans-serif-medium",0)},0)
         val divider=View(this).apply{setBackgroundColor(0xFF293B30.toInt())}
         menu.addView(divider,LinearLayout.LayoutParams(-1,dp(1)).apply{topMargin=dp(12);bottomMargin=dp(16)})
+        burst=button("▷  Всплески P-кадров · до 12 мин",true){
+            startActivity(Intent(this,ProbeActivity::class.java).putExtra("burst",true))
+        }.apply{minHeight=dp(54)}
+        add(burst,0)
         val hero=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(18),dp(26),dp(18),dp(18));background=Ui.shape(this@DiagnosticsActivity,0xF0111713.toInt(),24,0xFF293B30.toInt())}
         add(hero,0)
         fun heroAdd(v:View,space:Int=8){hero.addView(v,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(space)})}
@@ -148,6 +153,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         start.text=if(useLoopback&&usePframe)"▷  Проверить ранний LTR USE и очередь" else if(usePframe)"▷  Тест крупных P-кадров" else "▷  Запустить полную диагностику"
         modeLabel.text=if(useLoopback&&usePframe)"LOOPBACK · LTR FAST / USE / TAIL · 1080p60 / 10 Мбит/с" else if(usePframe)"Wi-Fi · крупные P-кадры · 1080p60 / 10 Мбит/с" else if(useLoopback)"Все подсистемы · LOOPBACK" else "ADB USB · TCP"
         val busy=awaiting||StreamService.running||StreamService.cleaningUp
+        burst.isEnabled=!busy&&!SourceProbeService.running
         wifi.isEnabled=!busy;usb.isEnabled=!busy;loopback.isEnabled=!busy;pframeLocal.isEnabled=!busy;receiver.isEnabled=!busy;local.isEnabled=!busy
         start.isEnabled=!busy&&found.isNotEmpty()
         status.text=when { awaiting->"Ожидание разрешения Android…";StreamService.cleaningUp->"Сохранение отчёта…";useLoopback->if(found.isEmpty())"Встроенный приёмник освобождает ресурсы…" else "Встроенный приёмник готов · внешняя сеть не требуется";found.isEmpty()->"Поиск приёмника…";else->found.joinToString("\n"){it.name+" · "+if(useUsb)"USB" else it.ip} }
