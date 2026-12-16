@@ -798,3 +798,5 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 ## P3-FRAME-CONTROL-DISCOVERY-001 — WAITING_FOR_TEST (16.12.2026)
 
 - Явно согласованная изолированная проверка возможностей кодера после beta.325, без изменения рабочего тракта. Сначала read-only inventory Qualcomm AVC/HEVC в существующем Diagnostics, затем только при наличии документированного кандидата — отдельный A/B аппаратный тест размера AU. Не возвращать отменённые P-QP или frame-size feedback, не увеличивать очередь. Общие аппаратные шлюзы остаются открыты. Статус до CI и отчёта устройства WAITING_FOR_TEST.
+
+- CI 49726932684 FAIL at adapter generation, prior diagnostic tests PASS. Repair six stale anchors in existing prepare_sources.py; sequential replay of all 84 current anchors PASS; APK CI pending, no hardware verification.

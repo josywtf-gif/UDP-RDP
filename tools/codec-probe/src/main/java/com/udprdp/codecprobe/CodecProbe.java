@@ -84,7 +84,7 @@ final class CodecProbe {
                         } catch(RuntimeException e){log.accept("DESCRIPTOR_FAILED "+key+" "+e);}
                     }
                     log.accept("ENUMERATION_COMPLETE "+name+" "+mime);
-                } catch(RuntimeException e){log.accept("ENUMERATION_FAILED "+name+" "+mime+" "+e);}
+                } catch(java.io.IOException | RuntimeException e){log.accept("ENUMERATION_FAILED "+name+" "+mime+" "+e);}
                 finally{if(codec!=null)try{codec.release();}catch(RuntimeException e){log.accept("RELEASE_FAILED "+e);}}
             }
         }
