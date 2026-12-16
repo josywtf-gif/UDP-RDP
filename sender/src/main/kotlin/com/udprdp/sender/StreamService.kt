@@ -51,6 +51,7 @@ class StreamService:Service() {
     private var vendorLatencyRejected=false
     // Lifecycle owner only: remember a rejected experimental GOP for this session.
     private var onDemandGopRejected=false
+    private var ltrRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var firstSourceOutputGeneration=0
@@ -475,7 +476,7 @@ class StreamService:Service() {
                 if(!active.get())return@post
                 try {
                     options=i
-                    onDemandGopRejected=false
+                    onDemandGopRejected=false;ltrRejected=false
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true),
@@ -556,7 +557,7 @@ class StreamService:Service() {
         val i=options!!
         val choice=requireNotNull(selectedEncoder) { "Не согласована конфигурация кодера" }
         val info=choice.info
-        if(fallbackCodecName!=info.name){fallbackCodecName=info.name;asyncRejected=false;vendorLatencyRejected=false}
+        if(fallbackCodecName!=info.name){fallbackCodecName=info.name;asyncRejected=false;vendorLatencyRejected=false;ltrRejected=false}
         val (mime,width,height,fps)=choice.mode
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
         nativeTxStats="—"
@@ -641,9 +642,8 @@ class StreamService:Service() {
             ManualTuning.switchMode(i.getIntExtra("vendorLatencyMode",0))!=ManualTuning.OFF
         var vendorLatencyConfigured=false
         var failedWithVendor=false
-        var tryLtr=(peerLtr && fps==60 && minOf(width,height)==1080 &&
-            i.getStringExtra("transport") in listOf("native","native_smooth","tcp")) && mime=="video/avc" && Build.VERSION.SDK_INT>=31 &&
-            i.getBooleanExtra("noB",true) && info.name.startsWith("c2.qti.")
+        var tryLtr=!ltrRejected && Build.VERSION.SDK_INT>=31 &&
+            LtrRecovery.eligible(peerLtr,mime,i.getBooleanExtra("noB",true),i.getStringExtra("transport") ?: "native")
         var ltrConfigured=false
         var failedWithLtr=false
         val preserveVendor=EncoderFallbackPolicy.preserveVendor(info.canonicalName,mime,minOf(width,height),fps,sourceRefreshHz)
@@ -714,16 +714,16 @@ class StreamService:Service() {
                         format.setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
                         continue
                     }
+                    if(failedWithLtr){
+                        tryLtr=false;ltrRejected=true
+                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
+                        continue
+                    }
                     if(configuredKeyInterval==-1f) {
                         onDemandGopRejected=true
                         configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,true)
                         format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,configuredKeyInterval)
                         sessionReport?.noteEncoder("On-demand GOP configure failed; retry periodic IDR 10s: "+e.message,generation+1)
-                        continue
-                    }
-                    if(failedWithLtr){
-                        tryLtr=false
-                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
                         continue
                     }
                     sessionReport?.noteEncoder("Encoder configure rejected async=$async vendor=$vendor rate=$configuredOperatingRate: ${e.message}",generation+1)
@@ -1117,7 +1117,10 @@ class StreamService:Service() {
                             wantedW==sourceW && wantedH==sourceH &&
                             firstSourceOutputGeneration!=currentSpec.generation) {
                             startupRetried=true
-                            if(onDemandGop) {
+                            if(currentSpec.ltr) {
+                                ltrRejected=true
+                                sessionReport?.noteEncoder("Startup recovery: LTR produced no picture; retry same format with IDR",currentSpec.generation)
+                            } else if(onDemandGop) {
                                 onDemandGopRejected=true
                                 sessionReport?.noteEncoder("Startup recovery: on-demand GOP produced no picture; retry periodic IDR 10s",currentSpec.generation)
                             } else {

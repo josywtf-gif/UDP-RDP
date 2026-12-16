@@ -158,6 +158,16 @@ class LtrRecoveryTest {
         assertFalse(g.beginGap(nal(p2),1,220,100))
         assertTrue(g.canRecover())
     }
+    @Test fun admissionUsesNegotiatedAvcAndNoBNotResolutionFpsOrCodecName() {
+        for(transport in listOf("native","native_smooth","tcp")) {
+            assertTrue(LtrRecovery.eligible(true,"video/avc",true,transport))
+            assertFalse(LtrRecovery.eligible(false,"video/avc",true,transport))
+            assertFalse(LtrRecovery.eligible(true,"video/hevc",true,transport))
+            assertFalse(LtrRecovery.eligible(true,"video/avc",false,transport))
+        }
+        assertFalse(LtrRecovery.eligible(true,"video/avc",true,"legacy"))
+        assertFalse(LtrRecovery.eligible(true,"video/avc",true,"unknown"))
+    }
     @Test fun renewablePolicyIncludesAdbTcpWithoutChangingOtherTransports() {
         assertTrue(LtrRecovery.supportsRenewal("native",false))
         assertTrue(LtrRecovery.supportsRenewal("native_smooth",false))
