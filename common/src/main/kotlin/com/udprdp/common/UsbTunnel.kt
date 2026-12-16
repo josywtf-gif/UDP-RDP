@@ -55,18 +55,15 @@ object UsbTunnel {
         fun takePeakUs():Long=peak.getAndSet(-1)
         fun activeUs():Long { val start=sinceNs;return if(start!=0L)((System.nanoTime()-start)/1000L).coerceAtLeast(0) else -1 }
     }
-    /** Relay the already-read prefix and remaining bytes to EOF, unless the
-     * owning USB session/channel has been cancelled. Reuse the caller's scratch. */
-    fun relayVideo(input:InputStream,output:OutputStream,scratch:ByteArray,first:Int,
-                   timing:Timing,current:()->Boolean) {
-        var n=first
-        while(n>=0 && current()) {
-            if(n>0) {
-                timing.begin()
-                try { output.write(scratch,0,n) } finally { timing.end() }
-            }
+    /** Write each owned WRTE directly. A blocked dequeue can outlive its session. */
+    fun relayVideo(first:ByteArray,output:OutputStream,timing:Timing,
+                   current:()->Boolean,next:()->ByteArray?) {
+        var chunk=first
+        while(current()) {
+            timing.begin()
+            try { output.write(chunk,0,chunk.size) } finally { timing.end() }
             if(!current())return
-            n=input.read(scratch)
+            chunk=next() ?: return
         }
     }
     data class Message(val type: Int, val bytes: ByteArray)

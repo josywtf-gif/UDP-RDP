@@ -250,9 +250,8 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
         private fun video(s: AdbUsbHost.Stream) {
             fun current() = wanted(UsbTunnel.VIDEO) && !disconnecting &&
                 host?.alive==true && channels[UsbTunnel.VIDEO]===s
-            val b = ByteArray(64 * 1024)
-            val first = s.input.read(b)
-            if (first < 0 || !current()) return
+            val first = s.takeVideoChunk() ?: return
+            if (!current()) return
             // The sender only connects after the TV's decoder-ready ACK.
             // Publish the socket under the existing host lock so disconnect
             // cannot miss a local socket belonging to an obsolete channel.
@@ -265,10 +264,8 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
                     if(!current())return
                     UsbTunnel.prepare(local)
                     local.connect(InetSocketAddress(UsbTunnel.loopback, Wire.VIDEO), 500)
-                    // Peer CLSE may arrive while the final WRTE is still buffered.
-                    // Drain through InputStream EOF, not the ADB alive flag;
-                    // local session/host cancellation still wins.
-                    UsbTunnel.relayVideo(s.input,local.getOutputStream(),b,first,videoWriteTiming,::current)
+                    // A final WRTE may still be queued after peer CLSE.
+                    UsbTunnel.relayVideo(first,local.getOutputStream(),videoWriteTiming,::current,s::takeVideoChunk)
                 } finally { synchronized(hostLock) { if(videoLocal===local)videoLocal=null } }
             }
         }

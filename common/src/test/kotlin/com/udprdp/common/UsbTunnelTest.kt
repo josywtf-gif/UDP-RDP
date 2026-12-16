@@ -110,39 +110,64 @@ class UsbTunnelTest {
             }
         }
     }
-    @Test fun videoRelayDrainsBufferedTailAfterPeerClose() {
-        val scratch=ByteArray(4)
-        val data=byteArrayOf(1,2,3,4,5,6,7,8,9)
-        val input=ByteArrayInputStream(data)
-        val first=input.read(scratch)
-        // The channel may be closed at ADB level; its InputStream still
-        // exposes unread WRTE bytes. The local session remains current.
-        val out=ByteArrayOutputStream()
-        UsbTunnel.relayVideo(input,out,scratch,first,UsbTunnel.Timing()){true}
-        assertArrayEquals(data,out.toByteArray())
-        assertEquals(-1,input.read())
+    @Test fun videoRelayWritesOriginalWrteArraysAndDrainsTailAfterPeerClose() {
+        val chunks=listOf(byteArrayOf(1),ByteArray(64*1024){it.toByte()},byteArrayOf(2,3,4))
+        var sent=0
+        val out=object:OutputStream() {
+            override fun write(b:Int)=error("bulk write expected")
+            override fun write(b:ByteArray,off:Int,len:Int) {
+                assertSame(chunks[sent++],b)
+                assertEquals(0,off)
+                assertEquals(b.size,len)
+            }
+        }
+        // Peer CLSE does not invalidate the final queued WRTE. Only null is EOF.
+        var reads=0
+        UsbTunnel.relayVideo(chunks.first(),out,UsbTunnel.Timing(),{true}) {
+            assertEquals(++reads,sent)
+            chunks.getOrNull(reads)
+        }
+        assertEquals(chunks.size,sent)
+        assertEquals(chunks.size,reads)
     }
     @Test fun videoRelayDoesNotWritePrefixAfterLocalCancellation() {
-        val input=ByteArrayInputStream(byteArrayOf(1,2,3))
-        val scratch=ByteArray(2)
-        val first=input.read(scratch)
         val out=ByteArrayOutputStream()
-        UsbTunnel.relayVideo(input,out,scratch,first,UsbTunnel.Timing()){false}
+        UsbTunnel.relayVideo(byteArrayOf(1,2),out,UsbTunnel.Timing(),{false}) {
+            error("cancelled relay must not read")
+        }
         assertEquals(0,out.size())
-        assertEquals(1,input.available())
     }
     @Test fun videoRelayDoesNotWriteChunkReadAfterCancellation() {
         var current=true
-        val input=object:InputStream() {
-            override fun read():Int=error("bulk read expected")
-            override fun read(b:ByteArray,off:Int,len:Int):Int {
-                b[off]=9;current=false;return 1
+        val out=ByteArrayOutputStream()
+        UsbTunnel.relayVideo(byteArrayOf(1,2),out,UsbTunnel.Timing(),{current}) {
+            current=false
+            byteArrayOf(9)
+        }
+        assertArrayEquals(byteArrayOf(1,2),out.toByteArray())
+    }
+    @Test fun videoRelayStopsBeforeDequeuingAfterCancelledWrite() {
+        var current=true
+        val out=object:ByteArrayOutputStream() {
+            override fun write(b:ByteArray,off:Int,len:Int) {
+                super.write(b,off,len)
+                current=false
             }
         }
-        val scratch=byteArrayOf(1,2)
-        val out=ByteArrayOutputStream()
-        UsbTunnel.relayVideo(input,out,scratch,2,UsbTunnel.Timing()){current}
-        assertArrayEquals(byteArrayOf(1,2),out.toByteArray())
+        UsbTunnel.relayVideo(byteArrayOf(3,4),out,UsbTunnel.Timing(),{current}) {
+            error("cancelled relay must not acknowledge another WRTE")
+        }
+        assertArrayEquals(byteArrayOf(3,4),out.toByteArray())
+    }
+    @Test fun videoRelayPropagatesWriteFailureAndEndsTiming() {
+        val timing=UsbTunnel.Timing()
+        val out=object:OutputStream() {
+            override fun write(b:Int)=throw IOException("closed")
+        }
+        assertThrows(IOException::class.java) {
+            UsbTunnel.relayVideo(byteArrayOf(5),out,timing,{true}) { error("unexpected read") }
+        }
+        assertEquals(-1L,timing.activeUs())
     }
     @Test fun usbTimingReportsPeakAndResetsWithoutRetainingSamples() {
         val timing=UsbTunnel.Timing()
