@@ -8,10 +8,10 @@ import java.util.function.Consumer;
 final class SourceProbeCodec {
     static final class UnsupportedProfile extends Exception {UnsupportedProfile(String reason){super(reason);}}
     static MediaCodec create(SourceProbeProfile profile,int width,int height,int rate,int cap,MediaCodec.Callback callback,Handler h,Consumer<String> log) throws Exception {
-        return create(profile,width,height,rate,cap,callback,h,log,-2);
+        return create(profile,width,height,rate,cap,callback,h,log,null);
     }
-    static MediaCodec create(SourceProbeProfile profile,int width,int height,int rate,int cap,MediaCodec.Callback callback,Handler h,Consumer<String> log,int vbv) throws Exception {
-        final boolean vbvTest=vbv>=-1;
+    static MediaCodec create(SourceProbeProfile profile,int width,int height,int rate,int cap,MediaCodec.Callback callback,Handler h,Consumer<String> log,EncoderSweepPlan.Stage experiment) throws Exception {
+        final boolean vbvTest=experiment!=null;
         final int bitrate=vbvTest?10000000:profile.bitrate();
         String mime=profile.mime();
         MediaCodecInfo selected=null;
@@ -64,15 +64,24 @@ final class SourceProbeCodec {
         log.accept("VENDOR_HINT available="+vendorAvailable+" enabled="+vendorEnabled);
         if(vendorEnabled)f.setInteger(vendor,1);
         if(vbvTest){
-            final String key="vendor.qti-ext-enc-vbvdelay.value";
             final String count="vendor.qti-ext-enc-ltr-count.num-ltr-frames";
-            for(String required:new String[]{key,count,"vendor.qti-ext-enc-ltr.mark-frame","vendor.qti-ext-enc-ltr.use-frame","vendor.qti-ext-enc-info-ltr.ltr-use-mark"}){
+            for(String required:new String[]{count,"vendor.qti-ext-enc-ltr.mark-frame","vendor.qti-ext-enc-ltr.use-frame","vendor.qti-ext-enc-info-ltr.ltr-use-mark"}){
                 MediaCodec.ParameterDescriptor d=codec.getSupportedVendorParameters().contains(required)?codec.getParameterDescriptor(required):null;
                 if(d==null||d.getType()!=MediaFormat.TYPE_INTEGER)throw new UnsupportedProfile("Missing integer vendor parameter "+required);
             }
             f.setInteger(count,1);
-            if(vbv>=0)f.setInteger(key,vbv);
-            log.accept("VBV_REQUEST "+vbv+" (default=-1) LTR count=1; not proof of application");
+            if(!experiment.baseline()){
+                for(String required:new String[]{experiment.key,experiment.enableKey}){
+                    if(required==null)continue;
+                    MediaCodec.ParameterDescriptor d=codec.getSupportedVendorParameters().contains(required)?codec.getParameterDescriptor(required):null;
+                    if(d==null||d.getType()!=MediaFormat.TYPE_INTEGER)throw new UnsupportedProfile("Missing integer vendor parameter "+required);
+                }
+                if(!experiment.runtime){
+                    f.setInteger(experiment.key,experiment.value);
+                    if(experiment.enableKey!=null)f.setInteger(experiment.enableKey,1);
+                }
+            }
+            log.accept("SWEEP_REQUEST "+experiment.label+" key="+experiment.key+" value="+experiment.value+" enableKey="+experiment.enableKey+" route="+(experiment.runtime?"setParameters once before capture":"configure")+"; LTR count=1; firmware effect UNVERIFIED");
         }
         log.accept("ENC "+codec.getName()+" canonical="+codec.getCanonicalName()+" async="+async+" requested="+f);
 

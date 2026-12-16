@@ -808,3 +808,7 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 ## P3-VBV-SWEEP-002 — WAITING_FOR_TEST
 - Diagnostics-19 CI 49728274358 and production 49728274285 SUCCESS; report source-vbv10-1797399883521.txt completed 6/6, all values echoed in input format; no non-key AU >128 KiB, max 88549 B incl warmup, steady max 39203 B. Workload insufficient, efficacy NOT_DEMONSTRATED. User approved repeat with abrupt content transitions. Existing renderer, opt-in only VBV, same codec settings; compare both default and four variants, no production changes. CI/hardware pending.
+
+
+## P3-FRAME-SWEEP-003 — WAITING_FOR_TEST
+- Diagnostics-20 CI 49730180652/49730180709 PASS. Hardware source-vbv10-1797400692654.txt complete 6/6, reproducible non-key bursts 721526–723124B in every mode, VBV efficacy NOT_DEMONSTRATED. User approved replacing six-minute test by 40-minute multi-factor screening and clearing old reports. 18 individual candidates twice, four controls, no production settings. Candidate unsupported/rejected clearly skipped; other runtime errors stop. Scope report deletion to previous VBV/frame sweep files only, preserve unrelated/checkpoint/external reports. CI/device pending.

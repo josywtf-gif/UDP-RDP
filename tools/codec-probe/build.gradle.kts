@@ -12,8 +12,8 @@ android {
         applicationId = "com.udprdp.codecprobe"
         minSdk = 29
         targetSdk = 34
-        versionCode = 20
-        versionName = "Diagnostics-20"
+        versionCode = 21
+        versionName = "Diagnostics-21"
     }
     // CI signs the unsigned APK with the permanent release certificate and lineage.
     buildTypes { debug { signingConfig = null } }

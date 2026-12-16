@@ -9,7 +9,6 @@ import android.media.projection.*;
 import android.os.*;
 import android.view.*;
 import java.io.*;
-import java.util.Arrays;
 
 /** Opt-in, bounded foreground test. No network, decoder, audio or saved pixels. */
 public final class SourceProbeService extends Service {
@@ -32,11 +31,10 @@ public final class SourceProbeService extends Service {
     private int dpi;
     private int stage;
     private boolean vbvTest;
-    private static final int[] VBV_VALUES={-1,200,150,100,50,-1};
-    private int stageCount(){return vbvTest?VBV_VALUES.length:SourceProbeProfile.AUTO_COUNT;}
-    private int slotSeconds(){return vbvTest?60:SourceProbeProfile.durationSeconds(stage);}
+    private int stageCount(){return vbvTest?EncoderSweepPlan.count():SourceProbeProfile.AUTO_COUNT;}
+    private int slotSeconds(){return vbvTest?EncoderSweepPlan.SLOT_SECONDS:SourceProbeProfile.durationSeconds(stage);}
     private SourceProbeProfile stageProfile(){return vbvTest?SourceProbeProfile.P1080_16_9:SourceProbeProfile.autoStage(stage);}
-    private String stageLabel(){return vbvTest?(VBV_VALUES[stage]<0?"VBV-default":"VBV-"+VBV_VALUES[stage]):profile.id;}
+    private String stageLabel(){return vbvTest?EncoderSweepPlan.at(stage).label:profile.id;}
     private void beginScene(){if(vbvTest)SourceGameClock.beginLinked(stageOrigin,(stageCount()-stage)*60000L);else SourceGameClock.begin(stageOrigin,stage);}
     private long suiteStart,stageOrigin;
     private SharedPreferences checkpoint;
@@ -68,7 +66,7 @@ public final class SourceProbeService extends Service {
             PendingIntent stop=PendingIntent.getService(this,1,new Intent(this,SourceProbeService.class).setAction(STOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             PendingIntent open=PendingIntent.getActivity(this,2,new Intent(this,ProbeActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
             Notification n=new Notification.Builder(this,"source-probe").setSmallIcon(android.R.drawable.ic_menu_camera)
-                .setContentTitle(vbvTest?"UDP-RDP: VBV TEST":"UDP-RDP: тест задержки").setContentText("Только 60 Гц. Не сворачивайте приложение.")
+                .setContentTitle(vbvTest?"UDP-RDP: FRAME CONTROL":"UDP-RDP: тест задержки").setContentText("Только 60 Гц. Не сворачивайте приложение.")
                 .setOngoing(true).setContentIntent(open).addAction(new Notification.Action.Builder((android.graphics.drawable.Icon)null,"Остановить",stop).build()).build();
             startForeground(61,n,ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
             running=true;status="Подготовка "+profile.id;hud="Подготовка";
@@ -81,7 +79,7 @@ public final class SourceProbeService extends Service {
         try{
             File dir=new File(getFilesDir(),"source-reports");
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("report directory");
-            if(vbvTest){stage=0;reportName="source-vbv10-"+System.currentTimeMillis()+".txt";}
+            if(vbvTest){stage=0;reportName=EncoderSweepPlan.PREFIX+System.currentTimeMillis()+".txt";}
             else {
             checkpoint=getSharedPreferences("source-extreme60-v11",MODE_PRIVATE);
             stage=checkpoint.getInt("next",0);
@@ -98,11 +96,11 @@ public final class SourceProbeService extends Service {
             }
             profile=stageProfile();
             File report=new File(dir,reportName);
-            out=new PrintWriter(new BufferedWriter(new FileWriter(report,true)));
+            out=new PrintWriter(new BufferedWriter(new FileWriter(report,!vbvTest)));
             width=profile.width();height=profile.height();
             dpi=getResources().getDisplayMetrics().densityDpi;
             suiteStart=SystemClock.elapsedRealtime();
-            note("W05-DIAG-010 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile="+(vbvTest?"vbv10":"qualcomm60-extreme")+" duration="+(vbvTest?360:DURATION)+" size="+width+"x"+height+" dpi="+dpi);
+            note("W05-DIAG-010 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" profile="+(vbvTest?"frame-control40":"qualcomm60-extreme")+" duration="+(vbvTest?EncoderSweepPlan.seconds():DURATION)+" size="+width+"x"+height+" dpi="+dpi);
             note("SESSION_BEGIN epoch="+System.currentTimeMillis()+" resumeIndex="+(stage+1)+" report="+reportName+" bestCap="+bestCap+" bestRate="+bestRate);
             note("DEVICE build="+Build.FINGERPRINT+" hardware="+Build.HARDWARE+" soc="+(Build.VERSION.SDK_INT>=31?Build.SOC_MODEL:"unknown"));
             note("THERMAL_POLICY no cooling slots; stop at severe or higher, reported battery >=45 C or charge <=15%; "+(vbvTest?"new run starts at baseline":"restart unfinished stage"));
@@ -112,8 +110,11 @@ public final class SourceProbeService extends Service {
             projection=getSystemService(MediaProjectionManager.class).getMediaProjection(Activity.RESULT_OK,permission);
             if(projection==null)throw new IllegalStateException("MediaProjection unavailable");
             projection.registerCallback(projectionCallback,h);
-            note("AUTO_PLAN stages="+stageCount()+" slotSeconds="+SourceProbeProfile.SLOT_SECONDS+" warmupSeconds="+SourceProbeProfile.WARMUP_SECONDS+"; manual physical 60 Hz only; "+(vbvTest?"baseline at start/end":"control after three variants; final repeat CAP/rate candidates")+"; one projection/display per session");
-            if(vbvTest)note("VBV_PLAN requested="+Arrays.toString(VBV_VALUES)+" CBR10 1920x1080 60fps cap70 rate90 LTR1 GOP=-1; units/firmware effect UNVERIFIED; default means key omitted");
+            note("AUTO_PLAN stages="+stageCount()+" slotSeconds="+SourceProbeProfile.SLOT_SECONDS+" warmupSeconds="+SourceProbeProfile.WARMUP_SECONDS+"; manual physical 60 Hz only; "+(vbvTest?"four baseline stages, mirrored candidate order":"control after three variants; final repeat CAP/rate candidates")+"; one projection/display per session");
+            if(vbvTest){
+                note("FRAME_SWEEP_PLAN CBR10 1920x1080 60fps cap70 rate90 LTR1 GOP=-1; 18 candidates twice, four defaults; units/firmware effect UNVERIFIED; default means all experiment keys omitted; quality NOT_MEASURED");
+                for(int n=0;n<EncoderSweepPlan.count();n++)note("PLAN "+(n+1)+" "+EncoderSweepPlan.at(n).label);
+            }
             note("DISPLAY_POLICY manual 60 Hz only; never change settings; abort on any sampled mismatch; "+(vbvTest?"fresh series on next launch":"resume with fresh capture consent"));
             Display physical=getSystemService(DisplayManager.class).getDisplay(Display.DEFAULT_DISPLAY);
             if(physical!=null)for(Display.Mode m:physical.getSupportedModes())note("DISPLAY_MODE id="+m.getModeId()+" size="+m.getPhysicalWidth()+"x"+m.getPhysicalHeight()+" hz="+m.getRefreshRate());
@@ -127,6 +128,7 @@ public final class SourceProbeService extends Service {
             note("WORKLOAD game3d-v4-extreme GLES2 repeat60s native viewport; 56 vehicles, 44x46 rounded mesh, 2048 texture, twelve dynamic lights, blended particles; target 1571916 submitted triangles/frame vs 3163212 ULTRA; submitted frames, not physical presentation; cpuOneCorePct includes renderer; GPU utilization not measured");
             if(vbvTest)note("VBV_SCENE transitions-v2: 0-10 warmup, 10-20 static, 20-30 cut to city, 30-40 fast camera, 40-50 scene cuts at 40/45, 50-55 static, 55-60 cut to city; same texture/geometry; static capture may omit duplicates; phaseAtTick is interval end, not exact frame attribution");
             startStage();
+            if(vbvTest)EncoderSweepPlan.pruneOld(dir,report);
             h.postDelayed(tick,1000);
         }catch(Exception e){finish("FAILED "+e);}
     }
@@ -151,8 +153,15 @@ public final class SourceProbeService extends Service {
             }
             @Override public void onOutputFormatChanged(MediaCodec c,MediaFormat f){if(!done&&c==codec)note("OUTPUT "+f);}
             @Override public void onError(MediaCodec c,MediaCodec.CodecException e){if(!done&&c==codec)finish("FAILED codec "+e);}
-        },h,this::note,vbvTest?VBV_VALUES[stage]:-2);
+        },h,this::note,vbvTest?EncoderSweepPlan.at(stage):null);
         input=codec.createInputSurface();codec.start();codecStarted=true;
+        if(vbvTest&&EncoderSweepPlan.at(stage).runtime){
+            EncoderSweepPlan.Stage variant=EncoderSweepPlan.at(stage);
+            Bundle params=new Bundle();params.putInt(variant.key,variant.value);
+            if(variant.enableKey!=null)params.putInt(variant.enableKey,1);
+            codec.setParameters(params);
+            note("RUNTIME_REQUEST accepted by API "+variant.label+"; persistence/effect UNVERIFIED");
+        }
         note("INPUT "+codec.getInputFormat());
     }
     private void observe(MediaCodec c,int i,MediaCodec.BufferInfo b){
@@ -257,7 +266,7 @@ public final class SourceProbeService extends Service {
                 throw new IOException("Checkpoint write failed");
             if(!vbvTest)note("CHECKPOINT nextIndex="+(stage+2)+" bestCap="+bestCap+" bestRate="+bestRate);
             start=0;
-            if(++stage==stageCount()){finish("COMPLETE "+(vbvTest?"vbv10":"qualcomm60extreme")+" completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
+            if(++stage==stageCount()){finish("COMPLETE "+(vbvTest?"frame-control40":"qualcomm60extreme")+" completed="+completed+" unsupported="+unsupported+" failed="+failed);return;}
             display.setSurface(null);releaseConsumer();startStage();
         }
         long next=stageOrigin+((measuring||skipped)?slotSeconds():SourceProbeProfile.WARMUP_SECONDS)*1000L;
@@ -288,11 +297,11 @@ public final class SourceProbeService extends Service {
             note("ATTACHED suiteMs="+(stageOrigin-suiteStart)+" virtualHz="+display.getDisplay().getRefreshRate());
             if(profile==SourceProbeProfile.SYNC)h.post(poll);
         }catch(SourceProbeCodec.UnsupportedProfile e){
-            if((vbvTest&&VBV_VALUES[stage]<0)||profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
+            if((vbvTest&&EncoderSweepPlan.at(stage).baseline())||profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
             display.setSurface(null);releaseConsumer();skipped=true;start=0;unsupported++;note("UNSUPPORTED profile="+stageLabel()+" "+e.getMessage());
             stageOrigin=SystemClock.elapsedRealtime();beginScene();
         }catch(IllegalArgumentException|MediaCodec.CodecException e){
-            if((vbvTest&&VBV_VALUES[stage]<0)||profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
+            if((vbvTest&&EncoderSweepPlan.at(stage).baseline())||profile==SourceProbeProfile.REFERENCE||profile==SourceProbeProfile.CHECK_REF)throw e;
             display.setSurface(null);releaseConsumer();skipped=true;start=0;failed++;note("FAILED_START profile="+stageLabel()+" "+e);
             stageOrigin=SystemClock.elapsedRealtime();beginScene();
         }

@@ -33,6 +33,8 @@ jobs:
           java -cp /tmp/probe-test com.udprdp.codecprobe.LtrProbePlanTest
           javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/SourceProbeWindow.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeWindowTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceProbeWindowTest
+          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/EncoderSweepPlan.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/EncoderSweepPlanTest.java
+          java -cp /tmp/probe-test com.udprdp.codecprobe.EncoderSweepPlanTest
           javac -d /tmp/probe-test common/src/main/java/com/udprdp/codecprobe/SourceProbeProfile.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeProfileTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceProbeProfileTest
           javac -cp /tmp/probe-test -d /tmp/probe-test common/src/main/java/com/udprdp/codecprobe/SourceGameClock.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceGameClockTest.java

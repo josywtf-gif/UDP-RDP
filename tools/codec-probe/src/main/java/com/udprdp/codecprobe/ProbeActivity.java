@@ -57,7 +57,7 @@ public final class ProbeActivity extends Activity {
         load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
         save=new Button(this);save.setText("3. Сохранить отчёт и образцы ZIP");root.addView(save);
         source=new Button(this);source.setText("4. Qualcomm EXTREME — 60 Гц");root.addView(source);
-        sourceSave=new Button(this);sourceSave.setText("5. Сохранить TXT-отчёт");root.addView(sourceSave);
+        sourceSave=new Button(this);sourceSave.setText("5. Сохранить последний TXT-отчёт");root.addView(sourceSave);
         frameControl=new Button(this);frameControl.setText("6. Возможности управления кадром");root.addView(frameControl);
         frameControl.setOnClickListener(v->start(()->{
             StringBuilder result=new StringBuilder();
@@ -66,9 +66,9 @@ public final class ProbeActivity extends Activity {
             if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create report directory");
             File f=new File(dir,"frame-control-"+System.currentTimeMillis()+".txt");
             try(FileOutputStream out=new FileOutputStream(f)){out.write(result.toString().getBytes(StandardCharsets.UTF_8));}
-            append("Готово: нажмите 5 и выберите "+f.getName());
+            append("Готово: нажмите 5 для сохранения "+f.getName());
         }));
-        vbv=new Button(this);vbv.setText("7. Qualcomm VBV — 6 минут");root.addView(vbv);
+        vbv=new Button(this);vbv.setText("7. Qualcomm Frame Control — 40 минут");root.addView(vbv);
         vbv.setOnClickListener(v->chooseVbv());
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
@@ -181,12 +181,12 @@ public final class ProbeActivity extends Activity {
     private void updateGameHud(){
         if(vbvSelected){
             // Avoid changing captured HUD every second during static phases.
-            String text="QUALCOMM VBV · 6 минут\n"+(SourceProbeService.running?SourceProbeService.status:"Подготовка");
+            String text="QUALCOMM FRAME CONTROL · 40 минут\n"+(SourceProbeService.running?SourceProbeService.status:"Подготовка");
             if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
             return;
         }
-        long seconds=vbvSelected&&!SourceProbeService.running?360:(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
-        String text=String.format(Locale.ROOT,"%s  %02d:%02d\n%s\n%s",vbvSelected?"QUALCOMM VBV":"QUALCOMM EXTREME",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
+        long seconds=(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
+        String text=String.format(Locale.ROOT,"%s  %02d:%02d\n%s\n%s","QUALCOMM EXTREME",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
         if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
     }
     private void closeGame(){
@@ -201,8 +201,8 @@ public final class ProbeActivity extends Activity {
     @Override public void onBackPressed(){if(game!=null){stopGame();return;}super.onBackPressed();}
     private void chooseVbv(){
         if(worker!=null||sourceStarting||SourceProbeService.running)return;
-        new android.app.AlertDialog.Builder(this).setTitle("Qualcomm VBV — 6 минут")
-            .setMessage("60 Гц вручную, остановите UDP-RDP, заряд выше 15%. Шесть этапов по 60 секунд: штатный, 200, 150, 100, 50, штатный. Не сворачивайте приложение. Один TXT через кнопку 5.")
+        new android.app.AlertDialog.Builder(this).setTitle("Qualcomm Frame Control — 40 минут")
+            .setMessage("60 Гц вручную, остановите UDP-RDP, желательно заряд от 70%. 40 этапов по 60 секунд: VBV, Peak, Boost, Content, Initial P-QP, Frame QP; каждый дважды, четыре штатных прогона. При перегреве или заряде ≤15% остановка. Старые отчёты этой серии удаляются при старте нового теста. Не сворачивайте приложение. Один TXT через кнопку 5.")
             .setPositiveButton("Начать",(d,which)->{vbvSelected=true;requestSourceConsent();}).setNegativeButton("Отмена",null).show();
     }
     private void chooseSource(){
@@ -214,13 +214,10 @@ public final class ProbeActivity extends Activity {
             .setNegativeButton("Отмена",null).show();
     }
     private void chooseSourceReport(){
-        File dir=new File(getFilesDir(),"source-reports");File[] files=dir.listFiles(f->f.isFile()&&f.getName().endsWith(".txt"));
-        if(files==null||files.length==0){append("Нет отчётов захвата");return;}
-        java.util.Arrays.sort(files,(x,y)->Long.compare(y.lastModified(),x.lastModified()));
-        String[] names=new String[files.length];for(int i=0;i<files.length;i++)names[i]=files[i].getName();
-        new android.app.AlertDialog.Builder(this).setTitle("Выберите отчёт").setItems(names,(d,i)->{
-            sourceExport=files[i];pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,names[i]),EXPORT_SOURCE);
-        }).show();
+        File latest=EncoderSweepPlan.latestReport(new File(getFilesDir(),"source-reports"));
+        if(latest==null){append("Нет TXT-отчётов");return;}
+        sourceExport=latest;
+        pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,latest.getName()),EXPORT_SOURCE);
     }
     interface Task {void run() throws Exception;}
     private void start(Task task) {
@@ -240,7 +237,7 @@ public final class ProbeActivity extends Activity {
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("vbvTest",vbvSelected);
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append(vbvSelected?"VBV: 6 этапов, CBR10, физические 60 Гц.":"EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
+                append(vbvSelected?"Frame Control: 40 этапов, CBR10, физические 60 Гц.":"EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
             }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();
