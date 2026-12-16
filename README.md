@@ -6,6 +6,8 @@
 
 **UDP-RDP** — единое приложение для локальной трансляции экрана и игрового звука между Android-устройствами по Wi-Fi или ADB USB. Подходит для смартфонов, планшетов, Android TV и ТВ-приставок. Основной сценарий — игры на большом экране с минимальной задержкой. Интернет для самой трансляции не требуется.
 
+**Приоритетная платформа — Qualcomm Snapdragon.** Разработка, оптимизация и тестирование UDP-RDP в первую очередь ориентированы на аппаратные возможности Qualcomm для плавной игровой трансляции с минимальной задержкой. Устройства на MediaTek, Exynos, Tensor и других платформах также поддерживаются в пределах возможностей их аппаратных кодеков; доступность отдельных оптимизаций может отличаться.
+
 ### Два режима в одном приложении
 
 - **Отправка** — захват экрана и звука, поиск принимающего устройства, выбор качества и запуск трансляции.
@@ -84,6 +86,8 @@
 ## English
 
 **UDP-RDP** is a single application for local screen and game audio streaming between Android devices over Wi-Fi or ADB USB. It supports phones, tablets, Android TV and TV boxes, and is designed primarily for low-latency gaming on a larger screen. Internet access is not required for streaming itself.
+
+**Qualcomm Snapdragon is the primary target platform.** UDP-RDP development, optimization and testing prioritize Qualcomm hardware capabilities for smooth, low-latency game streaming. MediaTek, Exynos, Tensor and other platforms remain supported within their hardware codec capabilities; availability of individual optimizations may vary.
 
 ### Two roles in one application
 
