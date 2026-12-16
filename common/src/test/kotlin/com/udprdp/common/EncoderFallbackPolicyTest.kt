@@ -22,6 +22,20 @@ class EncoderFallbackPolicyTest {
             assertEquals(seconds,p.keyInterval(seconds,true),0f)
         }
     }
+    @Test fun pMin24ScopeCoversAllFixedProfilesAndExcludesUnverifiedCodecs() {
+        val p=EncoderFallbackPolicy
+        for(resolution in StreamResolution.entries)for(fps in StreamQualityPreset.streamFps) {
+            assertTrue("${resolution.name}/$fps",p.pMin24Eligible("c2.qti.avc.encoder","video/avc",fps,31,true))
+            assertTrue(p.pMin24Eligible("c2.qti.avc.encoder","video/avc",fps,37,true))
+            assertFalse(p.pMin24Eligible("c2.qti.avc.encoder","video/avc",fps,30,true))
+            assertFalse(p.pMin24Eligible("c2.qti.avc.encoder","video/avc",fps,37,false))
+            assertFalse(p.pMin24Eligible("c2.qti.hevc.encoder","video/hevc",fps,37,true))
+            assertFalse(p.pMin24Eligible("c2.mtk.avc.encoder","video/avc",fps,37,true))
+            assertFalse(p.pMin24Eligible("c2.android.avc.encoder","video/avc",fps,37,true))
+            assertFalse(p.pMin24Eligible("c2.qti.avc.encoder","video/hevc",fps,37,true))
+        }
+        assertFalse(p.pMin24Eligible("c2.qti.avc.encoder","video/avc",120,37,true))
+    }
     @Test fun measuredScopeOnly() {
         val p=EncoderFallbackPolicy
         assertTrue(p.preserveVendor("c2.qti.avc.encoder","video/avc",1080,60,60f))

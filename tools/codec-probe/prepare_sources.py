@@ -625,7 +625,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
     "a": "val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr) { detail ->",
-    "b": "val diagLtrMode=DiagnosticSuite.ltrReceipt.mode(currentSpec.generation)\n        val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr,role=1,streamGeneration=currentSpec.generation,diagMode=diagLtrMode) { detail ->",
+    "b": "val diagLtrMode=DiagnosticSuite.receiptMode(currentSpec.generation)\n        val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr,role=1,streamGeneration=currentSpec.generation,diagMode=diagLtrMode) { detail ->",
     "count": 1
   },
   {
@@ -637,7 +637,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
     "a": "LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),log=reportRemoteLtr)",
-    "b": "LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),role=2,streamGeneration=spec.generation,diagMode=DiagnosticSuite.ltrReceipt.mode(spec.generation),log=reportRemoteLtr)",
+    "b": "LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),role=2,streamGeneration=spec.generation,diagMode=DiagnosticSuite.receiptMode(spec.generation),log=reportRemoteLtr)",
     "count": 1
   },
   {
@@ -752,6 +752,12 @@ PATCHES = json.loads(r'''[
     "path": "common/src/main/kotlin/com/udprdp/common/AvcLtrHeaders.kt",
     "a": "package com.udprdp.common",
     "b": "package com.udprdp.codecprobe",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "        val pMin24Requested=EncoderFallbackPolicy.pMin24Eligible(info.canonicalName,mime,fps,Build.VERSION.SDK_INT,\n            format.containsKey(MediaFormat.KEY_BITRATE_MODE) && format.getInteger(MediaFormat.KEY_BITRATE_MODE)==MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)",
+    "b": "        val pMin24Requested=false // Preserve the established linked diagnostic A/B controls; source sweeps configure their own floor.",
     "count": 1
   }
 ]''')
