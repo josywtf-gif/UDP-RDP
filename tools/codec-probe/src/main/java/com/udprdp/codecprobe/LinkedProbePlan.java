@@ -52,9 +52,14 @@ final class LinkedProbePlan {
     static int pframeIndex(long elapsed){return (int)Math.min(PFRAME_COUNT,Math.max(0,elapsed)/PFRAME_SLOT_MS);}
     static final int OR_COUNT=6, OR_SLOT_MS=60000, OR_MS=OR_COUNT*OR_SLOT_MS;
     private static final int[] OR_ORDER={90,60,60,90,90,60};
-    private static final boolean[] LTR_ORDER={false,true,true,false,false,true};
-    static boolean multiLtr(int index){return LTR_ORDER[index];}
-    static Stage ltrStage(int index){return pframeStage(90,multiLtr(index)?"LTR_SERIES":"IDR_BASE");}
+    // Three balanced passes: native gap proof only, then one encoder parameter at a time.
+    static final int LTR_COUNT=12, LTR_MS=LTR_COUNT*OR_SLOT_MS;
+    private static final int[] LTR_ORDER={0,1,2,3,3,2,1,0,1,3,0,2};
+    private static final String[] LTR_LABELS={"LTR_BASE","LTR_FAST","LTR_FAST_CAM2","LTR_FAST_CAM3"};
+    static boolean multiLtr(int index){return index>=0&&index<LTR_COUNT;}
+    static boolean fastLtr(int index){return LTR_ORDER[index]!=0;}
+    static int camValue(int index){int mode=LTR_ORDER[index];return mode>=2?mode:-1;}
+    static Stage ltrStage(int index){return pframeStage(90,LTR_LABELS[LTR_ORDER[index]]);}
     static boolean exactSeries(int generation,int before,int after,int count,long resetAt,int rxGeneration,int previous,int successor,int lost,long now){
         return generation==rxGeneration && previous==before && successor==after && lost==count &&
             count>=2 && count<=9 && after-before==count+1 && now>=resetAt && now-resetAt<120;

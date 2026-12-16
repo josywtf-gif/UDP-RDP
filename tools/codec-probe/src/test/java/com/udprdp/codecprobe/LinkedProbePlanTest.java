@@ -32,10 +32,18 @@ public final class LinkedProbePlanTest {
             check(LinkedProbePlan.orNext(i,0)==i&&LinkedProbePlan.orNext(i,59999)==i&&LinkedProbePlan.orNext(i,60000)==i+1);
             check(LinkedProbePlan.orElapsed(i,-1)==i*60000L&&LinkedProbePlan.orElapsed(i,65000)==(i+1)*60000L);
         }
-        boolean[] multi={false,true,true,false,false,true};
-        for(int i=0;i<6;i++){
-            check(LinkedProbePlan.multiLtr(i)==multi[i]&&LinkedProbePlan.ltrStage(i).rate==90);
-            check(LinkedProbePlan.ltrStage(i).id.equals(multi[i]?"LTR_SERIES":"IDR_BASE"));
+        check(LinkedProbePlan.LTR_COUNT==12&&LinkedProbePlan.LTR_MS==720000);
+        String[] labels={"LTR_BASE","LTR_FAST","LTR_FAST_CAM2","LTR_FAST_CAM3"};
+        int[] order={0,1,2,3,3,2,1,0,1,3,0,2};
+        for(int pass=0;pass<3;pass++){
+            boolean[] seen=new boolean[4];
+            for(int j=0;j<4;j++){
+                int i=pass*4+j,mode=order[i];check(!seen[mode]);seen[mode]=true;
+                LinkedProbePlan.Stage s=LinkedProbePlan.ltrStage(i);
+                check(LinkedProbePlan.multiLtr(i)&&s.rate==90&&s.cap==70&&s.mbps==10&&s.cbr&&s.idr==-1);
+                check(s.id.equals(labels[mode])&&LinkedProbePlan.fastLtr(i)==(mode!=0));
+                check(LinkedProbePlan.camValue(i)==(mode>=2?mode:-1));
+            }
         }
         check(LinkedProbePlan.exactSeries(2,100,109,8,1000,2,100,109,8,1119));
         check(!LinkedProbePlan.exactSeries(2,100,109,8,1000,2,100,109,8,1120));

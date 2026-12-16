@@ -4,6 +4,7 @@
 #include "fec.hpp"
 #ifdef UDPRDP_DIAGNOSTIC
 #include "diagnostic_impairment.hpp"
+#include <mutex>
 #endif
 #include <jni.h>
 #include <sys/socket.h>
@@ -33,6 +34,18 @@ using namespace std::chrono_literals;
 #ifdef UDPRDP_DIAGNOSTIC
 std::atomic<int> diagMode{0};
 std::atomic<int> diagPframeMode{-1};
+struct DiagLocalSeries {
+    uint32_t token=0,before=0,after=0;
+    int count=0;
+    Clock::time_point deadline{};
+};
+std::mutex diagSeriesMutex;
+DiagLocalSeries diagSeries;
+bool hasExactLocalSeries(uint32_t token,uint32_t previous,uint32_t expected,uint32_t successor,Clock::time_point now){
+    std::lock_guard<std::mutex> lock(diagSeriesMutex);
+    return now<diagSeries.deadline&&diag_impairment::exactLocalSeries(diagSeries.token,diagSeries.before,
+        diagSeries.after,diagSeries.count,token,previous,expected,successor);
+}
 // Thread-local last large AU trace, read immediately by the existing TX owner.
 thread_local std::array<int64_t,21> diagPframeTrace{};
 struct PframeTrace {
@@ -930,6 +943,23 @@ struct Engine {
                 return nextFrame(allowSkip,queuedDatagrams);
             }
         }
+#ifdef UDPRDP_DIAGNOSTIC
+        // Only a loopback TX-published exact discard may bypass the missing-ID
+        // wait. Preserve complete predecessors and never skip a partial assembly.
+        if(allowSkip && it==pending.end() && best!=pending.end() && best->second->complete() &&
+           !(best->second->flags&(KEY|CONFIG|DISCONTINUITY)) && lastDeliveredPts &&
+           hasExactLocalSeries(token,lastDeliveredId,expected,best->first,now)){
+            const auto* raw=reinterpret_cast<const uint8_t*>(best->second->data.data());
+            if(crc32(raw,best->second->total)==best->second->crc){
+                best->second->verifiedFrame=std::make_unique<Frame>(best->second->finish(std::move(rxScratch)));
+                const uint32_t next=best->first;
+                const int skipped=delta(next,expected);
+                rememberSkip(expected,skipped);losses+=skipped;missingSkipped+=skipped;
+                expected=next;gap={};memoryPressure=false;
+                return nextFrame(allowSkip,queuedDatagrams);
+            }
+        }
+#endif
         // On a measured high-cadence stream, several complete successors
         // with no progress at the hole indicate a growing latency backlog.
         // Leave the normal long recovery window intact for sparse/video and
@@ -1094,6 +1124,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairmen
 }
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_setPframeMode(JNIEnv*,jclass,jint mode){
     diagPframeMode.store(std::clamp<int>(mode,-1,5),std::memory_order_relaxed);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_publishLocalSeries(JNIEnv*,jclass,jint token,jint before,jint after,jint count,jint ttlMs){
+    std::lock_guard<std::mutex> lock(diagSeriesMutex);
+    diagSeries={uint32_t(token),uint32_t(before),uint32_t(after),int(count),Clock::now()+std::chrono::milliseconds(std::clamp<int>(ttlMs,0,120))};
+}
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_clearLocalSeries(JNIEnv*,jclass){
+    std::lock_guard<std::mutex> lock(diagSeriesMutex);diagSeries={};
 }
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_takePframeTrace(JNIEnv* env,jclass){
     jlongArray out=env->NewLongArray(diagPframeTrace.size());
