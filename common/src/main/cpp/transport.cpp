@@ -115,11 +115,14 @@ int pacingFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,i
     return int(std::clamp<int64_t>(cadenceUs-2000,14000,16000));
 }
 // Same threshold as the existing large-delta recovery budget.
-int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps){
+int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps,int64_t cadenceUs=0,int normal10MbpsTarget=0){
     if(key||gentle)return 0;
     const bool large=bytes>=LARGE_DELTA_BYTES;
     const int requested=large?largeMbps:normalMbps;
     if(requested>=12&&requested<=120)return requested;
+    // WIFI-PACING-25-001: lower only the ordinary fast 60-fps 10-Mbps target.
+    // Preserve AUTO deadline floors, manual overrides and large-AU handling.
+    if(!large&&bitrate==10000000&&cadenceUs>=14000&&cadenceUs<=20000&&normal10MbpsTarget>0)return normal10MbpsTarget;
     return large&&bitrate>0&&bitrate<=16000000?std::clamp(bitrate/1000000*5,12,60):0;
 }
 // Reuse wake compensation for queued ordinary AUTO deltas only on clean
@@ -247,9 +250,10 @@ struct NativeFpsTuning {
     int gentleKeyMs,gentleDeltaMs,keySpanMinUs,keySpanMaxUs;
     int missingWaitMs,deltaWaitMs,keyWaitMs;
     bool preflightGentleLarge;
+    int normal10MbpsTarget;
 };
-constexpr NativeFpsTuning NATIVE_30{18,8,27000,23000,16,10,25000,50000,50,65,120,false};
-constexpr NativeFpsTuning NATIVE_60{18,8,27000,23000,16,10,25000,50000,50,65,120,true};
+constexpr NativeFpsTuning NATIVE_30{18,8,27000,23000,16,10,25000,50000,50,65,120,false,0};
+constexpr NativeFpsTuning NATIVE_60{18,8,27000,23000,16,10,25000,50000,50,65,120,true,25};
 constexpr const NativeFpsTuning& nativeFpsTuning(int fps){return fps==30?NATIVE_30:NATIVE_60;}
 struct Engine {
     explicit Engine(int fps=60):fpsTuning(nativeFpsTuning(fps)){}
@@ -573,7 +577,7 @@ struct Engine {
         const int64_t pressureCap=key?140000000:100000000;
         const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         const bool capped=gentle && !(largeKey && !smooth && !adaptiveSmooth && !pressure && !slowCadence);
-        const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
+        const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps,cadenceUs,fpsTuning.normal10MbpsTarget);
         int floorUs=pacingFloorUs(key,capped,n,bitrate,
             n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
         const bool budgetedLarge=!key&&n>=LARGE_DELTA_BYTES&&budgetUs>0;

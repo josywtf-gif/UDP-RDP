@@ -723,6 +723,26 @@ int main(){
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
     partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
+    // WIFI-PACING-25-001: isolate ordinary 60-fps AUTO 10-Mbps pacing.
+    {const auto target=[](bool key,bool gentle,size_t n,int bitrate,int normal,int large,int64_t cadence,int fps){
+         return deltaPacingTargetMbps(key,gentle,n,bitrate,normal,large,cadence,nativeFpsTuning(fps).normal10MbpsTarget);
+     };
+     assert(target(false,false,20*1024,10000000,0,0,16667,60)==25);
+     assert(target(false,false,20*1024,10000000,0,0,16667,30)==0);
+     assert(target(false,false,20*1024,10000000,0,0,33333,60)==0);
+     assert(target(false,false,20*1024,10000000,0,0,21000,60)==0);
+     assert(target(false,false,20*1024,8000000,0,0,16667,60)==0);
+     assert(target(false,false,20*1024,12000000,0,0,16667,60)==0);
+     assert(target(false,false,20*1024,10000000,35,0,16667,60)==35);
+     assert(target(false,false,LARGE_DELTA_BYTES,10000000,0,0,16667,60)==50);
+     assert(target(true,false,20*1024,10000000,0,0,16667,60)==0);
+     assert(target(false,true,20*1024,10000000,0,0,16667,60)==0);
+     const int t=target(false,false,20*1024,10000000,0,0,16667,60);
+     const int floor=pacingFloorUs(false,false,20*1024,10000000,0,45000,16667);
+     assert(floor==14667);
+     assert(boundedPacingRate(40000000,200000,10000000,false,false,t,floor)==25000000);
+     assert(boundedPacingRate(80000000,600000,10000000,false,false,t,floor)==40908161);
+    }
     // Independent fast-path normal/large delta targets.
     assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES-1,10000000,0,0)==0);
     assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES,10000000,0,0)==50);

@@ -2,6 +2,12 @@
 
 Согласовано 03.12.2026. Сначала Wi-Fi, потом ADB USB. Правила и шлюз приёмки: [rule.md](rule.md). История и откаты: [changelog.md](changelog.md).
 
+## Текущая приоритетная задача WIFI-PACING-25-001 — WAITING_FOR_CI (16.12.2026)
+
+- Явно согласованный P0: изолированный A/B 30→25 Мбит/с для обычных P-кадров (<128 КиБ), AUTO, native Wi-Fi, профиль 60 FPS, фактическая cadence 14–20 мс, целевой bitrate 10 Мбит/с. Не менять ручные цели, floor/deadline, large AU, gentle/pressure, 30 FPS, FEC, кодер, Frame Pacer, USB и очереди. Native не получает resolution/CBR flag: область включает любой такой 60 FPS/10 Mbps поток, а не только 1080p AVC CBR. Это эксперимент, не доказанное исправление.
+- База beta.347 `368c0376a8fe61287632e1414aed84fc0b9f58a6`, production CI 49880310967 SUCCESS. Логи 22:35 AF41 и 22:41 USB, предыдущие LAN/точка доступа: сокет блокируется на маршруте через две стены, USB без потерь; прямой тест у роутера/Ethernet невозможен по словам пользователя. Предыдущий LTR шаг проверен частично, не объявляется PASS; пользователь отдельно согласовал P0. 
+- Проверить CI и одинаковые APK, Wi-Fi 1080p60 CBR10 AF41 OFF, 15–20 минут в той же игре через прежний роутер; actual pacing 25, сравнить blocked/мин, sendErrors, потери, IDR/LTR, max queue/send, payload Mbps, FPS, задержку, звук, переподключение. Deadline floor вправе поднять скорость выше 25. USB smoke test. Не начинать P1 до решения по P0. При регрессии revert WIFI-PACING-25-001.
+
 ## Текущая приоритетная задача WIFI-LTR-CONTROL-001 — WAITING_FOR_CI (16.12.2026)
 
 - Явно согласованный пользователем локальный шаг на beta.346 `6f7dfdf36902b17745eaccf78f2f36327bb46572`: убрать UI handler только для срочных LTR Request/ACK native Wi-Fi; существующий reply worker и control thread, точная привязка сессии/поколения/декодера/сокета/peer, прежний 120 мс deadline и подтверждение опоры. USB, IDR, P_MIN24, Frame Pacer, transport и остальные механизмы без изменений.
