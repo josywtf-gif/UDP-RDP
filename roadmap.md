@@ -812,3 +812,7 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 ## P3-FRAME-SWEEP-003 — WAITING_FOR_TEST
 - Diagnostics-20 CI 49730180652/49730180709 PASS. Hardware source-vbv10-1797400692654.txt complete 6/6, reproducible non-key bursts 721526–723124B in every mode, VBV efficacy NOT_DEMONSTRATED. User approved replacing six-minute test by 40-minute multi-factor screening and clearing old reports. 18 individual candidates twice, four controls, no production settings. Candidate unsupported/rejected clearly skipped; other runtime errors stop. Scope report deletion to previous VBV/frame sweep files only, preserve unrelated/checkpoint/external reports. CI/device pending.
+
+
+## P3-FRAME-CAPS-RANGES-001 — WAITING_FOR_TEST (16.12.2026)
+- User-approved isolated follow-up to completed 40-slot source screening; no effective hard frame-size limit demonstrated. Existing button 6 already lists names/types on Qualcomm AVC/HEVC. Extend only this path with documented Qualcomm static range query, export existing TXT via button 5. No production settings, CAP/rate/LTR, transport, or additional workers. Accept P0 names/types from earlier hardware report; P1 remains open until returned JSON is inspected for actual limit/range candidates. CI and on-device result required; no A/B or production change until a documented candidate exists.
