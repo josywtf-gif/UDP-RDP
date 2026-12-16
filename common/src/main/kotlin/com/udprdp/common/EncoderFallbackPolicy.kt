@@ -6,8 +6,9 @@ package com.udprdp.common
 object EncoderFallbackPolicy {
     enum class Step { REDUCE_RATE_QP, SYNC, WITHOUT_VENDOR, REDUCE_FORMAT, FAIL }
 
-    // Append only: existing persisted spinner indices and preset defaults stay valid.
+    // Append only: preserve persisted spinner indices. Default is on demand.
     private val keyIntervals=listOf(.5f,1f,2f,5f,10f,20f,30f,60f,-1f)
+    const val DEFAULT_KEY_INTERVAL_SELECTION=8
     fun keyIntervalForSelection(index:Int):Float=keyIntervals.getOrElse(index){10f}
     fun keyInterval(requested:Float,rejected:Boolean):Float =
         if(requested==-1f && rejected)10f else requested

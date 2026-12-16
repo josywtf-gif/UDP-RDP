@@ -608,7 +608,7 @@ class StreamService:Service() {
         var trySourceRate=reason=="negotiated_fixed" && !wantsHeadroom && manualRate==0
         val sourceRefreshHz=runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()
         var requestedEncoderCap=choice.mode.encoderMaxFps
-        val requestedKeyInterval=i.getFloatExtra("key",10f)
+        val requestedKeyInterval=i.getFloatExtra("key",EncoderFallbackPolicy.keyIntervalForSelection(EncoderFallbackPolicy.DEFAULT_KEY_INTERVAL_SELECTION))
         var configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,onDemandGopRejected)
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
