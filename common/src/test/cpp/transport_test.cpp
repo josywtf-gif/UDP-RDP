@@ -539,6 +539,41 @@ static void largeDeltaBudgetRoundTrip(){
     assert(tx.txNormalDeltaMaxMbps>=70&&tx.txNormalDeltaMaxMbps<=80);
     reader.join();assert(frames.size()==4&&frames[1].data==large&&frames[2].data==small&&frames[3].data==queued&&rx.losses==0);
 }
+#ifdef UDPRDP_DIAGNOSTIC
+static void pframeDiagnosticRoundTrip(){
+    assert(pframeExperiment(3,false,false,false,false,128*1024,10000000,true)==3);
+    assert(pframeExperiment(3,true,false,false,false,128*1024,10000000,true)==-1);
+    assert(pframeExperiment(3,false,true,false,false,128*1024,10000000,true)==-1);
+    assert(pframeExperiment(3,false,false,true,false,128*1024,10000000,true)==-1);
+    assert(pframeExperiment(3,false,false,false,true,128*1024,10000000,true)==-1);
+    assert(pframeExperiment(3,false,false,false,false,128*1024-1,10000000,true)==-1);
+    assert(pframeExperiment(3,false,false,false,false,128*1024,12000000,true)==-1);
+    assert(pframeExperiment(3,false,false,false,false,128*1024,10000000,false)==-1);
+    for(int mode=0;mode<6;mode++){
+        Engine rx(60),tx(60);rx.receiver=true;rx.token=tx.token=123;
+        auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+        a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);rx.peerLen=sizeof(*a);
+        assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
+        assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+        tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+        assert(tx.init());
+        std::vector<uint8_t> large(200000,42),key(4096,17);
+        std::vector<Frame> frames;
+        std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<3)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
+        diagPframeMode.store(mode);
+        assert(tx.sendFrame(1,KEY,1000000,0,key.data(),key.size(),10000000,3,false));
+        assert(tx.sendFrame(2,0,1016667,0,large.data(),large.size(),10000000,3,false,90000));
+        assert(diagPframeTrace[0]==mode&&diagPframeTrace[1]==int64_t(large.size()));
+        assert(diagPframeTrace[17]==2&&diagPframeTrace[19]==1&&diagPframeTrace[14]*8==diagPframeTrace[2]);
+        assert(diagPframeTrace[15]==(mode==5?2:3));
+        assert(diagPframeTrace[16]==(mode==1?2:mode==2?8:4));
+        assert(tx.sendFrame(3,0,1033334,0,large.data(),large.size(),10000000,3,true,90000));
+        assert(diagPframeTrace[19]==0&&diagPframeTrace[15]==3&&diagPframeTrace[16]==4&&diagPframeTrace[17]==2);
+        reader.join();assert(frames.size()==3&&frames[1].data==large&&frames[2].data==large&&rx.losses==0);
+    }
+    diagPframeMode.store(-1);
+}
+#endif
 static void adaptiveLargeDeltaPreflight(){
     // beta.306: 786038 bytes, 3 parity shards, 89328 us remaining budget.
     // The existing gentle 80 Mbps ceiling cannot carry even the ideal wire
@@ -712,6 +747,9 @@ int main(){
     tcpFailureDiagnostics();tcpBackpressureSnapshot();tcpPartialAssemblyDeadline();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
+#ifdef UDPRDP_DIAGNOSTIC
+    pframeDiagnosticRoundTrip();
+#endif
     adaptiveLargeDeltaPreflight();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
     explicitDiscontinuityResumesWithoutWaitingForOldReferences();

@@ -16,6 +16,14 @@ public final class LinkedProbePlanTest {
         for(int i:new int[]{23,27,31,35,38,39})check(LinkedProbePlan.at(i).id.equals("REF_AVC1080_60_12")&&LinkedProbePlan.at(i).cap==0&&LinkedProbePlan.at(i).vendor);
         for(int i=40;i<44;i++)check(LinkedProbePlan.impairment(i)==i-39&&!LinkedProbePlan.tcp(i));
         check(LinkedProbePlan.tcp(44)&&LinkedProbePlan.impairment(44)==0&&LinkedProbePlan.at(45).id.equals("REF_AVC1080_60_12"));
+        check(LinkedProbePlan.PFRAME_MS==1800000&&LinkedProbePlan.PFRAME_COUNT==30);
+        check(LinkedProbePlan.pframeIndex(59999)==0&&LinkedProbePlan.pframeIndex(60000)==1&&LinkedProbePlan.pframeIndex(1800000)==30);
+        for(int pass=0;pass<5;pass++){
+            boolean[] seen=new boolean[6];
+            for(int i=0;i<6;i++){int mode=LinkedProbePlan.pframeMode(pass*6+i);check(mode>=0&&mode<6&&!seen[mode]);seen[mode]=true;}
+        }
+        LinkedProbePlan.Stage p=LinkedProbePlan.pframeStage();
+        check(p.mime.equals(LinkedProbePlan.AVC)&&p.edge==1080&&p.fps==60&&p.mbps==10&&p.idr==-1&&p.cbr&&p.cap==70&&p.rate==90);
         System.out.println("LinkedProbePlanTest PASS");
     }
 }

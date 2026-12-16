@@ -20,6 +20,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+          cache-read-only: false
       - name: Test diagnostic bitstream evidence
         run: |
           mkdir -p /tmp/probe-test
@@ -27,21 +28,29 @@ jobs:
           /tmp/probe-test/diagnostic_impairment_test
           g++ -DUDPRDP_DIAGNOSTIC=1 -std=c++17 -O2 -Wall -Wextra -Werror=return-type -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" common/src/test/cpp/transport_test.cpp -o /tmp/probe-test/diagnostic_transport_test
           /tmp/probe-test/diagnostic_transport_test
-          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LayerEvidence.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LayerEvidenceTest.java
+          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LayerEvidence.java \
+            tools/codec-probe/src/test/java/com/udprdp/codecprobe/LayerEvidenceTest.java \
+            tools/codec-probe/src/main/java/com/udprdp/codecprobe/LtrProbePlan.java \
+            tools/codec-probe/src/test/java/com/udprdp/codecprobe/LtrProbePlanTest.java \
+            tools/codec-probe/src/main/java/com/udprdp/codecprobe/SourceProbeWindow.java \
+            tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeWindowTest.java \
+            tools/codec-probe/src/main/java/com/udprdp/codecprobe/EncoderSweepPlan.java \
+            tools/codec-probe/src/test/java/com/udprdp/codecprobe/EncoderSweepPlanTest.java \
+            common/src/main/java/com/udprdp/codecprobe/SourceProbeProfile.java \
+            tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeProfileTest.java \
+            common/src/main/java/com/udprdp/codecprobe/SourceGameClock.java \
+            tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceGameClockTest.java \
+            tools/codec-probe/src/main/java/com/udprdp/codecprobe/LinkedProbePlan.java \
+            tools/codec-probe/src/test/java/com/udprdp/codecprobe/LinkedProbePlanTest.java \
+            tools/codec-probe/src/main/java/com/udprdp/codecprobe/LoopbackAddress.java \
+            tools/codec-probe/src/test/java/com/udprdp/codecprobe/LoopbackAddressTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.LayerEvidenceTest
-          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LtrProbePlan.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LtrProbePlanTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.LtrProbePlanTest
-          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/SourceProbeWindow.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeWindowTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceProbeWindowTest
-          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/EncoderSweepPlan.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/EncoderSweepPlanTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.EncoderSweepPlanTest
-          javac -d /tmp/probe-test common/src/main/java/com/udprdp/codecprobe/SourceProbeProfile.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceProbeProfileTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceProbeProfileTest
-          javac -cp /tmp/probe-test -d /tmp/probe-test common/src/main/java/com/udprdp/codecprobe/SourceGameClock.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/SourceGameClockTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.SourceGameClockTest
-          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LinkedProbePlan.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LinkedProbePlanTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.LinkedProbePlanTest
-          javac -d /tmp/probe-test tools/codec-probe/src/main/java/com/udprdp/codecprobe/LoopbackAddress.java tools/codec-probe/src/test/java/com/udprdp/codecprobe/LoopbackAddressTest.java
           java -cp /tmp/probe-test com.udprdp.codecprobe.LoopbackAddressTest
       - name: Build separate diagnostic APK
         run: |
@@ -50,8 +59,13 @@ jobs:
             SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -1)"
           fi
           test -x "$SDKMANAGER"
+          missing=()
+          for pkg in "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"; do
+            dir="${ANDROID_HOME}/${pkg/;/\/}"
+            if [ ! -f "$dir/source.properties" ]; then missing+=("$pkg"); fi
+          done
           for attempt in 1 2 3; do
-            if "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"; then
+            if [ "${#missing[@]}" -eq 0 ] || "$SDKMANAGER" "${missing[@]}"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -61,7 +75,7 @@ jobs:
             echo "::warning::Android SDK installation failed; retrying (attempt $attempt)"
             sleep 10
           done
-          gradle -PcodecProbe=true :common:testDebugUnitTest :tools:codec-probe:assembleDebug --no-daemon
+          gradle -PcodecProbe=true :common:testDebugUnitTest :tools:codec-probe:assembleDebug --no-daemon --build-cache --parallel
       - name: Sign and verify diagnostic APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}

@@ -43,6 +43,14 @@ final class LinkedProbePlan {
         normal("RTP_REORDER_BATCH",AVC,1080,60,12,10),normal("RTP_RX_STALL",AVC,1080,60,12,10),
         normal("TCP_LOCAL",AVC,1080,60,12,10),ref()
     };
+    static final int PFRAME_COUNT=30, PFRAME_SLOT_MS=60000, PFRAME_MS=PFRAME_COUNT*PFRAME_SLOT_MS;
+    // Five balanced passes. Every mode sees the same one-minute cut scene.
+    private static final int[][] PFRAME_ORDERS={{0,1,2,3,4,5},{5,4,3,2,1,0},{2,5,0,4,1,3},{3,0,4,1,5,2},{1,4,2,5,3,0}};
+    private static final String[] PFRAME_LABELS={"AUTO","BATCH2","BATCH8","DEADLINE_RATE","STRICT_WAKE","FEC2_CLEAN"};
+    static int pframeMode(int index){return PFRAME_ORDERS[index/6][index%6];}
+    static String pframeName(int index){return PFRAME_LABELS[pframeMode(index)];}
+    static int pframeIndex(long elapsed){return (int)Math.min(PFRAME_COUNT,Math.max(0,elapsed)/PFRAME_SLOT_MS);}
+    static Stage pframeStage(){return new Stage("PFRAME",AVC,1080,60,10,-1,true,false,true,true,true,true,false,70,90,true,true,true,true,true);}
     static final int EXTERNAL_COUNT=20, COUNT=PLAN.length,TOTAL_MS=COUNT*LOCAL_SLOT_MS+ISOLATION_MS;
     static int count(boolean local){return local?COUNT:EXTERNAL_COUNT;}
     static int slotMs(boolean local){return local?LOCAL_SLOT_MS:SLOT_MS;}
