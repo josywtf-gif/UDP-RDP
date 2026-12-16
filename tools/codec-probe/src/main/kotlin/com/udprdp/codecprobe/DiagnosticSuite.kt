@@ -10,7 +10,8 @@ internal object DiagnosticSuite {
     val orAb get()=pframe&&local
     val COUNT get()=if(orAb)LinkedProbePlan.OR_COUNT else if(pframe)LinkedProbePlan.PFRAME_COUNT else LinkedProbePlan.count(local)
     val TOTAL_MS get()=if(orAb)LinkedProbePlan.OR_MS else if(pframe)LinkedProbePlan.PFRAME_MS else LinkedProbePlan.linkedMs(local)
-    fun stage(index:Int)=if(orAb)LinkedProbePlan.orStage(index) else if(pframe)LinkedProbePlan.pframeStage() else LinkedProbePlan.at(index)
+    private fun stage(index:Int)=if(orAb)LinkedProbePlan.orStage(index) else if(pframe)LinkedProbePlan.pframeStage() else LinkedProbePlan.at(index)
+    fun operatingRate(index:Int):Int=stage(index).rate
     fun orElapsed(index:Int,readyElapsed:Long)=LinkedProbePlan.orElapsed(index,readyElapsed)
     fun orNext(index:Int,readyElapsed:Long)=LinkedProbePlan.orNext(index,readyElapsed)
     @Volatile var sceneView:GameStressView?=null

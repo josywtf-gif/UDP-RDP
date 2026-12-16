@@ -535,7 +535,7 @@ PATCHES = json.loads(r'''[
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
     "a": "val runningCodec=try { configure() } catch(e:Exception) { throw EncoderStartupFailure(e) }",
-    "b": "val runningCodec=try { configure() } catch(e:Exception) { throw EncoderStartupFailure(e) }\n        if(DiagnosticSuite.pframe)check(width==1920 && height==1080 && fps==60 && mime==\"video/avc\" && runningCodec.canonicalName==\"c2.qti.avc.encoder\" && ltrConfigured && configuredKeyInterval==-1f && configuredOperatingRate==DiagnosticSuite.stage(diagnosticIndex).rate && requestedEncoderCap==70f && initialBitrate==10_000_000 && format.getInteger(MediaFormat.KEY_BITRATE_MODE)==MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR){\"PFRAME_FIXED_ENCODER_REQUIRED; no silent substitution\"}",
+    "b": "val runningCodec=try { configure() } catch(e:Exception) { throw EncoderStartupFailure(e) }\n        if(DiagnosticSuite.pframe)check(width==1920 && height==1080 && fps==60 && mime==\"video/avc\" && runningCodec.canonicalName==\"c2.qti.avc.encoder\" && ltrConfigured && configuredKeyInterval==-1f && configuredOperatingRate==DiagnosticSuite.operatingRate(diagnosticIndex) && requestedEncoderCap==70f && initialBitrate==10_000_000 && format.getInteger(MediaFormat.KEY_BITRATE_MODE)==MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR){\"PFRAME_FIXED_ENCODER_REQUIRED; no silent substitution\"}",
     "count": 1
   },
   {
