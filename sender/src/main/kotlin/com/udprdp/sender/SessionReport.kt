@@ -75,7 +75,7 @@ internal class SessionReport private constructor(
                 w.appendLine("Async encoder requested=${options.getBooleanExtra("asyncEncoder",false)}; callback mode uses event wait instead of dequeue wait.")
                 w.appendLine("Audio: Opus 160 kbit/s, 5 ms (negotiated); PCM16 fallback; AudioTX pcmPeak is sampled before compression.")
                 val requestedKey=options.getFloatExtra("key",10f)
-                w.appendLine("Интервал IDR: "+if(requestedKey==-1f)"по запросу (эксп.; см. GOP в событиях кодера)" else "$requestedKey с")
+                w.appendLine("Интервал IDR: "+if(requestedKey==-1f)"по запросу (см. GOP в событиях кодера)" else "$requestedKey с")
                 w.appendLine("Замеры ТВ примерно раз в секунду. — = нет данных. Время замера относительно начала сессии на ТВ.")
                 w.appendLine("Диапазоны в конце файла — минимумы и максимумы интервальных замеров, не отдельных кадров.")
                 w.appendLine("# Resources: CPU % одного логического ядра (может превышать 100%); Java/native heap — не полный RSS процесса; GC интервалы около 5с.")

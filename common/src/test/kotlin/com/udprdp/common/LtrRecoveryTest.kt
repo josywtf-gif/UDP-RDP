@@ -15,6 +15,20 @@ class LtrRecoveryTest {
     private val p29="41fa258d1b7386ec"
     private val p30="41fc4a8fcf1a3771"
     private val p31="41feb913c68d71ad"
+    @Test fun allSixProfilesUseExistingLtrWithCapablePeers() {
+        for(edge in listOf(720,1080,1440))for(fps in listOf(30,60)) {
+            assertTrue(LtrRecovery.peerProfile(true,edge*16/9,edge,fps))
+            assertTrue(LtrRecovery.peerProfile(true,edge,edge*16/9,fps))
+            assertEquals(edge==1080 && fps==60,LtrRecovery.peerProfile(false,edge*16/9,edge,fps))
+            for(transport in listOf("native","native_smooth","tcp"))
+                assertTrue(LtrRecovery.eligible(true,"video/avc",true,transport))
+        }
+        assertFalse(LtrRecovery.peerProfile(true,1920,1080,120))
+        assertFalse(LtrRecovery.eligible(false,"video/avc",true,"native"))
+        assertFalse(LtrRecovery.eligible(true,"video/hevc",true,"native"))
+        assertFalse(LtrRecovery.eligible(true,"video/avc",false,"native"))
+        assertFalse(LtrRecovery.eligible(true,"video/avc",true,"legacy"))
+    }
     @Test fun recognizesActualSampleHeadersAndRejectsUnknown() {
         val h=AvcLtrHeaders.from(config)!!
         assertTrue(h.picture(nal(idr))!!.marksZero)

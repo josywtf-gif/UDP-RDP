@@ -51,6 +51,8 @@ class StreamService:Service() {
     private var vendorLatencyRejected=false
     // Lifecycle owner only: remember a rejected experimental GOP for this session.
     private var onDemandGopRejected=false
+    private var ltrRejected=false
+    private var pMin24Rejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var firstSourceOutputGeneration=0
@@ -132,6 +134,7 @@ class StreamService:Service() {
     private data class RemoteLtrRequest(val generation:Int,val decoderEpoch:Long,val anchor:Long,val receivedMs:Long)
     private val remoteLtrRequest=java.util.concurrent.atomic.AtomicReference<RemoteLtrRequest?>(null)
     private var peerLtr=false
+    private var peerLtrProfiles=false
     private val sentPayloadBytes=AtomicLong()
     @Volatile private var actualBitrate=0
     private val rateChanges=AtomicInteger()
@@ -179,7 +182,7 @@ class StreamService:Service() {
     private val localVideoPressure=AtomicInteger()
     private data class EncoderChoice(val info:MediaCodecInfo,val mode:VideoMode)
     private var selectedEncoder:EncoderChoice?=null
-    private data class Negotiated(val choices:List<EncoderChoice>,val detail:String,val ltr:Boolean=false)
+    private data class Negotiated(val choices:List<EncoderChoice>,val detail:String,val ltr:Boolean=false,val ltrProfiles:Boolean=false)
     private class EncoderStartupFailure(cause:Throwable):IllegalStateException("Аппаратный кодер не запустился: ${cause.message}",cause)
     private data class LockedStreamProfile(val mode:VideoMode,val bitrate:Int)
     @Volatile private var lockedProfile:LockedStreamProfile?=null
@@ -241,7 +244,7 @@ class StreamService:Service() {
         val modes=org.json.JSONArray()
         available.forEach { modes.put(it.mode.json()) }
         val query=Wire.control("capabilities",session,org.json.JSONObject().put("wire",Wire.VERSION)
-            .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("connection",connectionKind()).put("modes",modes).put("ltr",1))
+            .put("capSchema",CodecNegotiation.SCHEMA).put("nonce",nonce).put("connection",connectionKind()).put("modes",modes).put("ltr",1).put("ltrProfiles",1))
         // Initial LAN capability exchange is the readiness check and uses the START endpoint.
         // During rotation the control worker already owns receive(), so use a
         // temporary socket for renegotiation. USB retains its existing path.
@@ -293,7 +296,7 @@ class StreamService:Service() {
                     listOf(primary)+listOfNotNull(alternate?.let{EncoderChoice(it,primary.mode)})
                 }
                 val match=if(usbSession)"" else "; match="+reply.optString("match","exact")
-                return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}"+match,reply.optInt("ltr",0)==1)
+                return Negotiated(choices,"confirmed; offered=${available.size}; accepted=${indices.size}; selected=$choice; requestedCodec=${options?.getStringExtra("codec")}"+match,reply.optInt("ltr",0)==1,reply.optInt("ltrProfiles",0)==1)
             }
             sessionReport?.noteEncoder("Capabilities timeout: target=$target:${Wire.CONTROL}; requests=$requests; received=$received; wrongEndpoint=$wrongEndpoint; rejected=$rejected; sendErrors=$sendErrors; busy=$busyReplies; connection=${connectionKind()}; bytes=${query.size}; receiveErrors=$receiveErrors; lastReply=$lastReply",generation)
             if(busyReplies>0)error("Телевизор занят предыдущей трансляцией. Завершите её и повторите подключение.")
@@ -339,6 +342,7 @@ class StreamService:Service() {
                     val choices=negotiated.choices
                     val detail=negotiated.detail
                     peerLtr=negotiated.ltr
+                    peerLtrProfiles=negotiated.ltr && negotiated.ltrProfiles
                     val first=choices.first()
                     val previous=lockedProfile
                     if(previous?.mode==first.mode && selectedEncoder?.info?.name==first.info.name && encoder!=null && spec!=null && virtualDpi==(fitProfile?.density ?: resources.displayMetrics.densityDpi)) {
@@ -475,7 +479,7 @@ class StreamService:Service() {
                 if(!active.get())return@post
                 try {
                     options=i
-                    onDemandGopRejected=false
+                    onDemandGopRejected=false;ltrRejected=false;pMin24Rejected=false
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true),
@@ -556,7 +560,7 @@ class StreamService:Service() {
         val i=options!!
         val choice=requireNotNull(selectedEncoder) { "Не согласована конфигурация кодера" }
         val info=choice.info
-        if(fallbackCodecName!=info.name){fallbackCodecName=info.name;asyncRejected=false;vendorLatencyRejected=false}
+        if(fallbackCodecName!=info.name){fallbackCodecName=info.name;asyncRejected=false;vendorLatencyRejected=false;ltrRejected=false;pMin24Rejected=false}
         val (mime,width,height,fps)=choice.mode
         val vc=info.getCapabilitiesForType(mime).videoCapabilities
         nativeTxStats="—"
@@ -604,7 +608,7 @@ class StreamService:Service() {
         var trySourceRate=reason=="negotiated_fixed" && !wantsHeadroom && manualRate==0
         val sourceRefreshHz=runCatching { getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)?.refreshRate }.getOrNull()
         var requestedEncoderCap=choice.mode.encoderMaxFps
-        val requestedKeyInterval=i.getFloatExtra("key",10f)
+        val requestedKeyInterval=i.getFloatExtra("key",EncoderFallbackPolicy.keyIntervalForSelection(EncoderFallbackPolicy.DEFAULT_KEY_INTERVAL_SELECTION))
         var configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,onDemandGopRejected)
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -632,6 +636,11 @@ class StreamService:Service() {
         val qpMin=FixedFpsPolicy.forFps(fps)?.codec?.qpMin ?: 24
         if(qpRequested) format.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,qpMin)
         var qpConfigured=qpRequested
+        // Separate from the existing I-frame guard: same P floor across profiles and transports.
+        val pMin24Requested=EncoderFallbackPolicy.pMin24Eligible(info.canonicalName,mime,fps,Build.VERSION.SDK_INT,
+            format.containsKey(MediaFormat.KEY_BITRATE_MODE) && format.getInteger(MediaFormat.KEY_BITRATE_MODE)==MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+        var pMin24Configured=pMin24Requested&&!pMin24Rejected
+        if(pMin24Configured)format.setInteger(MediaFormat.KEY_VIDEO_QP_P_MIN,24)
         // Only use the Qualcomm encoder extension if the actual codec advertises
         // it. No vendor library, per-frame calls or extra processing stages.
         val vendorLatencyKey="vendor.qti-ext-enc-low-latency.enable"
@@ -641,9 +650,10 @@ class StreamService:Service() {
             ManualTuning.switchMode(i.getIntExtra("vendorLatencyMode",0))!=ManualTuning.OFF
         var vendorLatencyConfigured=false
         var failedWithVendor=false
-        var tryLtr=(peerLtr && fps==60 && minOf(width,height)==1080 &&
-            i.getStringExtra("transport") in listOf("native","native_smooth","tcp")) && mime=="video/avc" && Build.VERSION.SDK_INT>=31 &&
-            i.getBooleanExtra("noB",true) && info.name.startsWith("c2.qti.")
+        var tryLtr=!ltrRejected && Build.VERSION.SDK_INT>=31 &&
+            LtrRecovery.peerProfile(peerLtrProfiles,width,height,fps) &&
+            LtrRecovery.eligible(peerLtr,mime,i.getBooleanExtra("noB",true),i.getStringExtra("transport") ?: "native") &&
+            info.name.startsWith("c2.qti.")
         var ltrConfigured=false
         var failedWithLtr=false
         val preserveVendor=EncoderFallbackPolicy.preserveVendor(info.canonicalName,mime,minOf(width,height),fps,sourceRefreshHz)
@@ -706,6 +716,13 @@ class StreamService:Service() {
             while(active.get()) {
                 try { return configureAttempt(async,vendor) }
                 catch(e:Exception) {
+                    // First remove only the newly introduced optional key.
+                    if(pMin24Configured){
+                        pMin24Configured=false;pMin24Rejected=true
+                        format.removeKey(MediaFormat.KEY_VIDEO_QP_P_MIN)
+                        sessionReport?.noteEncoder("P_MIN24 startup rejected; retry unchanged format without P floor: "+e.message,generation+1)
+                        continue
+                    }
                     // A codec can advertise a bitrate yet reject the upper target.
                     // Retry the previously supported selection before changing other hints.
                     if(initialBitrate!=targetBitrate) {
@@ -714,16 +731,16 @@ class StreamService:Service() {
                         format.setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
                         continue
                     }
+                    if(failedWithLtr){
+                        tryLtr=false;ltrRejected=true
+                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
+                        continue
+                    }
                     if(configuredKeyInterval==-1f) {
                         onDemandGopRejected=true
                         configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,true)
                         format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,configuredKeyInterval)
                         sessionReport?.noteEncoder("On-demand GOP configure failed; retry periodic IDR 10s: "+e.message,generation+1)
-                        continue
-                    }
-                    if(failedWithLtr){
-                        tryLtr=false
-                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
                         continue
                     }
                     sessionReport?.noteEncoder("Encoder configure rejected async=$async vendor=$vendor rate=$configuredOperatingRate: ${e.message}",generation+1)
@@ -776,7 +793,7 @@ class StreamService:Service() {
         // Keep one VirtualDisplay per consent; a same-size Surface replacement
         // does not need another DisplayManager resize transaction.
         virtualWidth=width;virtualHeight=height;virtualDpi=dpi
-        spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt(),ltrConfigured)
+        spec=StreamSpec(mime,width,height,fps,audioEnabled,++generation,i.getStringExtra("transport") ?: "native",java.util.concurrent.ThreadLocalRandom.current().nextInt(),ltrConfigured,ltrConfigured && peerLtrProfiles)
         remoteLtrRequest.set(null)
         main.post { if(active.get())getSystemService(NotificationManager::class.java).notify(1,streamNotification()) }
         spec?.let { stream ->
@@ -787,7 +804,7 @@ class StreamService:Service() {
             }
             sessionReport?.setStream(stream,fitProfile!=null,callbacks!=null,qpConfigured,vendorLatencyConfigured,configuredOperatingRate,configuredMode)
         }
-        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; qpMinConfigured=${if(qpConfigured)qpMin else 0}; manualCap=$manualCap; manualRate=$manualRate; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; sourceRefreshHzAtConfigure=$sourceRefreshHz; maxFpsToEncoderRequested=$requestedEncoderCap; maxFpsToEncoderConfigured=${runCatching { format.getFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER) }.getOrNull()}; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
+        sessionReport?.noteEncoder("${runningCodec.name}; canonical=${runningCodec.canonicalName}; hardware=${runningCodec.codecInfo.isHardwareAccelerated}; softwareOnly=${runningCodec.codecInfo.isSoftwareOnly}; vendor=${runningCodec.codecInfo.isVendor}; async=${callbacks!=null}; qpBoundsRequested=$qpRequested; qpBoundsConfigured=$qpConfigured; qpMinConfigured=${if(qpConfigured)qpMin else 0}; pMin24Requested=$pMin24Requested; pMin24Configured=$pMin24Configured; pMin24Rejected=$pMin24Rejected; manualCap=$manualCap; manualRate=$manualRate; reason=$reason; recreateMs=${(System.nanoTime()-reconfigureStart)/1_000_000}; operatingRateRequested=$requestedOperatingRate; operatingRateConfigured=$configuredOperatingRate; sourceRefreshHzAtConfigure=$sourceRefreshHz; maxFpsToEncoderRequested=$requestedEncoderCap; maxFpsToEncoderConfigured=${runCatching { format.getFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER) }.getOrNull()}; vendorLatencyRequested=$tryVendorLatency; vendorLatencyConfigured=$vendorLatencyConfigured; inputFormat=${runCatching { runningCodec.inputFormat }.getOrNull()}", generation)
         val token=encoderToken
         sessionReport?.noteEncoder("GOP: requestedInterval=$requestedKeyInterval; configuredInterval=$configuredKeyInterval; periodicFallback=$onDemandGopRejected",generation)
         sessionReport?.let { report ->
@@ -798,11 +815,11 @@ class StreamService:Service() {
                     key+":"+runCatching { runningCodec.getParameterDescriptor(key)?.type }.getOrNull()
                 }
             }.getOrDefault("query failed") else "API<31"
-            report.noteEncoder("ReferenceRecovery: "+(if(ltrConfigured)"LTR-FIRST-REMOTE-EXPERIMENTAL (IDR fallback, one slot)" else "IDR")+"; intraRefreshSupported="+
+            report.noteEncoder("ReferenceRecovery: "+(if(ltrConfigured)"LTR-FIRST-REMOTE (IDR fallback, one slot; allProfiles=$peerLtrProfiles)" else "IDR")+"; intraRefreshSupported="+
                 info.getCapabilitiesForType(mime).isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_IntraRefresh)+
                 "; vendor reference keys="+referenceKeys.ifEmpty{"none"},generation)
         }
-        encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks,preserveVendor,vendorLatencyConfigured,configuredKeyInterval==-1f,rateRange) }
+        encodeThread=thread(name="video-encode") { drain(runningCodec,token,callbacks,preserveVendor,vendorLatencyConfigured,configuredKeyInterval==-1f,rateRange,pMin24Configured) }
     }
     // Do not feed the first picture into an encoder whose receiver is not ready yet.
     // Attach once per generation, on the projection owner thread.
@@ -858,7 +875,7 @@ class StreamService:Service() {
     private data class OutgoingVideo(val payload:VideoBufferPool.Lease,val flags:Int,val queuedNs:Long,val ptsUs:Long,val encodeUs:Int,val epoch:Int,val recoveryAdmission:Boolean=false,val deltaWindowUntilNs:Long=0L):AutoCloseable {
         override fun close(){payload.close()}
     }
-    private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean,onDemandGop:Boolean,rateRange:IntRange) {
+    private fun drain(codec:MediaCodec,token:Int,callbacks:EncoderOutput?,preserveVendor:Boolean,vendorLatencyConfigured:Boolean,onDemandGop:Boolean,rateRange:IntRange,pMin24Configured:Boolean) {
         val info=MediaCodec.BufferInfo()
         val currentSpec=spec ?: return
         var ratePolicy=if(rateRange.first<rateRange.last)LinkPressure.Bitrate(rateRange) else null
@@ -1117,7 +1134,13 @@ class StreamService:Service() {
                             wantedW==sourceW && wantedH==sourceH &&
                             firstSourceOutputGeneration!=currentSpec.generation) {
                             startupRetried=true
-                            if(onDemandGop) {
+                            if(pMin24Configured) {
+                                pMin24Rejected=true
+                                sessionReport?.noteEncoder("Startup recovery: P_MIN24 produced no picture; retry unchanged format without P floor",currentSpec.generation)
+                            } else if(currentSpec.ltr) {
+                                ltrRejected=true
+                                sessionReport?.noteEncoder("Startup recovery: LTR produced no picture; retry same format with IDR",currentSpec.generation)
+                            } else if(onDemandGop) {
                                 onDemandGopRejected=true
                                 sessionReport?.noteEncoder("Startup recovery: on-demand GOP produced no picture; retry periodic IDR 10s",currentSpec.generation)
                             } else {

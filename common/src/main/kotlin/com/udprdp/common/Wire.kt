@@ -259,13 +259,16 @@ class StartTrace {
         return seen.size<12 && seen.add(stage)
     }
 }
-data class StreamSpec(val codec: String, val width: Int, val height: Int, val fps: Int, val audio: Boolean, val generation: Int, val transport: String = "native", val streamToken: Int = 0, val ltr:Boolean=false) {
+data class StreamSpec(val codec: String, val width: Int, val height: Int, val fps: Int, val audio: Boolean, val generation: Int, val transport: String = "native", val streamToken: Int = 0, val ltr:Boolean=false, val ltrProfiles:Boolean=false) {
     val isNativeUdp: Boolean get() = transport == "native" || transport == "native_smooth"
-    fun json() = JSONObject().put("wire",Wire.VERSION).put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation).put("transport",transport).put("streamToken",streamToken).apply { if(ltr)put("ltr",1) }
+    fun json() = JSONObject().put("wire",Wire.VERSION).put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation).put("transport",transport).put("streamToken",streamToken).apply { if(ltr){put("ltr",1);if(ltrProfiles)put("ltrProfiles",1)} }
     companion object {
         fun from(j: JSONObject): StreamSpec? = runCatching {
             require(j.getInt("wire")==Wire.VERSION)
-            StreamSpec(j.getString("codec"),j.getInt("width"),j.getInt("height"),j.getInt("fps"),j.getBoolean("audio"),j.getInt("generation"),j.getString("transport"),j.getInt("streamToken"),j.optInt("ltr",0)==1 && j.optString("codec")=="video/avc" && j.optInt("fps")==60 && minOf(j.optInt("width"),j.optInt("height"))==1080 && j.optString("transport") in listOf("native","native_smooth","tcp")).also { require(it.transport in listOf("native","tcp","legacy","native_smooth")) }
+            val allProfiles=j.optInt("ltrProfiles",0)==1
+            val ltr=LtrRecovery.eligible(j.optInt("ltr",0)==1,j.optString("codec"),true,j.optString("transport")) &&
+                LtrRecovery.peerProfile(allProfiles,j.getInt("width"),j.getInt("height"),j.getInt("fps"))
+            StreamSpec(j.getString("codec"),j.getInt("width"),j.getInt("height"),j.getInt("fps"),j.getBoolean("audio"),j.getInt("generation"),j.getString("transport"),j.getInt("streamToken"),ltr,ltr && allProfiles).also { require(it.transport in listOf("native","tcp","legacy","native_smooth")) }
         }.getOrNull()?.takeIf { it.codec in listOf("video/avc","video/hevc") && it.width in 16..4096 && it.height in 16..4096 && it.fps in StreamQualityPreset.streamFps }
     }
 }

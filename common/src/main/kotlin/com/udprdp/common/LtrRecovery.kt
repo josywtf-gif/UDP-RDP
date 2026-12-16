@@ -20,6 +20,13 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
             if(usbSession)transport=="tcp" else transport=="native" || transport=="native_smooth"
         // At most a short successor wait within the existing recovery budget.
         const val SUCCESSOR_WAIT_MS=25L
+        // Profile capability is independent of later multi-AU recovery features.
+        // Old peers only support 1080p60; do not advertise the later ltrExtended flag.
+        fun peerProfile(allProfiles:Boolean,width:Int,height:Int,fps:Int):Boolean =
+            FixedFpsPolicy.forFps(fps)!=null && (allProfiles || (fps==60 && minOf(width,height)==1080))
+        fun eligible(peer:Boolean,mime:String,noB:Boolean,transport:String):Boolean =
+            peer && mime=="video/avc" && noB &&
+                transport in listOf("native","native_smooth","tcp")
         fun nativeGap(lost:Int,hasFrame:Boolean,eligible:Boolean,now:Long,pendingSince:Long):GapAction {
             if(pendingSince>=0L) {
                 if(!eligible || lost!=0 || now-pendingSince !in 0 until SUCCESSOR_WAIT_MS)return GapAction.IDR
