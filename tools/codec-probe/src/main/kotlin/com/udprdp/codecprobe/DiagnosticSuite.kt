@@ -17,7 +17,7 @@ internal object DiagnosticSuite {
     fun configure(intent:Intent,index:Int):Intent {
         val s=if(pframe)LinkedProbePlan.pframeStage() else LinkedProbePlan.at(index)
         val configured=Intent(intent)
-        if(local)configured.putExtra("transport",if(LinkedProbePlan.tcp(index))"tcp" else "native")
+        if(local&&!pframe)configured.putExtra("transport",if(LinkedProbePlan.tcp(index))"tcp" else "native")
         if(pframe)configured.putExtra("transport","native").putExtra("wifiBitrateCeiling",10_000_000).putExtra("encoderCap",70).putExtra("encoderRate",90)
         return configured.putExtra("codec",s.mime).putExtra("shortEdge",s.edge).putExtra("fps",s.fps)
             .putExtra("bitrate",s.mbps*1_000_000).putExtra("key",s.idr.toFloat()).putExtra("asyncEncoder",s.async)
@@ -37,13 +37,13 @@ internal object DiagnosticSuite {
     fun applyPframe(index:Int){if(pframe)DiagnosticImpairment.setPframeMode(LinkedProbePlan.pframeMode(index))}
     fun clearPframe(){if(pframe)DiagnosticImpairment.setPframeMode(-1)}
     fun pframePhase(elapsed:Long)=if(elapsed%LinkedProbePlan.PFRAME_SLOT_MS<10_000)"WARMUP" else "MEASURE"
-    @Synchronized fun impairment(index:Int,enabled:Boolean){val mode=if(local&&enabled)LinkedProbePlan.impairment(index) else 0;if(mode!=impairmentMode){DiagnosticImpairment.setMode(mode);impairmentMode=mode}}
+    @Synchronized fun impairment(index:Int,enabled:Boolean){val mode=if(local&&!pframe&&enabled)LinkedProbePlan.impairment(index) else 0;if(mode!=impairmentMode){DiagnosticImpairment.setMode(mode);impairmentMode=mode}}
     @Synchronized fun clearImpairment(){if(impairmentMode!=0){DiagnosticImpairment.setMode(0);impairmentMode=0}}
     fun impairmentSample():String {if(!local)return "";val a=DiagnosticImpairment.takeCounters();return " injectMode=$impairmentMode injectDropped=${a[0]} injectReorderedBatches=${a[1]} injectStalls=${a[2]}"}
-    fun describe(index:Int)=if(pframe)"PFRAME "+stageName(index)+" AVC 1920x1080 60fps CBR10 LTR GOP=-1 CAP70 OR90; changes only >=128KiB UDP non-key AU" else LinkedProbePlan.describe(index)
+    fun describe(index:Int)=if(pframe)"PFRAME "+(if(local)"LOOPBACK " else "WIFI ")+stageName(index)+" AVC 1920x1080 60fps CBR10 LTR GOP=-1 CAP70 OR90; changes only >=128KiB UDP non-key AU" else LinkedProbePlan.describe(index)
     fun stageName(index:Int)=if(pframe)LinkedProbePlan.pframeName(index) else LinkedProbePlan.at(index).id
     fun sceneFailure():String?=SourceGameClock.failure
-    fun reset(loopback:Boolean,largeP:Boolean=false){clearImpairment();DiagnosticImpairment.setPframeMode(-1);local=loopback;pframe=largeP&&!loopback;status="Подготовка…";remainingMs=if(pframe)TOTAL_MS.toLong() else LinkedProbePlan.totalMs(local).toLong();SourceGameClock.reset();sceneBegin(SystemClock.elapsedRealtime())}
+    fun reset(loopback:Boolean,largeP:Boolean=false){clearImpairment();DiagnosticImpairment.setPframeMode(-1);local=loopback;pframe=largeP;status="Подготовка…";remainingMs=if(pframe)TOTAL_MS.toLong() else LinkedProbePlan.totalMs(local).toLong();SourceGameClock.reset();sceneBegin(SystemClock.elapsedRealtime())}
     fun sceneBegin(now:Long)=SourceGameClock.beginLinked(now,TOTAL_MS.toLong())
     fun sample(dt:Long):String=SourceGameClock.drain(dt)+" sceneDrawCalls="+SourceGameClock.drawCalls+" sceneTriangles="+SourceGameClock.triangles+impairmentSample()
 }
