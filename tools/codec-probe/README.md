@@ -92,3 +92,7 @@ Stop UDP-RDP, open Diagnostics → Other modes/history → Local tests/history �
 
 ## P3-VBV-SWEEP-001
 Button 7 in local tests: one fresh six-slot experiment, 60s each (10s warmup separately reported), default/200/150/100/50/default. Fixed AVC 1920x1080 CBR10, CAP70 rate90, LTR slot count1, no B, GOP -1, existing 3D source and thermal/60Hz/battery checks. No transport or decoder; no LTR use/mark commands. Key omitted in baseline; candidate values are exploratory, not proven firmware units. Non-key AU size summary, P95/P99 upper KiB, counts over 128/256/512 KiB, age and cadence. Partial buffers abort the VBV test rather than miscount. Skipped/rejected stages clearly labeled; no silent substitution. Button 5 exports source-vbv10 TXT. No quality/panel latency proof; production untouched.
+
+
+## P3-VBV-SWEEP-002 — transition workload
+Same button 7, same encoder configuration and six slots. VBV-only opt-in in existing GameStressView; 0–10s warmup, 10–20 static dark menu-like field, 20–30 cut to city, 30–40 fast camera, 40–50 scene cuts at 40/45, 50–55 static, 55–60 cut to moving city. Same textures/geometry in dynamic phases, no new GL resources/workers. HUD fixed per stage. Per-window max non-key size and phase at tick end; phase may straddle boundary, not exact frame attribution. Static duplicates may not be encoded; do not score all-slot FPS as failure or equate lower payload with quality. Button 5 exports existing source-vbv10 TXT. Compare both defaults and variants; no production enablement.

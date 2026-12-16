@@ -6,7 +6,7 @@ final class SourceProbeWindow {
     private final long[] ages=new long[1024];
     private final long[] ageHistogram=new long[1002], gapHistogram=new long[1002];
     private final long[] deltaSizeKiB=new long[4097];
-    private long deltaCount,deltaPeak,delta128,delta256,delta512;
+    private long deltaCount,deltaPeak,delta128,delta256,delta512,windowDeltaPeak;
     private long sizePercentile(int p){if(deltaCount==0)return -1;long rank=(deltaCount*p+99)/100,seen=0;for(int i=0;i<deltaSizeKiB.length;i++){seen+=deltaSizeKiB[i];if(seen>=rank)return i==4096?Math.max(4096,(deltaPeak+1023)/1024):i;}return -1;}
     private long ageCount,peakKeyAge,peakDeltaAge,peakKeyBytes,totalKeys,oldRunStart=-1,longestOldRunUs,oldRuns;
     private int frames,valid,n,invalid,old,backwards,keys,partial;
@@ -46,7 +46,7 @@ final class SourceProbeWindow {
             if(d>33333)pts33++;if(d>50000)pts50++;if(d>100000)pts100++;
         }}prevPts=pts;}
         if(key){keys++;keyBytes=Math.max(keyBytes,size);}
-        else if(size>0){deltaCount++;deltaPeak=Math.max(deltaPeak,size);deltaSizeKiB[(int)Math.min(4096,(size+1023L)/1024)]++;if(size>128*1024)delta128++;if(size>256*1024)delta256++;if(size>512*1024)delta512++;}
+        else if(size>0){deltaCount++;deltaPeak=Math.max(deltaPeak,size);windowDeltaPeak=Math.max(windowDeltaPeak,size);deltaSizeKiB[(int)Math.min(4096,(size+1023L)/1024)]++;if(size>128*1024)delta128++;if(size>256*1024)delta256++;if(size>512*1024)delta512++;}
         long age=now-pts;
         if(pts<=0||age<0||age>10000000){invalid++;return;}
         valid++;if(n<ages.length)ages[n++]=age;
@@ -81,6 +81,7 @@ final class SourceProbeWindow {
         peakSilence=Math.max(peakSilence,silence);
         gap33=gap50=gap100=pts33=pts50=pts100=0;
         if(dt>=500){windows++;if(frames==0)emptyWindows++;if(gap>33333)over33++;if(frames*1000L>65L*dt)above65++;if(frames*1000L<55L*dt)below55++;}
+        s+=" windowMaxNonKeyBytes="+windowDeltaPeak;windowDeltaPeak=0;
         frames=valid=n=invalid=old=backwards=keys=partial=0;bytes=gap=ptsGap=max=keyMax=deltaMax=keyBytes=0;
         return s;
     }

@@ -168,7 +168,7 @@ public final class ProbeActivity extends Activity {
     private void openGame(){
         previousOrientation=getRequestedOrientation();
         SourceGameClock.reset();
-        ambient.setAnimating(false);game=new GameStressView(this);menu.setVisibility(View.GONE);
+        ambient.setAnimating(false);game=new GameStressView(this);game.setVbvTransitions(vbvSelected);menu.setVisibility(View.GONE);
         content.addView(game,new FrameLayout.LayoutParams(-1,-1));
         gameHud=new TextView(this);gameHud.setTextColor(0xffe6f5ea);gameHud.setTextSize(12);
         gameHud.setTypeface(android.graphics.Typeface.MONOSPACE);gameHud.setBackgroundColor(0xb5101715);
@@ -179,6 +179,12 @@ public final class ProbeActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
     private void updateGameHud(){
+        if(vbvSelected){
+            // Avoid changing captured HUD every second during static phases.
+            String text="QUALCOMM VBV · 6 минут\n"+(SourceProbeService.running?SourceProbeService.status:"Подготовка");
+            if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
+            return;
+        }
         long seconds=vbvSelected&&!SourceProbeService.running?360:(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
         String text=String.format(Locale.ROOT,"%s  %02d:%02d\n%s\n%s",vbvSelected?"QUALCOMM VBV":"QUALCOMM EXTREME",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
         if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);

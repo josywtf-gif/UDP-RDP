@@ -804,3 +804,7 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 ## P3-VBV-SWEEP-001 — WAITING_FOR_TEST
 - Discovery CI 49727256796 PASS; hardware report frame-control-1797399346399.txt confirms AVC/HEVC integer VBV key, no standard qp-bounds. User approved isolated six-stage sweep CBR10. Reuse source service/3D/metrics; no production change. Compare both baselines, non-key size tails, cadence, bitrate, age and thermal; firmware effect and quality not established. CI/device pending.
+
+
+## P3-VBV-SWEEP-002 — WAITING_FOR_TEST
+- Diagnostics-19 CI 49728274358 and production 49728274285 SUCCESS; report source-vbv10-1797399883521.txt completed 6/6, all values echoed in input format; no non-key AU >128 KiB, max 88549 B incl warmup, steady max 39203 B. Workload insufficient, efficacy NOT_DEMONSTRATED. User approved repeat with abrupt content transitions. Existing renderer, opt-in only VBV, same codec settings; compare both default and four variants, no production changes. CI/hardware pending.

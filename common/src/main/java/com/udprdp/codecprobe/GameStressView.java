@@ -25,6 +25,7 @@ public final class GameStressView extends GLSurfaceView {
     private final City city=new City();
     public GameStressView(Context context){this(context,false);}
     public void setDynamic(boolean enabled){city.dynamic=enabled;}
+    public void setVbvTransitions(boolean enabled){city.vbvTransitions=enabled;}
     GameStressView(Context context,boolean directEligible){
         super(context);
         setEGLContextClientVersion(2);
@@ -128,7 +129,7 @@ public final class GameStressView extends GLSurfaceView {
         private final float[] projection=new float[16],view=new float[16],vp=new float[16];
         private int program,pos,normal,uv,center,scale,color,eye,time,matrix,alpha;
         private boolean ready;
-        volatile boolean dynamic=false;
+        volatile boolean dynamic=false,vbvTransitions=false;
         @Override public void onSurfaceCreated(GL10 unused,EGLConfig config){
             try{
                 if(!directSurface.equals(EGL14.EGL_NO_SURFACE)){detachDirect();directError="GL context recreated";}
@@ -213,13 +214,30 @@ public final class GameStressView extends GLSurfaceView {
         private void renderFrame(){
             if(!ready)return;
             try{
-                float raw=SourceGameClock.phaseMs(SystemClock.elapsedRealtime())/1000f;
+                long phaseMs=SourceGameClock.phaseMs(SystemClock.elapsedRealtime());
+                float raw=phaseMs/1000f;
+                int vbvPhase=vbvTransitions?SourceGameClock.vbvPhase(phaseMs):-1;
+                if(vbvPhase==1||vbvPhase==5){
+                    // A fixed menu-like field, no moving geometry or per-frame texture upload.
+                    GLES20.glClearColor(0.055f,0.075f,0.10f,1f);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT|GLES20.GL_DEPTH_BUFFER_BIT);
+                    GLES20.glClearColor(0.13f,0.20f,0.29f,1f);
+                    SourceGameClock.drawCalls=SourceGameClock.triangles=0;
+                    SourceGameClock.frame(System.nanoTime());return;
+                }
                 float cycle=raw%20f;
                 // Same heavy mesh/lighting; repeat static -> normal -> fast motion
                 // with a deterministic camera cut, not extra GPU geometry.
                 float t=dynamic?(raw-cycle)*1.755f+(cycle<3f?0f:cycle<10f?(cycle-3f)*1.3f:9.1f+(cycle-10f)*2.6f):raw;
+                if(vbvPhase==2)t=45f+(raw-20f)*1.3f;
+                else if(vbvPhase==3)t=58f+(raw-30f)*2.6f;
+                else if(vbvPhase==4)t=(raw<45f?120f:190f)+(raw%5f)*1.3f;
+                else if(vbvPhase==6)t=255f+(raw-55f)*2.6f;
                 float ex=3.0f*(float)Math.sin(t*0.53),ey=3.1f+0.65f*(float)Math.sin(t*1.7);
                 float cut=dynamic&&cycle>=10f&&cycle<12f?22f:0f;
+                if(vbvPhase==2||vbvPhase==6)cut=22f;
+                else if(vbvPhase==3)cut=22f*(float)Math.sin((raw-30f)*5f);
+                else if(vbvPhase==4)cut=raw<45f?-28f:28f;
                 Matrix.setLookAtM(view,0,ex,ey,4,ex+9f*(float)Math.sin(t*0.9)+cut,1.6f,-19,0,1,0);
                 Matrix.multiplyMM(vp,0,projection,0,view,0);
                 drawCalls=triangles=0;

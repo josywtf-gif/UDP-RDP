@@ -50,6 +50,9 @@ public final class SourceProbeWindowTest {
         SourceProbeWindow sizes=new SourceProbeWindow();
         sizes.observe(1000000,990000,128*1024,false);sizes.observe(1016667,1006667,256*1024+1,false);sizes.observe(1033334,1023334,512*1024+1,false);sizes.observe(1050001,1040001,900*1024,true);sizes.snapshot(1050001,1000);
         has(sizes.summary(),"nonKeyFrames=3 ");has(sizes.summary(),"maxNonKeyBytes=524289 ");has(sizes.summary(),"nonKeyP95UpperKiB=513 ");has(sizes.summary(),"nonKeyOver128_256_512KiB=2/2/1");
+        SourceProbeWindow peaks=new SourceProbeWindow();peaks.observe(1000000,990000,500000,false);peaks.observe(1016667,1006667,900000,true);
+        has(peaks.snapshot(1016667,1000),"windowMaxNonKeyBytes=500000");
+        has(peaks.snapshot(2016667,1000),"windowMaxNonKeyBytes=0");has(peaks.summary(),"maxNonKeyBytes=500000 ");
         System.out.println("Source probe window tests passed");
     }
 }

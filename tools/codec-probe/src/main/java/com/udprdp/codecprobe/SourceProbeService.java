@@ -125,6 +125,7 @@ public final class SourceProbeService extends Service {
             },h);
             if(display==null)throw new IllegalStateException("VirtualDisplay unavailable");
             note("WORKLOAD game3d-v4-extreme GLES2 repeat60s native viewport; 56 vehicles, 44x46 rounded mesh, 2048 texture, twelve dynamic lights, blended particles; target 1571916 submitted triangles/frame vs 3163212 ULTRA; submitted frames, not physical presentation; cpuOneCorePct includes renderer; GPU utilization not measured");
+            if(vbvTest)note("VBV_SCENE transitions-v2: 0-10 warmup, 10-20 static, 20-30 cut to city, 30-40 fast camera, 40-50 scene cuts at 40/45, 50-55 static, 55-60 cut to city; same texture/geometry; static capture may omit duplicates; phaseAtTick is interval end, not exact frame attribution");
             startStage();
             h.postDelayed(tick,1000);
         }catch(Exception e){finish("FAILED "+e);}
@@ -238,7 +239,7 @@ public final class SourceProbeService extends Service {
             double cpuPct=100.0*(cpu-lastCpuMs)/(now-last);
             String capture=window.snapshot(System.nanoTime()/1000,now-last),scene=SourceGameClock.drain(now-last);
             int draws=SourceGameClock.drawCalls,tris=SourceGameClock.triangles;
-            note("tMs="+(now-start)+" suiteMs="+(now-suiteStart)+" physicalHz="+hz+" requestedHz="+requestedHz+" hzMatch="+hzMatch+" modeRequest=MANUAL"+" thermal="+thermal+" batteryTempDeciC="+temp+" batteryPct="+percent+" plugged="+plugged+
+            note("tMs="+(now-start)+(vbvTest?" scenePhaseAtTick="+SourceGameClock.vbvPhase(Math.min(59999,Math.max(0,now-stageOrigin))):"")+" suiteMs="+(now-suiteStart)+" physicalHz="+hz+" requestedHz="+requestedHz+" hzMatch="+hzMatch+" modeRequest=MANUAL"+" thermal="+thermal+" batteryTempDeciC="+temp+" batteryPct="+percent+" plugged="+plugged+
                 " cpuOneCorePct="+cpuPct+" javaHeapBytes="+(Runtime.getRuntime().totalMemory()-Runtime.getRuntime().freeMemory())+" nativeHeapAllocatedBytes="+Debug.getNativeHeapAllocatedSize()+" "+capture+" "+scene+" sceneDrawCalls="+draws+" sceneTriangles="+tris);
             String age95=window.lastP95Us<0?"—":String.format(java.util.Locale.ROOT,"%.1f",window.lastP95Us/1000.0);
             String age99=window.lastP99Us<0?"—":String.format(java.util.Locale.ROOT,"%.1f",window.lastP99Us/1000.0);
