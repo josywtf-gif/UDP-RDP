@@ -134,6 +134,23 @@ class LtrRecoveryTest {
         periodic.key(config,nal(idr),100,8)
         assertFalse(periodic.reserveLocalGap(101,8))
     }
+    @Test fun ackFromControlWorkerDoesNotNeedUiDispatchAndRetainsDeadline() {
+        val rx=LtrRecovery{}
+        rx.key(config,nal(idr),100,1);rx.decoded(100,1)
+        assertTrue(rx.beginGap(nal(p2),1,10))
+        val worker=java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            // No UI event loop: authorize directly on the control worker.
+            assertTrue(worker.submit<Boolean>{rx.authorizeRemote(100,11)}.get(2,java.util.concurrent.TimeUnit.SECONDS))
+            assertFalse(rx.candidate(nal(p2),102,1))
+            assertTrue(rx.candidate(nal("41e6b91045ffdbd3"),103,1))
+            assertTrue(rx.decoded(103,1))
+            rx.key(config,nal(idr),200,1);rx.decoded(200,1)
+            assertTrue(rx.beginGap(nal(p2),1,200))
+            assertFalse(worker.submit<Boolean>{rx.authorizeRemote(200,320)}.get(2,java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(rx.expired(320))
+        } finally {worker.shutdownNow()}
+    }
     @Test fun remoteGapWithoutAckOrExpiredAckCannotConfirm() {
         val rx=LtrRecovery{}
         rx.key(config,nal(idr),100,1);rx.decoded(100,1)

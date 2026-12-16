@@ -97,9 +97,9 @@ class MainActivity:Activity() {
     private var rejectedStop:ByteArray?=null
     @Volatile private var peer:InetSocketAddress?=null
     @Volatile private var spec:StreamSpec?=null
-    private var playback:Playback?=null
+    @Volatile private var playback:Playback?=null
     private var sessionAudio:SessionAudio?=null
-    private var playbackToken=0L
+    @Volatile private var playbackToken=0L
     private var compatibilityAttempt=false
     private var largeInputRequested=false
     private var decoderHistory=""
@@ -560,6 +560,17 @@ class MainActivity:Activity() {
                         }
                         continue
                     }
+                    // Native Wi-Fi LTR ACK is time-critical and touches only the
+                    // synchronized recovery state, not the Activity UI.
+                    if(slot.kind==ControlKind.LAN && j.optString("type")=="ltrAck" && spec?.isNativeUdp==true) {
+                        val player=playback
+                        val binding=player?.ltrControlRoute
+                        if(player!=null && binding!=null && j.optInt("wire")==Wire.VERSION &&
+                            binding.matches(j.optString("session"),j.optInt("generation",-1),j.optLong("decoderEpoch",-1),s,from) &&
+                            currentLtrRoute(binding))
+                            player.acknowledgeRemoteLtr(j.optLong("anchor",-1))
+                        continue
+                    }
                     if(start && j.optString("connection",kind)!=kind){traceStart("rejected: connection kind");continue}
                     val verified=lanPeerVerified
                     handler.post { if(active.get() && slot.socket===s && !s.isClosed) onControl(j,from,arrivedUs,s,route,slot.kind,verified,traceStart) }
@@ -590,11 +601,23 @@ class MainActivity:Activity() {
         replyWorker.shutdownNow();telemetryWorker.shutdownNow()
         super.onDestroy()
     }
-    private fun reply(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
-        val s=sessionControl ?: return; val p=peer ?: return; val id=session ?: return
+    private fun currentLtrRoute(binding:LtrControlRoute):Boolean {
+        val current=spec ?: return false
+        return active.get() && drainingSessions.get()==0 && current.ltr && current.isNativeUdp &&
+            lanControl.socket===binding.socket && !binding.socket.isClosed &&
+            binding.matches(session,current.generation,playbackToken,sessionControl,peer)
+    }
+    private fun reply(kind:String,extra:org.json.JSONObject=org.json.JSONObject(),ltrRoute:LtrControlRoute?=null) {
+        if(ltrRoute!=null && !currentLtrRoute(ltrRoute))return
+        val s=ltrRoute?.socket ?: sessionControl ?: return
+        val p=ltrRoute?.peer ?: peer ?: return
+        val id=ltrRoute?.session ?: session ?: return
         val bytes=Wire.control(kind,id,extra)
         val worker=if(kind=="telemetry"||kind=="videoDiag")telemetryWorker else replyWorker
-        if(!worker.isShutdown)worker.execute { if(!s.isClosed && session==id && peer==p)runCatching { Wire.send(s,p.address,p.port,bytes) } }
+        if(!worker.isShutdown)worker.execute {
+            if(!s.isClosed && session==id && peer==p && (ltrRoute==null || currentLtrRoute(ltrRoute)))
+                runCatching { Wire.send(s,p.address,p.port,bytes) }
+        }
     }
     private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:LocalRoute?,kind:ControlKind,lanPeerVerified:Boolean,traceStart:(String)->Unit) {
         val id=j.optString("session")
@@ -796,9 +819,13 @@ class MainActivity:Activity() {
         }.onFailure { android.util.Log.w("UDP-RDP","Surface frame rate hint unavailable",it) }
         diagnostic?.text=StreamOverlay.format(s.width,s.height,emptyList())
         val id=session
+        val endpoint=peer
+        val controlSocket=sessionControl
+        val ltrRoute=if(!sessionUsb && s.isNativeUdp && s.ltr && id!=null && endpoint!=null && controlSocket!=null)
+            LtrControlRoute(id,s.generation,token,controlSocket,endpoint) else null
         val audioEngine=sessionAudio ?: return
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
-        playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure, recoveryId, keySubmitted ->
+        val player=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure, recoveryId, keySubmitted ->
             val eventMonoUs=if(s.isNativeUdp)System.nanoTime()/1000 else -1L
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
@@ -831,11 +858,14 @@ class MainActivity:Activity() {
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
             displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,route=sessionRoute,
             requestedPacerWaitMs=receiverOptions.pacerWaitMs,phaseMode=receiverOptions.phaseMode,usbSession=sessionUsb,
+            ltrControlRoute=ltrRoute,
             requestRemoteLtr={ anchor ->
-                handler.post {
+                val request=org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation)
+                    .put("decoderEpoch",token).put("anchor",anchor)
+                if(ltrRoute!=null)reply("ltrRequest",request,ltrRoute)
+                else handler.post {
                     if(session==id && spec?.generation==s.generation && playbackToken==token)
-                        reply("ltrRequest",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation)
-                            .put("decoderEpoch",token).put("anchor",anchor))
+                        reply("ltrRequest",request)
                 }
             },reportRemoteLtr={ detail ->
                 handler.post {
@@ -879,7 +909,10 @@ class MainActivity:Activity() {
                     }
                 }
             }
-        }.also { it.start() }
+        }
+        // Publish the exact player/route before its worker can issue LTR requests.
+        playback=player
+        player.start()
     }
     private fun stopSession(notify:Boolean) {
         if(session==null || closingSession) return

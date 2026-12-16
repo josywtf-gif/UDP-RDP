@@ -23,7 +23,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,private val usbSession:Boolean=false,private val requestRemoteLtr:(Long)->Unit={},private val reportRemoteLtr:(String)->Unit={},private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,private val usbSession:Boolean=false,private val requestRemoteLtr:(Long)->Unit={},private val reportRemoteLtr:(String)->Unit={},val ltrControlRoute:LtrControlRoute?=null,private val error:(Throwable)->Unit) {
     private val ltr=if(spec.ltr)LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),log=reportRemoteLtr) else null
     fun acknowledgeRemoteLtr(anchor:Long) {
         if(active.get())ltr?.authorizeRemote(anchor,SystemClock.elapsedRealtime())
