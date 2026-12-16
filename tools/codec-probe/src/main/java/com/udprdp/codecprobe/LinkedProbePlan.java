@@ -50,7 +50,14 @@ final class LinkedProbePlan {
     static int pframeMode(int index){return PFRAME_ORDERS[index/6][index%6];}
     static String pframeName(int index){return PFRAME_LABELS[pframeMode(index)];}
     static int pframeIndex(long elapsed){return (int)Math.min(PFRAME_COUNT,Math.max(0,elapsed)/PFRAME_SLOT_MS);}
-    static Stage pframeStage(){return new Stage("PFRAME",AVC,1080,60,10,-1,true,false,true,true,true,true,false,70,90,true,true,true,true,true);}
+    static final int OR_COUNT=6, OR_SLOT_MS=60000, OR_MS=OR_COUNT*OR_SLOT_MS;
+    private static final int[] OR_ORDER={90,60,60,90,90,60};
+    static Stage pframeStage(){return pframeStage(90,"PFRAME");}
+    static Stage orStage(int index){int rate=OR_ORDER[index];return pframeStage(rate,"OR"+rate);}
+    private static Stage pframeStage(int rate,String id){return new Stage(id,AVC,1080,60,10,-1,true,false,true,true,true,true,false,70,rate,true,true,true,true,true);}
+    // Each slot starts at decoder readiness, not at configure request.
+    static int orNext(int index,long readyElapsed){return readyElapsed>=OR_SLOT_MS?index+1:index;}
+    static long orElapsed(int index,long readyElapsed){return index*(long)OR_SLOT_MS+Math.min(OR_SLOT_MS,Math.max(0,readyElapsed));}
     static final int EXTERNAL_COUNT=20, COUNT=PLAN.length,TOTAL_MS=COUNT*LOCAL_SLOT_MS+ISOLATION_MS;
     static int count(boolean local){return local?COUNT:EXTERNAL_COUNT;}
     static int slotMs(boolean local){return local?LOCAL_SLOT_MS:SLOT_MS;}

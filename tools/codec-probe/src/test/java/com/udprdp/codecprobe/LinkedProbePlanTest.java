@@ -24,6 +24,14 @@ public final class LinkedProbePlanTest {
         }
         LinkedProbePlan.Stage p=LinkedProbePlan.pframeStage();
         check(p.mime.equals(LinkedProbePlan.AVC)&&p.edge==1080&&p.fps==60&&p.mbps==10&&p.idr==-1&&p.cbr&&p.cap==70&&p.rate==90);
+        check(LinkedProbePlan.OR_COUNT==6&&LinkedProbePlan.OR_MS==360000);
+        int[] rates={90,60,60,90,90,60};
+        for(int i=0;i<rates.length;i++){
+            LinkedProbePlan.Stage o=LinkedProbePlan.orStage(i);
+            check(o.rate==rates[i]&&o.cap==p.cap&&o.mime.equals(p.mime)&&o.edge==p.edge&&o.fps==p.fps&&o.mbps==p.mbps&&o.idr==p.idr&&o.cbr==p.cbr&&o.audio==p.audio&&o.async==p.async&&o.headroom==p.headroom&&o.vendor==p.vendor&&o.stdLL==p.stdLL&&o.latency==p.latency&&o.priority==p.priority&&o.qp==p.qp&&o.tvLow==p.tvLow&&o.tvSurface==p.tvSurface&&o.tvBalanced==p.tvBalanced);
+            check(LinkedProbePlan.orNext(i,0)==i&&LinkedProbePlan.orNext(i,59999)==i&&LinkedProbePlan.orNext(i,60000)==i+1);
+            check(LinkedProbePlan.orElapsed(i,-1)==i*60000L&&LinkedProbePlan.orElapsed(i,65000)==(i+1)*60000L);
+        }
         System.out.println("LinkedProbePlanTest PASS");
     }
 }
