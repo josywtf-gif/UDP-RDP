@@ -68,7 +68,7 @@ public final class ProbeActivity extends Activity {
             try(FileOutputStream out=new FileOutputStream(f)){out.write(result.toString().getBytes(StandardCharsets.UTF_8));}
             append("Готово: нажмите 5 для сохранения "+f.getName());
         }));
-        vbv=new Button(this);vbv.setText("7. Всплески P-кадров · до 12 мин");root.addView(vbv);
+        vbv=new Button(this);vbv.setText("7. P_MIN24 · 6 профилей · 24 мин");root.addView(vbv);
         vbv.setOnClickListener(v->chooseVbv());
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
@@ -188,7 +188,7 @@ public final class ProbeActivity extends Activity {
     private void updateGameHud(){
         if(vbvSelected){
             // Avoid changing captured HUD every second during static phases.
-            String text="P-КАДРЫ · 1080p60\n"+(SourceProbeService.running?SourceProbeService.status:"Подготовка");
+            String text="P_MIN24 · 6 ПРОФИЛЕЙ\n"+(SourceProbeService.running?SourceProbeService.status:"Подготовка");
             if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
             return;
         }
@@ -220,8 +220,8 @@ public final class ProbeActivity extends Activity {
     @Override public void onBackPressed(){if(game!=null){stopGame();return;}super.onBackPressed();}
     private void chooseVbv(){
         if(worker!=null||sourceStarting||SourceProbeService.running)return;
-        new android.app.AlertDialog.Builder(this).setTitle("Всплески P-кадров · до 12 мин")
-            .setMessage("Установите 60 Гц и остановите трансляцию UDP-RDP. Разрешите захват всего экрана. Держите смартфон горизонтально и не сворачивайте приложение.\n\nСравним обычный CBR, ограничения QP и VBR при 10 Мбит/с. Неподдерживаемые режимы пропускаются. При перегреве или заряде ≤15% тест остановится.\n\nПосле теста сохраните TXT кнопкой 5. Изображения не сохраняются.")
+        new android.app.AlertDialog.Builder(this).setTitle("P_MIN24 · 6 профилей · 24 мин")
+            .setMessage("Установите 60 Гц и остановите трансляцию UDP-RDP. Разрешите захват всего экрана. Держите смартфон горизонтально и не сворачивайте приложение.\n\nСравним CBR и P_MIN24 на 720p/1080p/1440p при 30 и 60 FPS. 24 этапа по минуте, два прогона каждого режима. Неподдерживаемые этапы отмечаются в отчёте. При перегреве или заряде ≤15% тест остановится.\n\nПосле теста сохраните TXT кнопкой 5. Изображения не сохраняются.")
             .setPositiveButton("Начать",(d,which)->{vbvSelected=true;requestSourceConsent();}).setNegativeButton("Отмена",null).show();
     }
     private void chooseSource(){
@@ -260,7 +260,7 @@ public final class ProbeActivity extends Activity {
             if(vbvSelected)SourceProbeService.burstReport=null;
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append(vbvSelected?"P-кадры · 1080p60 · 10 Мбит/с. Для экспорта нажмите 5.":"EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
+                append(vbvSelected?"P_MIN24 · 6 профилей. Для экспорта нажмите 5.":"EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
             }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();

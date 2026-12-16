@@ -72,7 +72,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         add(Ui.text(this,"⌁  UDP-RDP Diagnostics",26f).apply{typeface=android.graphics.Typeface.create("sans-serif-medium",0)},0)
         val divider=View(this).apply{setBackgroundColor(0xFF293B30.toInt())}
         menu.addView(divider,LinearLayout.LayoutParams(-1,dp(1)).apply{topMargin=dp(12);bottomMargin=dp(16)})
-        burst=button("▷  Всплески P-кадров · до 12 мин",true){
+        burst=button("▷  P_MIN24 · 6 профилей · 24 мин",true){
             startActivity(Intent(this,ProbeActivity::class.java).putExtra("burst",true))
         }.apply{minHeight=dp(54)}
         add(burst,0)

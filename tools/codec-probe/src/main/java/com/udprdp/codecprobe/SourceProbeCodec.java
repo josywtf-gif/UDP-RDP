@@ -12,24 +12,25 @@ final class SourceProbeCodec {
     }
     static MediaCodec create(SourceProbeProfile profile,int width,int height,int rate,int cap,MediaCodec.Callback callback,Handler h,Consumer<String> log,EncoderSweepPlan.Stage experiment) throws Exception {
         final boolean vbvTest=experiment!=null;
-        final int bitrate=vbvTest?10000000:profile.bitrate();
+        final int bitrate=vbvTest?experiment.bitrate:profile.bitrate();
+        final int fps=vbvTest?experiment.fps:profile.fps();
         String mime=profile.mime();
         MediaCodecInfo selected=null;
         for(MediaCodecInfo info:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
             if(!info.isEncoder()||!info.isHardwareAccelerated()||info.isSoftwareOnly()||!Arrays.asList(info.getSupportedTypes()).contains(mime))continue;
             try{
                 MediaCodecInfo.CodecCapabilities c=info.getCapabilitiesForType(mime);
-                if(!c.getVideoCapabilities().areSizeAndRateSupported(width,height,profile.fps())||!Arrays.stream(c.colorFormats).anyMatch(x->x==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface))continue;
+                if(!c.getVideoCapabilities().areSizeAndRateSupported(width,height,fps)||!Arrays.stream(c.colorFormats).anyMatch(x->x==MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface))continue;
                 if(info.getCanonicalName().equals(mime.equals("video/avc")?"c2.qti.avc.encoder":"c2.qti.hevc.encoder")&&selected==null)selected=info;
             }catch(RuntimeException e){log.accept("CAP_FAILED "+info.getName()+" "+e);}
         }
         if(selected==null)throw new UnsupportedProfile("No matching Qualcomm c2.qti hardware "+mime+" Surface encoder");
         MediaCodecInfo.CodecCapabilities caps=selected.getCapabilitiesForType(mime);
         
-        if(rate>profile.fps()&&!caps.getVideoCapabilities().areSizeAndRateSupported(width,height,rate)){
+        if(rate>fps&&!caps.getVideoCapabilities().areSizeAndRateSupported(width,height,rate)){
             throw new UnsupportedProfile("Exact operating rate "+rate+" not advertised; no silent substitution");
         }
-        int bitrateMode=(profile==SourceProbeProfile.VBR||(vbvTest&&experiment.vbr))?MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR:MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
+        int bitrateMode=(!vbvTest&&profile==SourceProbeProfile.VBR)?MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR:MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR;
         if(!caps.getVideoCapabilities().getBitrateRange().contains(bitrate))throw new UnsupportedProfile("Requested bitrate unavailable");
         log.accept("CAPABILITY canonical="+selected.getCanonicalName()+" name="+selected.getName()+" bitrateRange="+caps.getVideoCapabilities().getBitrateRange()+" qpBounds="+(Build.VERSION.SDK_INT>=31&&caps.isFeatureSupported("qp-bounds")));
         if(!caps.getEncoderCapabilities().isBitrateModeSupported(bitrateMode))throw new UnsupportedProfile("Requested bitrate mode unavailable; no silent fallback");
@@ -41,7 +42,7 @@ final class SourceProbeCodec {
         }
         f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
         f.setInteger(MediaFormat.KEY_BIT_RATE,bitrate);f.setInteger(MediaFormat.KEY_BITRATE_MODE,bitrateMode);
-        f.setInteger(MediaFormat.KEY_FRAME_RATE,profile.fps());
+        f.setInteger(MediaFormat.KEY_FRAME_RATE,fps);
         if(rate>0)f.setInteger(MediaFormat.KEY_OPERATING_RATE,rate);
         
         if(cap>0)f.setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,(float)cap);
@@ -76,12 +77,8 @@ final class SourceProbeCodec {
             }
             f.setInteger(count,1);
             if(experiment.key!=null){
-                if(EncoderSweepPlan.QTI_P_MIN.equals(experiment.key)){
-                    MediaCodec.ParameterDescriptor d=codec.getSupportedVendorParameters().contains(experiment.key)
-                        ?codec.getParameterDescriptor(experiment.key):null;
-                    if(d==null||d.getType()!=MediaFormat.TYPE_INTEGER)
-                        throw new UnsupportedProfile("Missing integer vendor parameter "+experiment.key);
-                }else if(!caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_QpBounds)){
+                if(Build.VERSION.SDK_INT<31)throw new UnsupportedProfile("Public P QP bound requires API 31");
+                if(!caps.isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_QpBounds)){
                     // Probe the public API 31 key in isolation, even if the device
                     // omits the feature. Accepted configuration alone proves nothing.
                     log.accept("UNADVERTISED_QP_BOUNDS isolated request "+experiment.key);

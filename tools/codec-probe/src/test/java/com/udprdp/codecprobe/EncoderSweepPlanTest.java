@@ -46,43 +46,64 @@ public final class EncoderSweepPlanTest {
                 t.add(at(ms),at(ms+15),100,29,2,false);
             }
         }
-        String report=t.report(s,EncoderSweepPlan.at(1),2,true,writer);
-        has(t.report(s,EncoderSweepPlan.at(1),2,false,writer),"sizeResult=INCOMPLETE");
+        String report=t.report(s,EncoderSweepPlan.at(3),2,true,writer);
+        has(t.report(s,EncoderSweepPlan.at(3),2,false,writer),"sizeResult=INCOMPLETE");
         has(report,"sampledCuts=7/7");has(report,"peakKeyBytes=0");has(report,"peakNonKey32ms=300");
         has(report,"sizeResult=NO_SPIKE_OBSERVED");has(report,"pBelowRequested=0");
         has(log.toString(),"holdMs=10000");has(log.toString(),"peakPicture=2");
         t.add(at(56780),at(56790),700000,1,1,true);
-        has(t.report(s,EncoderSweepPlan.at(1),2,true,writer),"sizeResult=LARGE_KEY");
+        has(t.report(s,EncoderSweepPlan.at(3),2,true,writer),"sizeResult=LARGE_KEY");
         t.add(at(56800),at(56810),131072,1,2,false);
         t.add(at(56820),at(56826),702897,-1,0,false);
-        report=t.report(s,EncoderSweepPlan.at(1),2,true,writer);
+        report=t.report(s,EncoderSweepPlan.at(3),2,true,writer);
         has(report,"sizeResult=SPIKES");has(report,"peakNonKey32ms=833969");
         has(report,"pBelowRequested=1");has(report,"floorEvidence=BELOW_REQUEST");has(report,"nonKeyGe128KiB=2");
         t.add(0,at(56831),7000,-1,0,false);
-        has(t.report(s,EncoderSweepPlan.at(1),2,true,writer),"sizeResult=INCOMPLETE");
+        has(t.report(s,EncoderSweepPlan.at(3),2,true,writer),"sizeResult=INCOMPLETE");
         for(int i=0;i<4500;i++)t.add(at(58000),at(58010),50,-1,0,false);
         check(t.n==4500&&t.overflow>0);
         t=new EncoderSweepPlan.Trace();
-        report=t.report(s,EncoderSweepPlan.at(1),2,true,writer);
+        report=t.report(s,EncoderSweepPlan.at(3),2,true,writer);
         has(report,"sizeResult=INCOMPLETE");has(report,"floorEvidence=NO_P_QP");
         EncoderSweepPlan.end();
     }
     public static void main(String[] args) throws Exception {
-        check(EncoderSweepPlan.count()==12&&EncoderSweepPlan.seconds()==720);
+        check(EncoderSweepPlan.count()==24&&EncoderSweepPlan.seconds()==1440);
         Map<String,Integer> counts=new HashMap<>();
-        for(int i=0;i<12;i++){
+        int[][] expected={{1280,720,30,4},{1280,720,60,6},{1920,1080,30,7},
+            {1920,1080,60,10},{2560,1440,30,12},{2560,1440,60,18}};
+        for(int i=0;i<24;i++){
             EncoderSweepPlan.Stage s=EncoderSweepPlan.at(i);
-            check(s==EncoderSweepPlan.at(11-i));
+            check(s==EncoderSweepPlan.at(23-i));
             counts.merge(s.label,1,Integer::sum);
-            check(s.baseline()==(i==0||i==11));
-            check(s.vbr==(i==5||i==6));
-            if(s.key!=null)check(!s.vbr&&s.value>=24&&s.value<=32);
+            int j=i<12?i:23-i;
+            int[] p=expected[j/2];
+            check(s.width==p[0]&&s.height==p[1]&&s.fps==p[2]&&s.bitrate==p[3]*1_000_000);
+            check(s.baseline()==(j%2==0));
+            check(s.cap==(s.fps==30?31:70)&&s.rate==(s.fps==30?45:90));
+            check(s.minimumCutFrames()==(s.fps==30?23:45));
+            if(s.baseline())check(s.value==0&&s.key==null);
+            else check(s.value==24&&s.key.equals("video-qp-p-min"));
         }
-        check(counts.size()==6);for(int c:counts.values())check(c==2);
-        check(EncoderSweepPlan.at(1).key.equals("video-qp-p-min"));
-        check(EncoderSweepPlan.at(3).key.equals(EncoderSweepPlan.QTI_P_MIN));
-        check(EncoderSweepPlan.at(4).key.equals("video-qp-min"));
+        check(counts.size()==12);for(int n:counts.values())check(n==2);
         scene();trace();
+        // 30fps cut evidence must not inherit the 45-frame 60fps requirement.
+        EncoderSweepPlan.Scene low=EncoderSweepPlan.begin(ORIGIN);
+        EncoderSweepPlan.Trace thirty=new EncoderSweepPlan.Trace();
+        thirty.add(at(11000),at(11007),150,31,2,false);
+        for(int i=0;i<EncoderSweepPlan.cuts();i++){
+            int cut=EncoderSweepPlan.cutMs(i);
+            if(i>0)low.phase(at(cut-EncoderSweepPlan.holdMs(i)));
+            low.phase(at(cut));
+            for(int f=0;f<30;f++){
+                int ms=cut+f*33;
+                thirty.add(at(ms),at(ms+15),100,29,2,false);
+            }
+        }
+        PrintWriter sink=new PrintWriter(new StringWriter());
+        has(thirty.report(low,EncoderSweepPlan.at(1),2,true,sink),"sampledCuts=7/7");
+        has(thirty.report(low,EncoderSweepPlan.at(3),4,true,sink),"sampledCuts=0/7");
+        EncoderSweepPlan.end();
         File dir=Files.createTempDirectory("sweep-test").toFile();
         try{
             File old=new File(dir,"source-frame-qp-123.txt"),current=new File(dir,EncoderSweepPlan.PREFIX+"789.txt");

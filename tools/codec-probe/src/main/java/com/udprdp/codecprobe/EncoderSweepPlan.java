@@ -6,25 +6,35 @@ import java.util.concurrent.atomic.AtomicLongArray;
 /** Isolated encoder probe. The control and all variants see the same seven cuts. */
 final class EncoderSweepPlan {
     static final int SLOT_SECONDS=60;
-    static final String PREFIX="source-p-burst-31-";
-    static final String QTI_P_MIN="vendor.qti-ext-enc-qp-range.qp-p-min";
+    static final String PREFIX="source-p-min24-32-";
     static final class Stage {
         final String label,key;
-        final int value;
-        final boolean vbr;
-        Stage(String label,String key,int value,boolean vbr){
-            this.label=label;this.key=key;this.value=value;this.vbr=vbr;
+        final int value,width,height,fps,bitrate,cap,rate;
+        Stage(int width,int height,int fps,int mbps,boolean candidate){
+            this.width=width;this.height=height;this.fps=fps;
+            this.bitrate=mbps*1_000_000;this.cap=fps==30?31:70;this.rate=fps==30?45:90;
+            this.key=candidate?"video-qp-p-min":null;this.value=candidate?24:0;
+            this.label=height+"p"+fps+"_"+(candidate?"P_MIN24":"CBR_CONTROL");
         }
-        boolean baseline(){return key==null&&!vbr;}
+        boolean baseline(){return key==null;}
+        int minimumCutFrames(){return (fps*3+3)/4;}
     }
-    private static final Stage[] PASS={
-        new Stage("CBR_CONTROL",null,0,false),
-        new Stage("P_MIN24","video-qp-p-min",24,false),
-        new Stage("P_MIN32","video-qp-p-min",32,false),
-        new Stage("QTI_P_MIN28",QTI_P_MIN,28,false),
-        new Stage("ALL_MIN28","video-qp-min",28,false),
-        new Stage("VBR_10M",null,0,true)
+    // Snapshot of the six default custom profiles from StreamQualityPreset and
+    // FixedFpsPolicy. Exact A/B pairs; reverse the entire pass to balance drift.
+    private static final int[][] PROFILES={
+        {1280,720,30,4},{1280,720,60,6},{1920,1080,30,7},
+        {1920,1080,60,10},{2560,1440,30,12},{2560,1440,60,18}
     };
+    private static final Stage[] PASS=pass();
+    private static Stage[] pass(){
+        Stage[] stages=new Stage[PROFILES.length*2];
+        for(int i=0;i<PROFILES.length;i++){
+            int[] p=PROFILES[i];
+            stages[2*i]=new Stage(p[0],p[1],p[2],p[3],false);
+            stages[2*i+1]=new Stage(p[0],p[1],p[2],p[3],true);
+        }
+        return stages;
+    }
     static int count(){return PASS.length*2;}
     static int seconds(){return count()*SLOT_SECONDS;}
     static Stage at(int index){return PASS[index<PASS.length?index:count()-1-index];}
@@ -121,7 +131,7 @@ final class EncoderSweepPlan {
                 }
                 long held=city>0&&hold>0?city-hold:-1;
                 boolean drawn=city>0&&(holdMs(k)==0||held>0&&Math.abs(held-holdMs(k)*1000L)<=50000);
-                boolean sampled=drawn&&before>=0&&after>=0&&pts[after]-city<=100000&&frames>=45&&biggest>=0;
+                boolean sampled=drawn&&before>=0&&after>=0&&pts[after]-city<=100000&&frames>=stage.minimumCutFrames()&&biggest>=0;
                 if(sampled)covered++;
                 out.println("CUT stage="+index+" holdMs="+holdMs(k)+" holdDrawUs="+hold+" cityDrawUs="+city+
                     " actualHoldUs="+held+" sampled="+sampled+" before="+before+" after="+after+
@@ -131,7 +141,7 @@ final class EncoderSweepPlan {
             }
             String evidence=stage.value==0?"CONTROL":below>0?"BELOW_REQUEST":knownP==0?"NO_P_QP":"OBSERVED_ONLY";
             boolean complete=finished&&covered==cuts()&&overflow==0&&invalid==0&&backwards==0;
-            return "BURST_SUMMARY stage="+index+" mode="+stage.label+" frames="+measured+" invalidPts="+invalid+
+            return "BURST_SUMMARY stage="+index+" mode="+stage.label+" targetFps="+stage.fps+" targetBitrate="+stage.bitrate+" frames="+measured+" invalidPts="+invalid+
                 " backwards="+backwards+" overflow="+overflow+" sampledCuts="+covered+"/"+cuts()+
                 " peakNonKeyBytes="+peak+" nonKeyGe128KiB="+large+" peakKeyBytes="+peakKey+" peakNonKey32ms="+max32+
                 " pWithQp="+knownP+" otherOrUnknown="+unknown+" pBelowRequested="+below+" floorEvidence="+evidence+
