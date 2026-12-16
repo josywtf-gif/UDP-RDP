@@ -15,8 +15,7 @@ import java.util.zip.*;
 public final class ProbeActivity extends Activity {
     private static final int EXPORT=1, IMPORT=2, CAPTURE=3, EXPORT_SOURCE=4;
     private File sourceExport;
-    private Button source,sourceSave,frameControl,vbv;
-    private boolean vbvSelected;
+    private Button source,sourceSave;
     private TextView sourceStatus;
     private boolean sourceStarting,tv;
     private FrameLayout content;
@@ -57,19 +56,7 @@ public final class ProbeActivity extends Activity {
         load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
         save=new Button(this);save.setText("3. Сохранить отчёт и образцы ZIP");root.addView(save);
         source=new Button(this);source.setText("4. Qualcomm EXTREME — 60 Гц");root.addView(source);
-        sourceSave=new Button(this);sourceSave.setText("5. Сохранить последний TXT-отчёт");root.addView(sourceSave);
-        frameControl=new Button(this);frameControl.setText("6. Возможности управления кадром");root.addView(frameControl);
-        frameControl.setOnClickListener(v->start(()->{
-            StringBuilder result=new StringBuilder();
-            CodecProbe.frameControlCapabilities(line->{result.append(line).append('\n');append(line);});
-            File dir=new File(getFilesDir(),"source-reports");
-            if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create report directory");
-            File f=new File(dir,"frame-control-"+System.currentTimeMillis()+".txt");
-            try(FileOutputStream out=new FileOutputStream(f)){out.write(result.toString().getBytes(StandardCharsets.UTF_8));}
-            append("Готово: нажмите 5 для сохранения "+f.getName());
-        }));
-        vbv=new Button(this);vbv.setText("7. Qualcomm Frame QP — 6 минут");root.addView(vbv);
-        vbv.setOnClickListener(v->chooseVbv());
+        sourceSave=new Button(this);sourceSave.setText("5. Сохранить отчёт задержки TXT");root.addView(sourceSave);
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
         video=new SurfaceView(this);
@@ -77,7 +64,7 @@ public final class ProbeActivity extends Activity {
         scroll=new ScrollView(this);
         report=new TextView(this);report.setTextIsSelectable(true);
         scroll.addView(report);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,2f));
-        controls=new Button[]{local,load,save,source,sourceSave,frameControl,vbv};
+        controls=new Button[]{local,load,save,source,sourceSave};
         for(Button b:controls)com.udprdp.common.Ui.INSTANCE.styleButton(this,b,b==source,false);
         root.setBackground(ambient);
         if(tv){
@@ -132,7 +119,7 @@ public final class ProbeActivity extends Activity {
         boolean ready=s!=null&&s.isValid();
         local.setEnabled(idle&&ready);load.setEnabled(idle&&ready);save.setEnabled(idle);
         source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Qualcomm EXTREME — 60 Гц");
-        source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);frameControl.setEnabled(idle);vbv.setEnabled(idle&&!tv);
+        source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);
         sourceStatus.setText(SourceProbeService.status);
         if(tv)updateRemoteFocus();
     }
@@ -168,7 +155,7 @@ public final class ProbeActivity extends Activity {
     private void openGame(){
         previousOrientation=getRequestedOrientation();
         SourceGameClock.reset();
-        ambient.setAnimating(false);game=new GameStressView(this);game.setVbvTransitions(vbvSelected);menu.setVisibility(View.GONE);
+        ambient.setAnimating(false);game=new GameStressView(this);menu.setVisibility(View.GONE);
         content.addView(game,new FrameLayout.LayoutParams(-1,-1));
         gameHud=new TextView(this);gameHud.setTextColor(0xffe6f5ea);gameHud.setTextSize(12);
         gameHud.setTypeface(android.graphics.Typeface.MONOSPACE);gameHud.setBackgroundColor(0xb5101715);
@@ -179,14 +166,8 @@ public final class ProbeActivity extends Activity {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
     private void updateGameHud(){
-        if(vbvSelected){
-            // Avoid changing captured HUD every second during static phases.
-            String text="QUALCOMM FRAME QP · 6 минут\n"+(SourceProbeService.running?SourceProbeService.status:"Подготовка");
-            if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
-            return;
-        }
         long seconds=(SourceGameClock.remainingMs(android.os.SystemClock.elapsedRealtime())+999)/1000;
-        String text=String.format(Locale.ROOT,"%s  %02d:%02d\n%s\n%s","QUALCOMM EXTREME",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
+        String text=String.format(Locale.ROOT,"QUALCOMM EXTREME  %02d:%02d\n%s\n%s",seconds/60,seconds%60,SourceProbeService.running?SourceProbeService.status:"Подготовка",SourceProbeService.running?SourceProbeService.hud:"Ожидание захвата");
         if(!android.text.TextUtils.equals(gameHud.getText(),text))gameHud.setText(text);
     }
     private void closeGame(){
@@ -199,25 +180,22 @@ public final class ProbeActivity extends Activity {
         if(SourceProbeService.running||sourceStarting)startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));
     }
     @Override public void onBackPressed(){if(game!=null){stopGame();return;}super.onBackPressed();}
-    private void chooseVbv(){
-        if(worker!=null||sourceStarting||SourceProbeService.running)return;
-        new android.app.AlertDialog.Builder(this).setTitle("Qualcomm Frame QP — 6 минут")
-            .setMessage("60 Гц вручную, остановите UDP-RDP, желательно заряд от 70%. 6 этапов по 60 секунд: два штатных прогона, QP40 без и с qpEnable (каждый дважды). Команда повторяется после каждого готового кадра; измеряется размер и фактический QP, если доступен. При перегреве или заряде ≤15% остановка. Старые отчёты этой серии удаляются при старте нового теста. Не сворачивайте приложение. Один TXT через кнопку 5.")
-            .setPositiveButton("Начать",(d,which)->{vbvSelected=true;requestSourceConsent();}).setNegativeButton("Отмена",null).show();
-    }
     private void chooseSource(){
         if(worker!=null||sourceStarting)return;
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
         new android.app.AlertDialog.Builder(this).setTitle("Qualcomm EXTREME — 60 Гц")
             .setMessage("Вручную установите 60 Гц в настройках смартфона. Остановите UDP-RDP. Непрерывный тест: "+SourceProbeProfile.AUTO_COUNT+" этапов, без охлаждающих пауз. При отклонении герцовки, перегреве или низком заряде тест остановится. Следующий запуск продолжит незавершённый этап. Без зарядки, не сворачивайте приложение.")
-            .setPositiveButton("Начать",(d,which)->{vbvSelected=false;requestSourceConsent();})
+            .setPositiveButton("Начать",(d,which)->requestSourceConsent())
             .setNegativeButton("Отмена",null).show();
     }
     private void chooseSourceReport(){
-        File latest=EncoderSweepPlan.latestReport(new File(getFilesDir(),"source-reports"));
-        if(latest==null){append("Нет TXT-отчётов");return;}
-        sourceExport=latest;
-        pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,latest.getName()),EXPORT_SOURCE);
+        File dir=new File(getFilesDir(),"source-reports");File[] files=dir.listFiles(f->f.isFile()&&f.getName().endsWith(".txt"));
+        if(files==null||files.length==0){append("Нет отчётов захвата");return;}
+        java.util.Arrays.sort(files,(x,y)->Long.compare(y.lastModified(),x.lastModified()));
+        String[] names=new String[files.length];for(int i=0;i<files.length;i++)names[i]=files[i].getName();
+        new android.app.AlertDialog.Builder(this).setTitle("Выберите отчёт").setItems(names,(d,i)->{
+            sourceExport=files[i];pick(new Intent(Intent.ACTION_CREATE_DOCUMENT).setType("text/plain").addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE,names[i]),EXPORT_SOURCE);
+        }).show();
     }
     interface Task {void run() throws Exception;}
     private void start(Task task) {
@@ -234,10 +212,10 @@ public final class ProbeActivity extends Activity {
         super.onActivityResult(request,result,data);
         if(result!=RESULT_OK||data==null||worker!=null||SourceProbeService.running)return;
         if(request==CAPTURE){
-            Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("vbvTest",vbvSelected);
+            Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data);
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
                 sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);
-                append(vbvSelected?"Frame QP: 6 этапов, CBR10, физические 60 Гц.":"EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
+                append("EXTREME: "+SourceProbeProfile.AUTO_COUNT+" этапов, физические 60 Гц.");
             }catch(Exception e){sourceStarting=false;closeGame();buttons();append("Не удалось запустить тест: "+e);}return;
         }
         if(data.getData()==null)return;Uri uri=data.getData();
@@ -246,7 +224,7 @@ public final class ProbeActivity extends Activity {
             if(f!=null)start(()->{
                 try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(uri,"w")){
                     if(out==null)throw new IOException("Cannot open destination");copy(in,out,16L*1024*1024);
-                }append("TXT-отчёт сохранён");
+                }append("Отчёт задержки сохранён");
             });return;
         }
         if(request==EXPORT){

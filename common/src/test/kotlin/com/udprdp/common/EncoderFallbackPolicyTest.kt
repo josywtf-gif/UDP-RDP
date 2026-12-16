@@ -13,18 +13,6 @@ class EncoderFallbackPolicyTest {
         assertEquals(10f,p.keyIntervalForSelection(-1),0f)
         assertEquals(10f,p.keyIntervalForSelection(9),0f)
     }
-    @Test fun defaultGopIsOnDemandAndSavedManualSelectionsStayValid() {
-        val p=EncoderFallbackPolicy
-        val default=p.DEFAULT_KEY_INTERVAL_SELECTION
-        assertEquals(8,default)
-        assertEquals(-1f,p.keyIntervalForSelection(default),0f)
-        for(resolution in StreamResolution.entries)for(fps in StreamQualityPreset.streamFps) {
-            assertEquals(-1f,p.keyIntervalForSelection(ManualTuning.forPreset(false,4,default)),0f)
-            assertEquals(-1f,p.keyIntervalForSelection(ManualTuning.forPreset(true,default,default)),0f)
-            for(saved in 0..8)assertEquals(saved,ManualTuning.forPreset(true,saved,default))
-        }
-        assertEquals(10f,p.keyInterval(p.keyIntervalForSelection(default),true),0f)
-    }
     @Test fun onDemandGopFallbackDoesNotAffectPeriodicIntervals() {
         val p=EncoderFallbackPolicy
         assertEquals(-1f,p.keyInterval(-1f,false),0f)
@@ -33,20 +21,6 @@ class EncoderFallbackPolicyTest {
             assertEquals(seconds,p.keyInterval(seconds,false),0f)
             assertEquals(seconds,p.keyInterval(seconds,true),0f)
         }
-    }
-    @Test fun pMin24ScopeCoversAllFixedProfilesAndExcludesUnverifiedCodecs() {
-        val p=EncoderFallbackPolicy
-        for(resolution in StreamResolution.entries)for(fps in StreamQualityPreset.streamFps) {
-            assertTrue("${resolution.name}/$fps",p.pMin24Eligible("c2.qti.avc.encoder","video/avc",fps,31,true))
-            assertTrue(p.pMin24Eligible("c2.qti.avc.encoder","video/avc",fps,37,true))
-            assertFalse(p.pMin24Eligible("c2.qti.avc.encoder","video/avc",fps,30,true))
-            assertFalse(p.pMin24Eligible("c2.qti.avc.encoder","video/avc",fps,37,false))
-            assertFalse(p.pMin24Eligible("c2.qti.hevc.encoder","video/hevc",fps,37,true))
-            assertFalse(p.pMin24Eligible("c2.mtk.avc.encoder","video/avc",fps,37,true))
-            assertFalse(p.pMin24Eligible("c2.android.avc.encoder","video/avc",fps,37,true))
-            assertFalse(p.pMin24Eligible("c2.qti.avc.encoder","video/hevc",fps,37,true))
-        }
-        assertFalse(p.pMin24Eligible("c2.qti.avc.encoder","video/avc",120,37,true))
     }
     @Test fun measuredScopeOnly() {
         val p=EncoderFallbackPolicy

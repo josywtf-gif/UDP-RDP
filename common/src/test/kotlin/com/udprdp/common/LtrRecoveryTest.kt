@@ -15,24 +15,6 @@ class LtrRecoveryTest {
     private val p29="41fa258d1b7386ec"
     private val p30="41fc4a8fcf1a3771"
     private val p31="41feb913c68d71ad"
-    @Test fun extendedPeerProfilesAndExactLocalSeries() {
-        for(fps in listOf(30,60))for(h in listOf(720,1080,1440)){
-            assertTrue(LtrRecovery.peerProfile(true,h*16/9,h,fps))
-            assertEquals(fps==60 && h==1080,LtrRecovery.peerProfile(false,h*16/9,h,fps))
-        }
-        for(count in 2..9){
-            val flags=Wire.localSeriesFlags(count) or Wire.END
-            assertEquals(count,Wire.localSeriesCount(flags))
-            assertTrue(LtrRecovery.exactLocalSeries(true,count,100,101+count,flags))
-            assertFalse(LtrRecovery.exactLocalSeries(false,count,100,101+count,flags))
-            assertFalse(LtrRecovery.exactLocalSeries(true,count,99,101+count,flags))
-            assertFalse(LtrRecovery.exactLocalSeries(true,count,100,101+count,flags or Wire.KEY))
-            assertFalse(LtrRecovery.exactLocalSeries(true,count+1,100,101+count,flags))
-            assertTrue(LtrRecovery.exactLocalSeries(true,count,Int.MAX_VALUE,Int.MIN_VALUE+count,flags))
-        }
-        assertEquals(0,Wire.localSeriesCount(0x20))
-        assertEquals(0,Wire.localSeriesCount(Wire.KEY or Wire.CONFIG))
-    }
     @Test fun recognizesActualSampleHeadersAndRejectsUnknown() {
         val h=AvcLtrHeaders.from(config)!!
         assertTrue(h.picture(nal(idr))!!.marksZero)
@@ -162,20 +144,6 @@ class LtrRecoveryTest {
         assertFalse(g.expired(219))
         assertTrue(g.expired(220)) // total deadline from native loss, not successor
     }
-    @Test fun isolatedTailSharesTheSuccessorAndRecoveryDeadlines() {
-        val now=100L
-        val start=now-20L
-        assertEquals(LtrRecovery.GapAction.WAIT,LtrRecovery.nativeGap(1,false,LtrRecovery.canWaitForSuccessor(20),now,-1))
-        assertEquals(LtrRecovery.GapAction.TRY,LtrRecovery.nativeGap(0,true,true,now+4,start))
-        assertEquals(LtrRecovery.GapAction.IDR,LtrRecovery.nativeGap(0,false,true,now+5,start))
-        for(wait in listOf(25L,46L))
-            assertEquals(LtrRecovery.GapAction.IDR,LtrRecovery.nativeGap(1,false,LtrRecovery.canWaitForSuccessor(wait),now,-1))
-        val rx=LtrRecovery{}
-        rx.key(config,nal(idr),100,1);rx.decoded(100,1)
-        assertTrue(rx.beginGap(nal(p2),1,now,now-46))
-        assertFalse(rx.expired(now+73))
-        assertTrue(rx.expired(now+74))
-    }
     @Test fun realNativeLossNeverDefersMultipleOrUnprovenHoles() {
         val gap=LtrRecovery.Companion
         assertEquals(LtrRecovery.GapAction.IDR,gap.nativeGap(2,false,true,100,-1))
@@ -189,40 +157,6 @@ class LtrRecoveryTest {
         assertFalse(g.beginGap(nal(p2),2,110,100))
         assertFalse(g.beginGap(nal(p2),1,220,100))
         assertTrue(g.canRecover())
-    }
-    @Test fun exactLocalSeriesRequiresConfirmedAnchorAndMatchingFrameNum() {
-        val rx=LtrRecovery(renewable=true){}
-        val successor="41e6208bffdbd3c0" // frame_num=3, normal reference
-        val repair="41e8b91045ffdbd3" // frame_num=4, explicit L0 slot zero
-        rx.key(config,nal(idr),100,1)
-        assertFalse(rx.beginGap(nal(successor),1,10,0,2))
-        rx.decoded(100,1)
-        assertFalse(rx.beginGap(nal(successor),1,10,0,1))
-        assertFalse(rx.beginGap(nal(successor),1,10,0,3))
-        assertFalse(rx.beginGap(nal(successor),2,10,0,2))
-        assertFalse(rx.beginGap(nal(successor),1,120,0,2))
-        assertFalse(rx.beginGap(nal(successor),1,10,0,10))
-        assertTrue(rx.beginGap(nal(successor),1,10,0,2))
-        assertEquals(100L,rx.remoteAnchor())
-        assertFalse(rx.authorizeRemote(99,11))
-        assertTrue(rx.authorizeRemote(100,11))
-        assertFalse(rx.candidate(nal(successor),103,1))
-        assertTrue(rx.candidate(nal(repair),104,1))
-        assertFalse(rx.decoded(104,2))
-        assertTrue(rx.decoded(104,1))
-        val legacy=LtrRecovery{}
-        legacy.key(config,nal(idr),100,1);legacy.decoded(100,1)
-        assertFalse(legacy.beginGap(nal(successor),1,10,0,2))
-    }
-    @Test fun admissionUsesNegotiatedAvcAndNoBNotResolutionFpsOrCodecName() {
-        for(transport in listOf("native","native_smooth","tcp")) {
-            assertTrue(LtrRecovery.eligible(true,"video/avc",true,transport))
-            assertFalse(LtrRecovery.eligible(false,"video/avc",true,transport))
-            assertFalse(LtrRecovery.eligible(true,"video/hevc",true,transport))
-            assertFalse(LtrRecovery.eligible(true,"video/avc",false,transport))
-        }
-        assertFalse(LtrRecovery.eligible(true,"video/avc",true,"legacy"))
-        assertFalse(LtrRecovery.eligible(true,"video/avc",true,"unknown"))
     }
     @Test fun renewablePolicyIncludesAdbTcpWithoutChangingOtherTransports() {
         assertTrue(LtrRecovery.supportsRenewal("native",false))

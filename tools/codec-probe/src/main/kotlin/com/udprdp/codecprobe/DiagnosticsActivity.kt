@@ -29,7 +29,6 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
     private lateinit var wifi:Button
     private lateinit var usb:Button
     private lateinit var loopback:Button
-    private lateinit var pframeLocal:Button
     private lateinit var receiver:Button
     private lateinit var local:Button
     private lateinit var hzValue:TextView
@@ -39,8 +38,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
     private data class Seen(val tv:Tv,val at:Long)
     private val devices=LinkedHashMap<String,Seen>()
     private var useUsb=false
-    private var useLoopback=true
-    private var usePframe=true
+    private var useLoopback=false
     private var foreground=false
     private var awaiting=false
     private var target:String?=null
@@ -63,7 +61,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         if(tvRole){openReceiver();return}
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor=Ui.ink;window.navigationBarColor=Ui.ink
-        useUsb=false;useLoopback=true;usePframe=true
+        useUsb=false;useLoopback=true
         root=FrameLayout(this).apply{background=ambient}
         menu=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(20),dp(20),dp(20),dp(20))}
         showMenu();setContentView(root)
@@ -78,28 +76,27 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         val emblem=ImageView(this).apply{setImageResource(com.udprdp.codecprobe.R.drawable.diag_pulse);contentDescription=null;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO}
         hero.addView(emblem,LinearLayout.LayoutParams(dp(136),dp(136)).apply{gravity=Gravity.CENTER_HORIZONTAL;bottomMargin=dp(16)})
         heroAdd(centered("Полная диагностика",25f).apply{typeface=android.graphics.Typeface.create("sans-serif-medium",0)})
-        modeLabel=centered("LOOPBACK · LTR FAST / USE / TAIL · 1080p60 / 10 Мбит/с",15f,true);heroAdd(modeLabel,0)
-        durationValue=centered("12:00",42f).apply{typeface=android.graphics.Typeface.create("sans-serif-medium",0)};heroAdd(durationValue,12)
+        modeLabel=centered("Все подсистемы · LOOPBACK",15f,true);heroAdd(modeLabel,0)
+        durationValue=centered("60:00",42f).apply{typeface=android.graphics.Typeface.create("sans-serif-medium",0)};heroAdd(durationValue,12)
         heroAdd(centered("Планируемая продолжительность",14f,true),0)
         val hzRow=LinearLayout(this).apply{orientation=LinearLayout.HORIZONTAL;gravity=Gravity.CENTER_VERTICAL}
         hzRow.addView(Ui.text(this,"Физическая частота экрана",14f).apply{setTextColor(Ui.muted)},LinearLayout.LayoutParams(0,-2,1f))
         hzValue=Ui.text(this,"—",18f).apply{setTextColor(Ui.mint)};hzRow.addView(hzValue)
         heroAdd(hzRow,20)
-        status=centered("Только смартфон · без телевизора",14f,true);heroAdd(status,4)
-        start=button("▷  Тест крупных P-кадров",true){begin()}.apply{textSize=16f;minHeight=dp(58);minimumHeight=dp(58)}
+        status=centered("Внешний приёмник не требуется",14f,true);heroAdd(status,4)
+        start=button("▷  Запустить полную диагностику",true){begin()}.apply{textSize=16f;minHeight=dp(58);minimumHeight=dp(58)}
         heroAdd(start,18)
         heroAdd(centered("Автоматический отчёт в Downloads",13f,true),6)
         val advanced=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;visibility=View.GONE}
         add(button("Другие режимы и история"){advanced.visibility=if(advanced.visibility==View.VISIBLE)View.GONE else View.VISIBLE},16)
         add(advanced,0)
         fun extra(v:View){advanced.addView(v,LinearLayout.LayoutParams(-1,-2).apply{topMargin=dp(8)})}
-        pframeLocal=button("Смартфон · LTR FAST / USE / TAIL · 12 мин"){select(false,true,true)}
-        wifi=button("Wi-Fi · крупные P-кадры · 30 мин"){select(false,false,true)}
+        wifi=button("Wi-Fi · RTP / RS-FEC · 30 мин"){select(false)}
         usb=button("ADB USB · TCP · 30 мин"){select(true)}
         loopback=button("Полная диагностика · LOOPBACK"){select(false,true)}
         receiver=button("Режим приёмника"){openReceiver()}
         local=button("Локальные тесты и история"){startActivity(Intent(this,ProbeActivity::class.java))}
-        extra(pframeLocal);extra(wifi);extra(usb);extra(loopback);extra(receiver);extra(local)
+        extra(wifi);extra(usb);extra(loopback);extra(receiver);extra(local)
         updateSelection()
     }
     private fun showMenu(){
@@ -108,12 +105,12 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         root.addView(ScrollView(this).apply{isFillViewport=true;addView(menu,FrameLayout.LayoutParams(-1,-2))},FrameLayout.LayoutParams(-1,-1))
     }
     private fun openReceiver(){startActivity(Intent(this,com.udprdp.receiver.MainActivity::class.java));if(tvRole)finish()}
-    private fun select(value:Boolean,localMode:Boolean=false,largeP:Boolean=false){
+    private fun select(value:Boolean,localMode:Boolean=false){
         if(awaiting||game!=null||StreamService.running||StreamService.cleaningUp)return
-        if(useUsb!=value||useLoopback!=localMode||usePframe!=largeP){stopBrowse();useUsb=value;useLoopback=localMode;usePframe=largeP;getPreferences(MODE_PRIVATE).edit().putBoolean("usb",value).putBoolean("loopback",localMode).apply();syncBrowse()}
+        if(useUsb!=value||useLoopback!=localMode){stopBrowse();useUsb=value;useLoopback=localMode;getPreferences(MODE_PRIVATE).edit().putBoolean("usb",value).putBoolean("loopback",localMode).apply();syncBrowse()}
         updateSelection();refresh()
     }
-    private fun updateSelection(){Ui.styleButton(this,wifi,!useUsb&&!useLoopback,false);Ui.styleButton(this,usb,useUsb,false);Ui.styleButton(this,loopback,useLoopback&&!usePframe,false);Ui.styleButton(this,pframeLocal,useLoopback&&usePframe,false)}
+    private fun updateSelection(){Ui.styleButton(this,wifi,!useUsb&&!useLoopback,false);Ui.styleButton(this,usb,useUsb,false);Ui.styleButton(this,loopback,useLoopback,false)}
     private fun syncBrowse(){
         if(!foreground||awaiting||game!=null||StreamService.running||StreamService.cleaningUp)return
         if(useLoopback)return
@@ -144,11 +141,10 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         val hz=getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)?.refreshRate
         hzValue.text=hz?.let{String.format(Locale.ROOT,"%.0f Гц",it)} ?: "—"
         hzValue.setTextColor(if(hz!=null&&SourceProbeProfile.matchesHz(hz))Ui.mint else Ui.danger)
-        durationValue.text=if(useLoopback&&usePframe)"12:00" else if(useLoopback)"60:00" else "30:00"
-        start.text=if(useLoopback&&usePframe)"▷  Проверить ранний LTR USE и очередь" else if(usePframe)"▷  Тест крупных P-кадров" else "▷  Запустить полную диагностику"
-        modeLabel.text=if(useLoopback&&usePframe)"LOOPBACK · LTR FAST / USE / TAIL · 1080p60 / 10 Мбит/с" else if(usePframe)"Wi-Fi · крупные P-кадры · 1080p60 / 10 Мбит/с" else if(useLoopback)"Все подсистемы · LOOPBACK" else "ADB USB · TCP"
+        durationValue.text=if(useLoopback)"60:00" else "30:00"
+        modeLabel.text=if(useLoopback)"Все подсистемы · LOOPBACK" else if(useUsb)"ADB USB · TCP" else "Wi-Fi · RTP / RS-FEC"
         val busy=awaiting||StreamService.running||StreamService.cleaningUp
-        wifi.isEnabled=!busy;usb.isEnabled=!busy;loopback.isEnabled=!busy;pframeLocal.isEnabled=!busy;receiver.isEnabled=!busy;local.isEnabled=!busy
+        wifi.isEnabled=!busy;usb.isEnabled=!busy;loopback.isEnabled=!busy;receiver.isEnabled=!busy;local.isEnabled=!busy
         start.isEnabled=!busy&&found.isNotEmpty()
         status.text=when { awaiting->"Ожидание разрешения Android…";StreamService.cleaningUp->"Сохранение отчёта…";useLoopback->if(found.isEmpty())"Встроенный приёмник освобождает ресурсы…" else "Встроенный приёмник готов · внешняя сеть не требуется";found.isEmpty()->"Поиск приёмника…";else->found.joinToString("\n"){it.name+" · "+if(useUsb)"USB" else it.ip} }
         if(!busy&&DiagnosticSuite.status!="Готов к запуску")status.text=status.text.toString()+"\n"+DiagnosticSuite.status
@@ -190,7 +186,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         if(useUsb&&(usbId==null||UsbSenderBridge.connectionId()!=usbId)){cancelStart("ADB USB отключён");return}
         awaiting=false
         try{
-            DiagnosticSuite.reset(useLoopback,usePframe);openScene();startTone()
+            DiagnosticSuite.reset(useLoopback);openScene();startTone()
             if(useLoopback)startEmbeddedReceiver()
             val intent=DiagnosticSuite.configure(Intent(this,StreamService::class.java).setAction(StreamService.START)
                 .putExtra("permission",data).putExtra("result",result).putExtra("ip",address).putExtra("adbUsb",useUsb)
@@ -201,7 +197,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
     private fun openScene(){
         previousOrientation=requestedOrientation;requestedOrientation=ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         ambient.setAnimating(false);root.removeAllViews()
-        val scene=GameStressView(this,useLoopback&&!DiagnosticSuite.pframe);scene.setVbvTransitions(DiagnosticSuite.pframe);game=scene;DiagnosticSuite.sceneView=scene;root.addView(scene,FrameLayout.LayoutParams(-1,-1))
+        val scene=GameStressView(this,useLoopback);game=scene;DiagnosticSuite.sceneView=scene;root.addView(scene,FrameLayout.LayoutParams(-1,-1))
         val overlay=LinearLayout(this).apply{orientation=LinearLayout.VERTICAL;setPadding(dp(10),dp(8),dp(10),dp(8));background=Ui.shape(this@DiagnosticsActivity,0xCC101715.toInt(),14,null)}
         hud=Ui.text(this,"Подключение…",13f);overlay.addView(hud)
         overlay.addView(button("Остановить"){stopRun()})

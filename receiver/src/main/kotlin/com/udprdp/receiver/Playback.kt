@@ -329,11 +329,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             val keyId=m.recoveryKeyId
                             if((keyId!=null || ltr!=null) && active.get() && workers.get())synchronized(epoch) {
                                 if(m.epoch==epoch.get()) {
-                                    if(m.ltrRecovery && spec.ltrExtended && ltr?.expired(SystemClock.elapsedRealtime())==true){
-                                        recoveryRequested.set(true)
-                                        inputTimes.remove(pts)
-                                        return null
-                                    }
                                     val confirmed=keyId!=null && epoch.confirmRecoveryKey(m.epoch,keyId)
                                     if(m.ltrRecovery) {
                                         if(confirmed)ltr?.decoded(m.sourcePtsUs,m.epoch)
@@ -628,7 +623,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     split.picture
                 } else frame.data
                 if(key && (waitingKey || pendingResync) && !NalContinuity.usable(spec.codec,payload,config)){recover();return}
-                if(waitingKey && !key && spec.ltrExtended && ltr?.expired(SystemClock.elapsedRealtime())==true){recover();return}
                 val ltrRecovery=waitingKey && !key && ltr?.candidate(payload,frame.ptsUs,epoch.get())==true
                 if(waitingKey && !key && !ltrRecovery) { waitingDrops.incrementAndGet();return }
                 if(!key && !ltrRecovery && ltr?.healthy(payload,frame.ptsUs,epoch.get())==false){recover();return}
@@ -792,32 +786,23 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             consumeInputReset()
                             val previous=lastNativeId
                             val gapNow=SystemClock.elapsedRealtime()
-                            // Count native tail recovery once, even when no AU was returned.
-                            // A ready successor can still prove the gap within the original LTR deadline.
-                            val tailMs=if(lost==1 && pendingGapAt<0L)n.tailWaitMs else 0L
-                            val gapStart=if(pendingGapAt>=0L)pendingGapAt else gapNow-tailMs
-                            val eligible=spec.ltr && !waitingKey && previous!=null && ltr?.canRecover()==true &&
-                                (frame!=null || LtrRecovery.canWaitForSuccessor(tailMs))
-                            // Ordinary real loss keeps the isolated-gap policy.
-                            // Only a negotiated exact local series may skip several IDs.
-                            val localSeriesAt=if(eligible && spec.isNativeUdp && !usbSession &&
-                                pendingGapAt<0L && frame!=null && previous!=null &&
-                                LtrRecovery.exactLocalSeries(spec.ltrExtended,lost,previous,frame.id,frame.flags)) gapNow else null
-                            val action=if(localSeriesAt!=null)LtrRecovery.GapAction.TRY
-                            else if(spec.isNativeUdp && !usbSession && spec.ltr)
+                            val eligible=spec.ltr && !waitingKey && previous!=null && ltr?.canRecover()==true
+                            // Only negotiated Wi-Fi LTR may defer an isolated loss.
+                            // USB EOF/reset, non-LTR and multi-loss keep immediate IDR.
+                            val action=if(spec.isNativeUdp && !usbSession && spec.ltr)
                                 LtrRecovery.nativeGap(lost,frame!=null,eligible,gapNow,pendingGapAt)
                             else if(lost>0 && frame!=null && eligible && lost==1)
                                 LtrRecovery.GapAction.TRY
                             else LtrRecovery.GapAction.IDR
                             if(action==LtrRecovery.GapAction.WAIT) {
-                                pendingGapAt=gapStart
+                                if(pendingGapAt<0L)pendingGapAt=gapNow
                             } else {
-                                val lossAt=localSeriesAt ?: gapStart
+                                val lossAt=if(pendingGapAt>=0L)pendingGapAt else gapNow
                                 val totalLost=lost+if(pendingGapAt>=0L)1 else 0
                                 pendingGapAt=-1L
                                 val started=action==LtrRecovery.GapAction.TRY && frame!=null && previous!=null &&
-                                    frame.id-previous==(if(localSeriesAt!=null)totalLost+1 else 2) && frame.flags and (Wire.KEY or Wire.CONFIG or Wire.DISCONTINUITY)==0 &&
-                                    ltr?.beginGap(frame.data,epoch.get(),gapNow,lossAt,if(localSeriesAt!=null)totalLost else 1)==true
+                                    frame.id-previous==2 && frame.flags and (Wire.KEY or Wire.DISCONTINUITY)==0 &&
+                                    ltr?.beginGap(frame.data,epoch.get(),gapNow,lossAt)==true
                                 networkGap(started)
                                 if(started)ltr?.remoteAnchor()?.let(requestRemoteLtr)
                                 if(spec.ltr)reportRemoteLtr("LTR real gap: lost=$totalLost; successor=${frame?.id}; previous=$previous; action=$action; attempted=$started; waitMs=${gapNow-lossAt}")

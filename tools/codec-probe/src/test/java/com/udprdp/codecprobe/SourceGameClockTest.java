@@ -16,8 +16,6 @@ public final class SourceGameClockTest {
         SourceGameClock.frame(41_000_000L);
         check(SourceGameClock.drain(1000).endsWith("sceneMaxSubmitGapUs=20000"));
         SourceGameClock.reset();check(SourceGameClock.phaseMs(100000)==0);
-        long[] edges={0,9999,10000,19999,20000,29999,30000,39999,40000,49999,50000,54999,55000,59999};
-        for(int i=0;i<edges.length;i++)check(SourceGameClock.vbvPhase(edges[i])==i/2);
         System.out.println("SourceGameClockTest PASS");
     }
 }

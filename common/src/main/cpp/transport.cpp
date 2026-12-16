@@ -2,10 +2,8 @@
 #define _GNU_SOURCE
 #endif
 #include "fec.hpp"
-#include "local_ltr_series.hpp"
 #ifdef UDPRDP_DIAGNOSTIC
 #include "diagnostic_impairment.hpp"
-#include <mutex>
 #endif
 #include <jni.h>
 #include <sys/socket.h>
@@ -34,37 +32,6 @@ using Clock=std::chrono::steady_clock;
 using namespace std::chrono_literals;
 #ifdef UDPRDP_DIAGNOSTIC
 std::atomic<int> diagMode{0};
-std::atomic<int> diagPframeMode{-1};
-struct DiagLocalSeries {
-    uint32_t token=0,before=0,after=0;
-    int count=0;
-    Clock::time_point deadline{};
-};
-std::mutex diagSeriesMutex;
-DiagLocalSeries diagSeries;
-bool hasExactLocalSeries(uint32_t token,uint32_t previous,uint32_t expected,uint32_t successor,Clock::time_point now){
-    std::lock_guard<std::mutex> lock(diagSeriesMutex);
-    return now<diagSeries.deadline&&diag_impairment::exactLocalSeries(diagSeries.token,diagSeries.before,
-        diagSeries.after,diagSeries.count,token,previous,expected,successor);
-}
-// Thread-local last large AU trace, read immediately by the existing TX owner.
-thread_local std::array<int64_t,21> diagPframeTrace{};
-struct PframeTrace {
-    bool enabled=false;
-    Clock::time_point start{};
-    PframeTrace(int mode,size_t n,Clock::time_point at):enabled(mode>=0),start(at){
-        if(enabled){diagPframeTrace.fill(0);diagPframeTrace[0]=mode;diagPframeTrace[1]=int64_t(n);}
-    }
-    static int64_t us(Clock::time_point a,Clock::time_point b){
-        return std::chrono::duration_cast<std::chrono::microseconds>(b-a).count();
-    }
-    void add(size_t i,int64_t v){if(enabled)diagPframeTrace[i]+=v;}
-    void set(size_t i,int64_t v){if(enabled)diagPframeTrace[i]=v;}
-    ~PframeTrace(){if(enabled)set(18,us(start,Clock::now()));}
-};
-int pframeExperiment(int mode,bool tcp,bool receiver,bool smooth,bool key,size_t bytes,int bitrate,bool fast){
-    return !tcp&&!receiver&&!smooth&&!key&&bytes>=128*1024&&bitrate==10000000&&fast?mode:-1;
-}
 std::atomic<int64_t> diagDropped{0},diagReordered{0},diagStalled{0};
 #endif
 constexpr size_t HEADER=40, MAX_FRAME=4*1024*1024;
@@ -163,8 +130,8 @@ bool normalWindowWake(bool key,bool gentle,size_t bytes,int bitrate,int normalMb
 }
 // Optimistic lower bound: the final batch needs no trailing pacing wait.
 // Never start a clean large AU that cannot fit even at the selected rate.
-bool largeDeltaFits(int64_t wireBits,int64_t rate,int64_t remainingUs,int64_t debtUs,int batch=4){
-    const int64_t finalBatchBits=batch*int64_t(HEADER+rs::SHARD)*8;
+bool largeDeltaFits(int64_t wireBits,int64_t rate,int64_t remainingUs,int64_t debtUs){
+    const int64_t finalBatchBits=4*int64_t(HEADER+rs::SHARD)*8;
     return remainingUs>debtUs && std::max<int64_t>(0,wireBits-finalBatchBits)*1000000 <= rate*(remainingUs-debtUs);
 }
 int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
@@ -230,7 +197,6 @@ struct Pending {
     uint32_t id,flags,total,crc;uint64_t pts;int32_t enc;
     int k,count,received=0;
     Clock::time_point first=Clock::now(),last=first,lastProgress=first;
-    std::chrono::milliseconds tailAfter{0}; // original expiry, relative to first
     std::vector<rs::Shard> data;
     std::vector<Group> groups;
     Pending(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum=0):
@@ -239,7 +205,7 @@ struct Pending {
     void reset(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum){
         id=i;flags=f;total=t;crc=checksum;pts=ts;enc=e;k=groupSize(f);
         count=int((t+rs::SHARD-1)/rs::SHARD);received=0;
-        first=last=lastProgress=Clock::now();tailAfter=0ms;verifiedFrame.reset();
+        first=last=lastProgress=Clock::now();verifiedFrame.reset();
         data.resize(count);groups.resize((count+k-1)/k);
         // Only the short last shard needs zero padding. Absent shards are
         // never read by RS until reconstructed. Parity is reset on insertion.
@@ -286,9 +252,8 @@ constexpr NativeFpsTuning NATIVE_30{18,8,27000,23000,16,10,25000,50000,50,65,120
 constexpr NativeFpsTuning NATIVE_60{18,8,27000,23000,16,10,25000,50000,50,65,120,true};
 constexpr const NativeFpsTuning& nativeFpsTuning(int fps){return fps==30?NATIVE_30:NATIVE_60;}
 struct Engine {
-    explicit Engine(int fps=60):fpsTuning(nativeFpsTuning(fps)),fps60(fps==60){}
+    explicit Engine(int fps=60):fpsTuning(nativeFpsTuning(fps)){}
     const NativeFpsTuning& fpsTuning;
-    const bool fps60;
 #ifdef UDPRDP_DIAGNOSTIC
     uint64_t diagBatch=0;
     int impairmentMode() const {
@@ -304,7 +269,7 @@ struct Engine {
         auto source=localRoute;reinterpret_cast<sockaddr_in*>(&source)->sin_port=0;
         return bind(socket,reinterpret_cast<sockaddr*>(&source),sizeof(sockaddr_in))==0;
     }
-    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false,ltrExtended=false;
+    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
     int normalDeltaMbps=0,largeDeltaMbps=0;
     void setDeltaPacing(int normal,int large){
         if(tcp||receiver||smooth)return;
@@ -314,7 +279,6 @@ struct Engine {
     uint64_t previousTxPts=0;int64_t cadenceUs=16667;bool slowCadence=false;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
-    int64_t tailWaitMs=0;
     int64_t partialExpired=0,missingSkipped=0,windowSkipped=0,crcFailed=0;
     int64_t socketDrops=0,fullRxBatches=0;
     int receiveBuffer=-1;
@@ -397,18 +361,6 @@ struct Engine {
         // measured cadence only after enough samples; never shorten key waits.
         const auto whole=std::clamp<int64_t>(rxCadenceUs*7/1000,100,180);
         return std::chrono::milliseconds(std::clamp<int64_t>(whole-15,85,105));
-    }
-    // At 60 fps the shared 7-frame age limit leaves 101 ms before the decode reserve.
-    auto tailLimit()const {return std::min(deltaRecoveryCap(),101ms);}
-    bool canWaitForTail(const Pending& f)const {
-        return receiver&&!tcp&&!smooth&&ltrExtended&&fps60&&cadenceSamples>=12&&
-            rxCadenceUs>=14000&&rxCadenceUs<=20000&&!memoryPressure&&
-            lastDeliveredPts&&expected==lastDeliveredId+1u&&f.flags==0&&f.total<LARGE_DELTA_BYTES&&
-            f.count-f.received>=1&&f.count-f.received<=2;
-    }
-    void chargeTailWait(const Pending& f,Clock::time_point now){
-        if(f.tailAfter>0ms)
-            tailWaitMs=std::chrono::duration_cast<std::chrono::milliseconds>(now-f.first-f.tailAfter).count();
     }
     std::chrono::milliseconds recoveryWait(bool key,bool missing,Clock::time_point now)const {
         const auto baseline=std::chrono::milliseconds(missing?fpsTuning.missingWaitMs:(key?fpsTuning.keyWaitMs:fpsTuning.deltaWaitMs));
@@ -559,16 +511,9 @@ struct Engine {
     }
     bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0,int64_t deltaWindowUntilNs=0){
         if(tcp)resetTcpFailure();
-        if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||!local_ltr_series::validFlags(flags,ltrExtended&&!tcp))return false;
+        if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
         const auto started=Clock::now();
-#ifdef UDPRDP_DIAGNOSTIC
-        const int experiment=pframeExperiment(diagPframeMode.load(std::memory_order_relaxed),tcp,receiver,smooth,(flags&KEY)!=0,n,bitrate,fpsTuning.preflightGentleLarge);
-        PframeTrace trace(experiment,n,started);
-#endif
         const uint32_t checksum=crc32(data,n);
-#ifdef UDPRDP_DIAGNOSTIC
-        if(trace.enabled)trace.set(10,PframeTrace::us(started,Clock::now()));
-#endif
         if(tcp){
             const int capUs=(flags&KEY)?150000:60000;
             const int effective=budgetUs>0?std::min(capUs,budgetUs):((flags&KEY)?120000:50000);
@@ -592,10 +537,10 @@ struct Engine {
         // Only the explicit sender budget may grant a large delta extra time.
         auto deadline=started+std::chrono::microseconds(budgetUs>0?std::min(capUs,budgetUs):((flags&KEY)?120000:45000));
         // FEC policy owns the redundancy budget for both key and delta AUs.
-        int parityCount=std::clamp(fec,2,3);
+        const int parityCount=std::clamp(fec,2,3);
         const int groups=(count+k-1)/k;
         const int64_t parityPayload=int64_t(groups-1)*rs::SHARD+parityBytes(n,(groups-1)*k);
-        int64_t wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
+        const int64_t wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
         // Retain a deadline budget for large access units without extreme bursts.
         const int targetMs=(flags&KEY)?fpsTuning.keyTargetMs:fpsTuning.deltaTargetMs;
         if(previousTxPts&&pts>previousTxPts){
@@ -613,13 +558,6 @@ struct Engine {
         if(cadenceUs>=fpsTuning.slowEnterUs)slowCadence=true;
         else if(cadenceUs<=fpsTuning.slowExitUs)slowCadence=false;
         const bool gentle=smooth||adaptiveSmooth||pressure||slowCadence||(key&&n>=64*1024);
-#ifdef UDPRDP_DIAGNOSTIC
-        // Never reduce repair on a pressure/smooth/slow path.
-        if(experiment==5&&!gentle&&cadenceUs>=14000&&cadenceUs<=20000){
-            parityCount=2;
-            wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
-        }
-#endif
         const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?160000000:120000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
         const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?fpsTuning.gentleKeyMs:fpsTuning.gentleDeltaMs)));
@@ -657,25 +595,7 @@ struct Engine {
         if(cleanLarge||drainWindow)floorUs=int(std::max<int64_t>(1,std::min<int64_t>(floorUs,remainingUs-debtUs-2000)));
         int largeDeadlineUs=autoLargeDeltaDeadlineUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs,cadenceUs);
         if(largeDeadlineUs>0&&fpsTuning.preflightGentleLarge)largeDeadlineUs=std::min(largeDeadlineUs,floorUs);
-        int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs,largeDeadlineUs);
-        size_t batchLimit=(gentle||n>=64*1024||bitrate<=16000000)?4:TX_BATCH;
-#ifdef UDPRDP_DIAGNOSTIC
-        const bool eligibleExperiment=cleanLarge&&cadenceUs>=14000&&cadenceUs<=20000;
-        if(eligibleExperiment&&experiment==1)batchLimit=2;
-        if(eligibleExperiment&&experiment==2)batchLimit=TX_BATCH;
-        if(eligibleExperiment&&experiment==3){
-            // Pace to the real remaining budget, rather than always chasing one slot.
-            // Keep the existing fast ceiling and 2ms setup/scheduler reserve.
-            const int64_t usable=std::max<int64_t>(1,remainingUs-debtUs-2000);
-            const int64_t target=(wireBits*1000000+usable-1)/usable;
-            rate=std::clamp<int64_t>(std::max<int64_t>(50000000,target),50000000,120000000);
-        }
-        if(trace.enabled){
-            trace.set(2,wireBits);trace.set(3,rate);trace.set(4,remainingUs);trace.set(5,debtUs);
-            trace.set(6,PframeTrace::us(started,paceNow));trace.set(15,parityCount);trace.set(16,int64_t(batchLimit));
-            trace.set(19,eligibleExperiment?1:0);
-        }
-#endif
+        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs,largeDeadlineUs);
         if(!key){
             if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
             else {txNormalDeltaFrames++;txNormalDeltaMaxMbps=std::max(txNormalDeltaMaxMbps,rate/1000000);}
@@ -684,15 +604,11 @@ struct Engine {
         // must also fit its selected rate. Do not start a doomed partial AU.
         // Leave explicit smooth, slow source cadence and 30 FPS unchanged.
         if((cleanLarge||(budgetedLarge&&fpsTuning.preflightGentleLarge&&!smooth&&!slowCadence))&&
-            !largeDeltaFits(wireBits,rate,remainingUs,debtUs,int(batchLimit))){
-#ifdef UDPRDP_DIAGNOSTIC
-            trace.set(17,1); // preflight rejection
-#endif
-            return false;
-        }
+            !largeDeltaFits(wireBits,rate,remainingUs,debtUs))return false;
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
         // Keep the existing deadline/FEC and interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
+        const size_t batchLimit=(gentle||n>=64*1024||bitrate<=16000000)?4:TX_BATCH;
         if(gentle)txSmoothFrames++;else txFastFrames++;
         txPacingRateMbps=rate/1000000;txBatchSize=batchLimit;
         std::array<std::array<uint8_t,HEADER>,TX_BATCH> batch{};
@@ -724,14 +640,11 @@ struct Engine {
             if(pressurePreflight&&heldPressure&&socketPressureUntil>=deadline&&
                 !largeDeltaFits(remainingWireBits,pressureRate,
                     std::chrono::duration_cast<std::chrono::microseconds>(deadline-before).count(),
-                    std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-before).count()),int(std::min<size_t>(4,batchLimit))))
+                    std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-before).count())))
                 return false;
             const bool waited=nextPacketBurst>before;
             if(waited)std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
             const auto begin=Clock::now();
-#ifdef UDPRDP_DIAGNOSTIC
-            if(trace.enabled&&waited)trace.add(7,PframeTrace::us(before,begin));
-#endif
             txMaxPaceUs=std::max<int64_t>(txMaxPaceUs,std::chrono::duration_cast<std::chrono::microseconds>(begin-before).count());
             if(begin>=deadline)return false;
             burstRate=Clock::now()<socketPressureUntil?pressureRate:rate;burstStarted=begin;
@@ -740,29 +653,15 @@ struct Engine {
             const auto stallLimit=key?30ms:18ms;
             while(done<used&&!cancelled.load(std::memory_order_relaxed)&&Clock::now()<deadline){
                 const size_t attempt=Clock::now()<socketPressureUntil?std::min<size_t>(4,used-done):used-done;
-#ifdef UDPRDP_DIAGNOSTIC
-                const auto callStart=trace.enabled?Clock::now():Clock::time_point{};
-#endif
                 const int sent=sendmmsg(fd,messages.data()+done,unsigned(attempt),MSG_DONTWAIT|MSG_NOSIGNAL);
-#ifdef UDPRDP_DIAGNOSTIC
-                const int sendErrno=errno;
-                if(trace.enabled){trace.add(8,PframeTrace::us(callStart,Clock::now()));trace.add(11,1);errno=sendErrno;}
-#endif
                 txCalls++;
                 if(sent>0){
-                    if(size_t(sent)<attempt){txPartial++;socketPressureUntil=Clock::now()+500ms;
-#ifdef UDPRDP_DIAGNOSTIC
-                        trace.add(13,1);
-#endif
-                    }
+                    if(size_t(sent)<attempt){txPartial++;socketPressureUntil=Clock::now()+500ms;}
                     const auto now=Clock::now();
                     if(lastTx!=Clock::time_point{})txMaxGapUs=std::max<int64_t>(txMaxGapUs,std::chrono::duration_cast<std::chrono::microseconds>(now-lastTx).count());
                     lastTx=now;progressAt=now;txDatagrams+=sent;
                     for(int i=0;i<sent;i++){burstBytes+=vectors[done+i][0].iov_len+vectors[done+i][1].iov_len;burstPackets++;}
                     done+=size_t(sent);
-#ifdef UDPRDP_DIAGNOSTIC
-                    trace.add(20,sent);
-#endif
                     // A partial batch is backpressure, not permission to rush
                     // the remainder. Preserve the existing AU deadline.
                     if(done<used && size_t(sent)<attempt)
@@ -772,9 +671,6 @@ struct Engine {
                 if(sent<0&&errno==EINTR)continue;
                 if(sent<0&&(errno==EAGAIN||errno==EWOULDBLOCK||errno==ENOBUFS)){
                     const int err=errno;txBlocked++;socketPressureUntil=Clock::now()+500ms;
-#ifdef UDPRDP_DIAGNOSTIC
-                    trace.add(12,1);
-#endif
                     // A blocked socket must not monopolize the only TX worker.
                     if(Clock::now()-progressAt>=stallLimit)break;
                     pollfd p{fd,POLLOUT,0};const int ready=poll(&p,1,1);
@@ -786,17 +682,10 @@ struct Engine {
             }
             const bool ok=done==used;
             if(pressurePreflight)remainingWireBits-=int64_t(burstBytes)*8;
-#ifdef UDPRDP_DIAGNOSTIC
-            trace.add(14,int64_t(burstBytes));
-#endif
             // Compensate actual scheduled waits for clean large P frames,
             // including diagnostic targets. Never advance the prior schedule.
             // Partial/blocked batches retain conservative pacing.
-            finishBurst(ok && waited && (cleanLarge||windowNormal) && Clock::now()>=socketPressureUntil
-#ifdef UDPRDP_DIAGNOSTIC
-                && !(experiment==4&&eligibleExperiment)
-#endif
-                ,
+            finishBurst(ok && waited && (cleanLarge||windowNormal) && Clock::now()>=socketPressureUntil,
                 cleanLarge?Clock::time_point::max():deltaWindowEnd);
             used=0;return ok;
         };
@@ -819,13 +708,7 @@ struct Engine {
             for(int i=0;i<k;i++)for(int l=0;l<lanes;l++){
                 int index=window+l*k+i;if(index>=count)continue;
                 size_t offset=size_t(index)*rs::SHARD,len=std::min(rs::SHARD,n-offset);
-#ifdef UDPRDP_DIAGNOSTIC
-                const auto fecStart=trace.enabled?Clock::now():Clock::time_point{};
-#endif
                 rs::accumulate(p[l],q[l],data+offset,len,i,parityCount==3?&r[l]:nullptr);
-#ifdef UDPRDP_DIAGNOSTIC
-                if(trace.enabled)trace.add(9,PframeTrace::us(fecStart,Clock::now()));
-#endif
                 if(!emit(index,0,data+offset,len))return false;
             }
             for(int parity=1;parity<=parityCount;parity++)for(int l=0;l<lanes;l++){
@@ -833,17 +716,13 @@ struct Engine {
                 if(!emit(window+l*k,parity,shard.data(),parityBytes(n,window+l*k)))return false;
             }
         }
-        const bool sent=flush();
-#ifdef UDPRDP_DIAGNOSTIC
-        if(sent)trace.set(17,2); // complete AU submitted to socket
-#endif
-        return sent;
+        return flush();
     }
     void ingest(const uint8_t* b,size_t n,int64_t kernelUs=0){
         if(n<HEADER||b[0]!=0x80||(b[1]&127)!=96||u32(b+8)!=token){invalid++;return;}
         uint32_t id=u32(b+12),total=u32(b+16),flags=b[34];
         uint64_t pts=u64(b+20);int32_t enc=int32_t(u32(b+28));int idx=u16(b+32),parity=b[35];uint32_t checksum=u32(b+36);
-        if(!total||total>MAX_FRAME||!local_ltr_series::validFlags(flags,ltrExtended&&!tcp)||parity>3){invalid++;return;}
+        if(!total||total>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY))||parity>3){invalid++;return;}
         int count=int((total+rs::SHARD-1)/rs::SHARD),k=groupSize(flags);
         if(idx>=count||(parity&&idx%k)||n!=HEADER+parityBytes(total,idx)){invalid++;return;}
 #ifdef UDPRDP_DIAGNOSTIC
@@ -878,14 +757,7 @@ struct Engine {
         pendingMax=std::max<int64_t>(pendingMax,pending.size());
         auto& f=*it->second;
         if(f.total!=total||f.flags!=flags||f.pts!=pts||f.enc!=enc||f.crc!=checksum){invalid++;return;}
-        if(!f.complete()) {
-            const auto now=Clock::now();
-            // A readable socket can finish a batch after the last idle expiry check.
-            if(f.tailAfter>0ms&&now-f.first>tailLimit())return;
-            const int before=f.received;f.last=now;
-            repaired+=f.add(idx,parity,b+HEADER,n-HEADER);
-            if(f.received>before)f.lastProgress=f.last;
-        }
+        if(!f.complete()) { const int before=f.received;f.last=Clock::now();repaired+=f.add(idx,parity,b+HEADER,n-HEADER);if(f.received>before)f.lastProgress=f.last; }
     }
     std::unique_ptr<Frame> nextFrame(bool allowSkip=true,bool queuedDatagrams=false){
         if(!haveExpected)return nullptr;
@@ -901,7 +773,6 @@ struct Engine {
                 assemblyEwmaUs=assemblySamples==0?bounded:(assemblyEwmaUs*7+bounded)/8;
                 if(assemblySamples<1000)assemblySamples++;
             }
-            if(!good)chargeTailWait(*it->second,Clock::now());
             retirePending(it);expected++;gap={};
             if(!good){invalid++;losses++;crcFailed++;rememberSkip(f->id,1);recycleFrame(std::move(f));return nextFrame(allowSkip,queuedDatagrams);}
             if(lastDeliveredPts && delta(f->id,lastDeliveredId)==1 && f->pts>lastDeliveredPts){
@@ -967,24 +838,6 @@ struct Engine {
                 return nextFrame(allowSkip,queuedDatagrams);
             }
         }
-        // Exact negotiated sender discard only: never bypass a partial AU,
-        // an additional real loss, or a complete predecessor. Verify payload CRC.
-        if(allowSkip && it==pending.end() && best!=pending.end() && best->second->complete() &&
-           !(best->second->flags&(KEY|CONFIG|DISCONTINUITY)) && lastDeliveredPts){
-            bool exact=local_ltr_series::matches(ltrExtended,best->second->flags,lastDeliveredId,expected,best->first);
-#ifdef UDPRDP_DIAGNOSTIC
-            exact=exact||hasExactLocalSeries(token,lastDeliveredId,expected,best->first,now);
-#endif
-            const auto* raw=reinterpret_cast<const uint8_t*>(best->second->data.data());
-            if(exact&&crc32(raw,best->second->total)==best->second->crc){
-                best->second->verifiedFrame=std::make_unique<Frame>(best->second->finish(std::move(rxScratch)));
-                const uint32_t next=best->first;
-                const int skipped=delta(next,expected);
-                rememberSkip(expected,skipped);losses+=skipped;missingSkipped+=skipped;
-                expected=next;gap={};memoryPressure=false;
-                return nextFrame(allowSkip,queuedDatagrams);
-            }
-        }
         // On a measured high-cadence stream, several complete successors
         // with no progress at the hole indicate a growing latency backlog.
         // Leave the normal long recovery window intact for sparse/video and
@@ -997,16 +850,7 @@ struct Engine {
         const auto partialLimit=it!=pending.end() ?
             ((highCadence&&!(it->second->flags&KEY)&&now-it->second->lastProgress>12ms)?
                 std::min(partialWait(*it->second,now),readySuccessors>=4?40ms:45ms):partialWait(*it->second,now)):0ms;
-        bool expired=it!=pending.end()&&now-it->second->first>partialLimit+grace;
-        if(allowSkip&&it!=pending.end()){
-            auto& f=*it->second;
-            // Only defer an actual isolated expiry. A successor or pressure ends the
-            // extension. Neither progress nor queued datagrams renew its deadline.
-            if(expired&&f.tailAfter==0ms&&best==pending.end()&&canWaitForTail(f)&&now-f.first<tailLimit())
-                f.tailAfter=partialLimit+grace;
-            if(f.tailAfter>0ms)
-                expired=best!=pending.end()||memoryPressure||now-f.first>=tailLimit();
-        }
+        const bool expired=it!=pending.end()&&now-it->second->first>partialLimit+grace;
         // A confirmed >=100 ms kernel silence followed by a forward RTP hole
         // is not ordinary reordering. Still allow a bounded catch-up window.
         const bool blackoutGap=lastBlackout!=Clock::time_point{}&&gap>=lastBlackout&&gap-lastBlackout<=35ms;
@@ -1022,10 +866,7 @@ struct Engine {
             const uint32_t next=best!=pending.end()?best->first:expected+1;
             const int skipped=delta(next,expected);
             rememberSkip(expected,skipped);
-            if(partial){
-                chargeTailWait(*it->second,now);
-                missingShards+=it->second->count-it->second->received;retirePending(it);
-            }
+            if(partial){missingShards+=it->second->count-it->second->received;retirePending(it);}
             if(pressure&&!(allowSkip&&(expired||gapExpired)))windowSkipped+=skipped;
             else{
                 if(partial)partialExpired++;
@@ -1159,31 +1000,15 @@ Engine* engine(jlong h){return reinterpret_cast<Engine*>(static_cast<intptr_t>(h
 extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_setMode(JNIEnv*,jclass,jint mode){
     diagMode.store(std::clamp<int>(mode,0,4),std::memory_order_relaxed);
 }
-extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_setPframeMode(JNIEnv*,jclass,jint mode){
-    diagPframeMode.store(std::clamp<int>(mode,-1,5),std::memory_order_relaxed);
-}
-extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_publishLocalSeries(JNIEnv*,jclass,jint token,jint before,jint after,jint count,jint ttlMs){
-    std::lock_guard<std::mutex> lock(diagSeriesMutex);
-    diagSeries={uint32_t(token),uint32_t(before),uint32_t(after),int(count),Clock::now()+std::chrono::milliseconds(std::clamp<int>(ttlMs,0,120))};
-}
-extern "C" JNIEXPORT void JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_clearLocalSeries(JNIEnv*,jclass){
-    std::lock_guard<std::mutex> lock(diagSeriesMutex);diagSeries={};
-}
-extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_takePframeTrace(JNIEnv* env,jclass){
-    jlongArray out=env->NewLongArray(diagPframeTrace.size());
-    if(out){std::array<jlong,21> values{};std::copy(diagPframeTrace.begin(),diagPframeTrace.end(),values.begin());
-        env->SetLongArrayRegion(out,0,values.size(),values.data());}
-    diagPframeTrace.fill(0);return out;
-}
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImpairment_takeCounters(JNIEnv* env,jclass){
     jlongArray result=env->NewLongArray(3);if(!result)return nullptr;
     const jlong values[3]={jlong(diagDropped.exchange(0)),jlong(diagReordered.exchange(0)),jlong(diagStalled.exchange(0))};
     env->SetLongArrayRegion(result,0,3,values);return result;
 }
 #endif
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps,jint fps,jboolean ltrExtended){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps,jint fps){
     try{
-        auto e=std::make_unique<Engine>(fps);e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;e->ltrExtended=ltrExtended&&!tcp;
+        auto e=std::make_unique<Engine>(fps);e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
         e->setDeltaPacing(normalDeltaMbps,largeDeltaMbps);
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}
@@ -1243,13 +1068,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_udprdp_common_NativeVideo_stageReceiv
     try{
         // Never silently abandon a staged reference picture.
         if(e->stagedRx){e->stagedRx.reset();e->losses++;}
-        e->tailWaitMs=0;
         e->stagedRx=e->tcp?e->receiveTcp():e->receiveUdp();
-        // The loss can be reported with no AU. Kotlin clears this slot before each call.
-        if(e->tailWaitMs>0&&e->losses==1&&env->GetArrayLength(meta)>=6){
-            const jlong waited=e->tailWaitMs;
-            env->SetLongArrayRegion(meta,5,1,&waited);
-        }
         if(!e->stagedRx)return 0;
         const auto& f=*e->stagedRx;
         const jlong age=f.firstPacket==Clock::time_point{}?0:std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-f.firstPacket).count());

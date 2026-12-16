@@ -7,13 +7,11 @@ import java.nio.ByteBuffer
 
 /** Each handle belongs exclusively to its network worker. No JNI call can race close(). */
 class NativeVideo private constructor(private var handle: Long) : AutoCloseable {
-    private val metadata=LongArray(6)
-    /** Extra assembly time charged to a single loss in the latest receivePooled call. */
-    val tailWaitMs:Long get()=metadata[5]
+    private val metadata=LongArray(5)
     private val stats=LongArray(45)
     companion object {
         init { System.loadLibrary("udprdp_native") }
-        @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?, normalDeltaMbps:Int, largeDeltaMbps:Int, fps:Int, ltrExtended:Boolean): Long
+        @JvmStatic private external fun openNative(address: ByteArray, port: Int, token: Int, tcp: Boolean, receiver: Boolean, videoQos: Boolean, smooth: Boolean, local: ByteArray?, iface: String?, normalDeltaMbps:Int, largeDeltaMbps:Int, fps:Int): Long
         @JvmStatic private external fun pinNative(fd: Int, iface: String): Boolean
         @JvmStatic private external fun setDeltaPacingNative(handle:Long,normalMbps:Int,largeMbps:Int)
         fun pinInterface(socket: DatagramSocket, iface: String): Boolean = runCatching {
@@ -30,7 +28,7 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
         @JvmStatic private external fun closeNative(handle: Long)
         fun open(host: InetAddress, spec: StreamSpec, receiver: Boolean, videoQos: Boolean = false, route:LocalRoute?=null, normalDeltaMbps:Int=0, largeDeltaMbps:Int=0): NativeVideo {
             check(route==null || route.valid(host)) { "Сетевой интерфейс недоступен или конфликт маршрутов" }
-            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",route?.local?.address,route?.takeIf { it.pinned }?.interfaceName,ManualTuning.deltaPacing(normalDeltaMbps),ManualTuning.deltaPacing(largeDeltaMbps),spec.fps,spec.ltr && spec.ltrExtended && spec.isNativeUdp)
+            val h = openNative(host.address, Wire.VIDEO, spec.streamToken, spec.transport == "tcp", receiver, videoQos, spec.transport == "native_smooth",route?.local?.address,route?.takeIf { it.pinned }?.interfaceName,ManualTuning.deltaPacing(normalDeltaMbps),ManualTuning.deltaPacing(largeDeltaMbps),spec.fps)
             check(h != 0L) { "Не удалось открыть видеотранспорт " + spec.transport }
             return NativeVideo(h)
         }
@@ -47,7 +45,6 @@ class NativeVideo private constructor(private var handle: Long) : AutoCloseable 
     }
     /** Worker-owned staging; no Java byte array is allocated for native RX. */
     fun receivePooled(pool:VideoBufferPool):VideoAccessUnit? {
-        metadata[5]=0L
         val size=stageReceiveNative(handle,metadata)
         if(size<=0)return null
         val lease=try {pool.tryAcquire(size)} catch(t:Throwable){copyReceiveNative(handle,null,0);throw t}

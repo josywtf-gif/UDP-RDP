@@ -14,8 +14,6 @@ public final class SourceGameClock {
     public static synchronized void beginLinked(long now,long totalMs){origin=now;remaining=totalMs;duration=totalMs;frames=previousNs=maxGapNs=0;}
     static long remainingMs(long now){long start=origin;return start<0?remaining:Math.max(0,remaining-Math.min(duration,Math.max(0,now-start)));}
     static long phaseMs(long now){long start=origin;return start<0?0:Math.max(0,now-start)%(SourceProbeProfile.SLOT_SECONDS*1000L);}
-    // VBV-only scene timing, elapsed milliseconds inside a 60-second slot.
-    static int vbvPhase(long ms){return ms<10000?0:ms<20000?1:ms<30000?2:ms<40000?3:ms<50000?4:ms<55000?5:6;}
     static synchronized void frame(long nowNs){if(origin<0)return;if(previousNs>0)maxGapNs=Math.max(maxGapNs,nowNs-previousNs);previousNs=nowNs;frames++;}
     public static String description(){return "renderer="+renderer+" viewport="+viewport;}
     public static synchronized boolean hasFrames(){return frames>0;}

@@ -153,109 +153,6 @@ static void ingestSingle(Engine& rx,uint32_t id,uint8_t value,uint16_t sequence=
     p32(p.data()+36,crc32(&value,1));p[HEADER]=value;
     rx.ingest(p.data(),p.size());
 }
-// Model the two beta.343 gaps using packet ages, independent of host scheduling.
-static void isolatedDeltaTail(){
-    constexpr uint32_t id=11138;
-    std::vector<uint8_t> bytes(3*rs::SHARD);
-    for(size_t i=0;i<bytes.size();i++)bytes[i]=uint8_t(i*13+i/11);
-    const auto checksum=crc32(bytes.data(),bytes.size());
-    auto packet=[&](Engine& rx,int index,int parity=0,const uint8_t* payload=nullptr){
-        std::array<uint8_t,HEADER+rs::SHARD> p{};
-        p[0]=0x80;p[1]=96;p16(p.data()+2,uint16_t(index+3*parity));p32(p.data()+8,rx.token);
-        p32(p.data()+12,id);p32(p.data()+16,bytes.size());p64(p.data()+20,1000000);
-        p16(p.data()+32,index);p[35]=parity;p32(p.data()+36,checksum);
-        memcpy(p.data()+HEADER,payload?payload:bytes.data()+index*rs::SHARD,rs::SHARD);
-        rx.ingest(p.data(),p.size());
-    };
-    auto start=[&](Engine& rx){
-        rx.receiver=true;rx.ltrExtended=true;rx.token=123;
-        rx.cadenceSamples=rx.assemblySamples=20;rx.rxCadenceUs=16667;rx.assemblyEwmaUs=5000;
-        rx.lastDeliveredId=id-1;rx.lastDeliveredPts=983333;
-        packet(rx,0);
-        auto& f=*rx.pending.at(id);
-        f.first=f.last=f.lastProgress=Clock::now()-60ms; // normal limit 55 ms
-    };
-    for(bool fec:{false,true}){
-        Engine rx;start(rx);
-        assert(!rx.nextFrame()&&rx.losses==0&&rx.expected==id);
-        rx.pending.at(id)->first=Clock::now()-96ms;
-        packet(rx,0); // duplicate cannot complete or restart the deadline
-        if(fec){
-            rs::Shard p{},q{};
-            for(int i=0;i<3;i++)rs::accumulate(p,q,bytes.data()+i*rs::SHARD,rs::SHARD,i);
-            packet(rx,0,2,q.data());packet(rx,0,1,p.data());
-        }else{packet(rx,2);packet(rx,1);}
-        auto f=rx.nextFrame();
-        assert(f&&f->id==id&&f->data==bytes&&rx.losses==0&&rx.partialExpired==0);
-        assert(rx.repaired==(fec?2:0)&&rx.crcFailed==0&&rx.tailWaitMs==0);
-        ingestSingle(rx,id+1,7);
-        assert(rx.pending.at(id+1)->tailAfter==0ms);
-        auto next=rx.nextFrame();assert(next&&next->id==id+1);
-    }
-    {
-        Engine rx;start(rx);packet(rx,1);
-        auto& f=*rx.pending.at(id);
-        f.last=f.lastProgress=f.first;
-        assert(!rx.nextFrame()&&rx.losses==0&&f.tailAfter==55ms);
-        rx.memoryPressure=true;
-        assert(!rx.nextFrame()&&rx.losses==1&&rx.missingShards==1);
-    }
-    // At most the smaller of the measured cap and 101 ms, even on a busy socket.
-    for(int cadence:{14000,16667,20000}){
-        Engine rx;start(rx);rx.rxCadenceUs=cadence;
-        const auto limit=cadence==14000?85ms:101ms;
-        assert(rx.tailLimit()==limit);
-        assert(!rx.nextFrame()&&rx.losses==0);
-        packet(rx,1);
-        rx.pending.at(id)->first=Clock::now()-limit-2ms;
-        packet(rx,2);
-        assert(!rx.nextFrame(false)&&rx.losses==0);
-        assert(!rx.nextFrame(true,true)&&rx.losses==1&&rx.partialExpired==1);
-        assert(rx.missingShards==1&&rx.tailWaitMs>=(limit-55ms).count());
-        packet(rx,2);
-        assert(rx.lateSkippedPackets==1&&rx.pending.empty()&&rx.expected==id+1);
-    }
-    {
-        Engine rx;start(rx);assert(!rx.nextFrame());
-        rs::Shard bad{};packet(rx,1,0,bad.data());packet(rx,2);
-        assert(!rx.nextFrame()&&rx.losses==1&&rx.crcFailed==1&&rx.tailWaitMs>=5);
-    }
-    {
-        Engine rx;start(rx);assert(!rx.nextFrame());
-        ingestSingle(rx,id+1,11);
-        assert(!rx.nextFrame(false)&&rx.losses==0);
-        auto next=rx.nextFrame();
-        assert(next&&next->id==id+1&&rx.losses==1&&rx.tailWaitMs>=5);
-    }
-    auto unchanged=[&](auto setup,int fps=60){
-        Engine rx(fps);start(rx);setup(rx);
-        rx.nextFrame();
-        assert(rx.partialExpired==1&&rx.tailWaitMs==0);
-    };
-    unchanged([](Engine&){},30);
-    unchanged([](Engine& rx){rx.smooth=true;});
-    unchanged([](Engine& rx){rx.ltrExtended=false;});
-    unchanged([](Engine& rx){rx.rxCadenceUs=25000;});
-    unchanged([](Engine& rx){rx.memoryPressure=true;});
-    unchanged([&](Engine& rx){ingestSingle(rx,id+1,11);});
-    unchanged([&](Engine& rx){rx.pending.at(id)->flags=8;}); // local series
-    {
-        Engine rx;start(rx);
-        auto& f=*rx.pending.at(id);
-        f.flags=KEY;assert(!rx.canWaitForTail(f));
-        f.flags=0;f.total=LARGE_DELTA_BYTES;assert(!rx.canWaitForTail(f));
-    }
-    // At 2:22 six missing shards and ready successors must keep the original deadline.
-    Engine rx;start(rx);rx.pending.clear();rx.expected=8206;rx.lastDeliveredId=8205;
-    auto f=rx.acquirePending(8206,0,7*rs::SHARD,1000000,0,0);
-    f->add(0,0,bytes.data(),rs::SHARD);
-    f->first=f->last=f->lastProgress=Clock::now()-60ms;
-    rx.pending.emplace(8206,std::move(f));
-    assert(!rx.canWaitForTail(*rx.pending.at(8206)));
-    for(int i=8207;i<=8209;i++)ingestSingle(rx,i,42);
-    auto next=rx.nextFrame();
-    assert(next&&next->id==8207&&rx.losses==1&&rx.missingShards==6&&rx.tailWaitMs==0);
-}
 static void wideGapKeepsCompleteSuccessors(){
     Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
     for(uint32_t id=11;id<=20;id++){
@@ -642,41 +539,6 @@ static void largeDeltaBudgetRoundTrip(){
     assert(tx.txNormalDeltaMaxMbps>=70&&tx.txNormalDeltaMaxMbps<=80);
     reader.join();assert(frames.size()==4&&frames[1].data==large&&frames[2].data==small&&frames[3].data==queued&&rx.losses==0);
 }
-#ifdef UDPRDP_DIAGNOSTIC
-static void pframeDiagnosticRoundTrip(){
-    assert(pframeExperiment(3,false,false,false,false,128*1024,10000000,true)==3);
-    assert(pframeExperiment(3,true,false,false,false,128*1024,10000000,true)==-1);
-    assert(pframeExperiment(3,false,true,false,false,128*1024,10000000,true)==-1);
-    assert(pframeExperiment(3,false,false,true,false,128*1024,10000000,true)==-1);
-    assert(pframeExperiment(3,false,false,false,true,128*1024,10000000,true)==-1);
-    assert(pframeExperiment(3,false,false,false,false,128*1024-1,10000000,true)==-1);
-    assert(pframeExperiment(3,false,false,false,false,128*1024,12000000,true)==-1);
-    assert(pframeExperiment(3,false,false,false,false,128*1024,10000000,false)==-1);
-    for(int mode=0;mode<6;mode++){
-        Engine rx(60),tx(60);rx.receiver=true;rx.token=tx.token=123;
-        auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
-        a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);rx.peerLen=sizeof(*a);
-        assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
-        assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
-        tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
-        assert(tx.init());
-        std::vector<uint8_t> large(200000,42),key(4096,17);
-        std::vector<Frame> frames;
-        std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<3)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
-        diagPframeMode.store(mode);
-        assert(tx.sendFrame(1,KEY,1000000,0,key.data(),key.size(),10000000,3,false));
-        assert(tx.sendFrame(2,0,1016667,0,large.data(),large.size(),10000000,3,false,90000));
-        assert(diagPframeTrace[0]==mode&&diagPframeTrace[1]==int64_t(large.size()));
-        assert(diagPframeTrace[17]==2&&diagPframeTrace[19]==1&&diagPframeTrace[14]*8==diagPframeTrace[2]);
-        assert(diagPframeTrace[15]==(mode==5?2:3));
-        assert(diagPframeTrace[16]==(mode==1?2:mode==2?8:4));
-        assert(tx.sendFrame(3,0,1033334,0,large.data(),large.size(),10000000,3,true,90000));
-        assert(diagPframeTrace[19]==0&&diagPframeTrace[15]==3&&diagPframeTrace[16]==4&&diagPframeTrace[17]==2);
-        reader.join();assert(frames.size()==3&&frames[1].data==large&&frames[2].data==large&&rx.losses==0);
-    }
-    diagPframeMode.store(-1);
-}
-#endif
 static void adaptiveLargeDeltaPreflight(){
     // beta.306: 786038 bytes, 3 parity shards, 89328 us remaining budget.
     // The existing gentle 80 Mbps ceiling cannot carry even the ideal wire
@@ -850,9 +712,6 @@ int main(){
     tcpFailureDiagnostics();tcpBackpressureSnapshot();tcpPartialAssemblyDeadline();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
-#ifdef UDPRDP_DIAGNOSTIC
-    pframeDiagnosticRoundTrip();
-#endif
     adaptiveLargeDeltaPreflight();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
     explicitDiscontinuityResumesWithoutWaitingForOldReferences();
@@ -863,7 +722,7 @@ int main(){
     explicitSendDeadlineIncludesPacingDebt();cancellationStopsTransport();roundTrip(false,false,true);roundTrip(true,false,true);
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
-    partialProgressDoesNotExtendForever();isolatedDeltaTail();adaptivePacingRoundTrip();
+    partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
     // Independent fast-path normal/large delta targets.
     assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES-1,10000000,0,0)==0);
     assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES,10000000,0,0)==50);

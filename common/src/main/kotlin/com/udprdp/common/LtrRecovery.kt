@@ -18,25 +18,11 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
         // TCP over LAN and legacy UDP are not part of this migration.
         fun supportsRenewal(transport:String,usbSession:Boolean):Boolean =
             if(usbSession)transport=="tcp" else transport=="native" || transport=="native_smooth"
-        // Older receivers silently ignored LTR outside 1080p60.
-        fun peerProfile(extended:Boolean,width:Int,height:Int,fps:Int):Boolean =
-            extended || (fps==60 && minOf(width,height)==1080)
-        // Admission is profile-independent for extended peers; actual hardware/vendor-key checks
-        // remain at MediaCodec configuration. The parser proves AVC only.
-        fun eligible(peer:Boolean,mime:String,noB:Boolean,transport:String):Boolean =
-            peer && mime=="video/avc" && noB &&
-                (transport=="native" || transport=="native_smooth" || transport=="tcp")
-        /** Only the negotiated native sender-declared missing range may use multi-AU recovery.
-         * The exact transport ID count is independent of the AVC frame_num proof. */
-        fun exactLocalSeries(enabled:Boolean,lost:Int,previous:Int,successor:Int,flags:Int):Boolean =
-            enabled && lost in 2..9 && successor-previous==lost+1 &&
-                Wire.localSeriesCount(flags)==lost
         // At most a short successor wait within the existing recovery budget.
         const val SUCCESSOR_WAIT_MS=25L
-        fun canWaitForSuccessor(waitedMs:Long)=waitedMs in 0 until SUCCESSOR_WAIT_MS
         fun nativeGap(lost:Int,hasFrame:Boolean,eligible:Boolean,now:Long,pendingSince:Long):GapAction {
             if(pendingSince>=0L) {
-                if(!eligible || lost!=0 || !canWaitForSuccessor(now-pendingSince))return GapAction.IDR
+                if(!eligible || lost!=0 || now-pendingSince !in 0 until SUCCESSOR_WAIT_MS)return GapAction.IDR
                 return if(hasFrame)GapAction.TRY else GapAction.WAIT
             }
             if(lost!=1 || !eligible)return GapAction.IDR
@@ -118,13 +104,11 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
     @Synchronized fun canRecover()= !attempted && deadline==0L && anchorPts!=Long.MIN_VALUE
     /** A real one-AU hole: the next complete P must prove exactly one skipped
      * frame_num. Sender must independently verify the same decoded anchor. */
-    @Synchronized fun beginGap(successor:ByteBuffer,epoch:Int,now:Long,lossAt:Long=now,lost:Int=1):Boolean {
-        // More than one AU requires an explicitly verified local series count.
-        // Ordinary transport callers retain the default one-picture proof.
-        if(lost !in 1..9 || (lost>1 && !renewable) || !canRecover() || epoch!=generation || now-lossAt !in 0 until WAIT_MS)return false
+    @Synchronized fun beginGap(successor:ByteBuffer,epoch:Int,now:Long,lossAt:Long=now):Boolean {
+        if(!canRecover() || epoch!=generation || now-lossAt !in 0 until WAIT_MS)return false
         val p=headers?.picture(successor) ?: return false
-        if(lost>=p.modulus-1 || p.idr || p.marksZero || p.changesReference || p.num!=(lastNum+lost+1)%p.modulus)return false
-        lastNum=(lastNum+lost)%p.modulus
+        if(p.idr || p.marksZero || p.changesReference || p.num!=(lastNum+2)%p.modulus)return false
+        lastNum=(lastNum+1)%p.modulus
         return start(lossAt)
     }
     @Synchronized fun remoteAnchor():Long? = anchorPts.takeIf { requested && deadline!=0L && !failed && it!=Long.MIN_VALUE }

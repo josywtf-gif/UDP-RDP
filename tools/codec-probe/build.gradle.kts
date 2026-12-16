@@ -12,8 +12,8 @@ android {
         applicationId = "com.udprdp.codecprobe"
         minSdk = 29
         targetSdk = 34
-        versionCode = 30
-        versionName = "Diagnostics-30"
+        versionCode = 17
+        versionName = "Diagnostics-17"
     }
     // CI signs the unsigned APK with the permanent release certificate and lineage.
     buildTypes { debug { signingConfig = null } }
@@ -30,8 +30,6 @@ val prepareDiagnosticSources by tasks.registering(Exec::class) {
     val out=layout.buildDirectory.dir("generated/diagnosticSources")
     inputs.dir(rootProject.file("sender/src/main/kotlin"))
     inputs.dir(rootProject.file("receiver/src/main/kotlin"))
-    inputs.file(rootProject.file("common/src/main/kotlin/com/udprdp/common/LtrRecovery.kt"))
-    inputs.file(rootProject.file("common/src/main/kotlin/com/udprdp/common/AvcLtrHeaders.kt"))
     inputs.file("prepare_sources.py")
     outputs.dir(out)
     commandLine("python3",file("prepare_sources.py").absolutePath,rootProject.projectDir.absolutePath,out.get().asFile.absolutePath)
