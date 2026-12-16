@@ -55,6 +55,42 @@ final class CodecProbe {
         return encoder ? info.getName().equals(mime.equals("video/avc")?"c2.qti.avc.encoder":"c2.qti.hevc.encoder")
             : info.getName().equals("OMX.realtek.video.decoder");
     }
+    // Read-only discovery: no configure, capture, network or parameter writes.
+    static void frameControlCapabilities(Consumer<String> log) throws InterruptedException {
+        log.accept("FRAME_CONTROL_CAPABILITIES "+Build.MANUFACTURER+" "+Build.MODEL+" API="+Build.VERSION.SDK_INT);
+        if(Build.VERSION.SDK_INT<31){log.accept("UNSUPPORTED: vendor discovery requires API 31+");return;}
+        Set<String> seen=new HashSet<>();
+        for(MediaCodecInfo info:new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()){
+            notCancelled();
+            if(!info.isEncoder()||!info.isHardwareAccelerated()||info.isSoftwareOnly())continue;
+            String name=info.getCanonicalName();
+            if(!name.startsWith("c2.qti.")&&!name.startsWith("c2.qcom.")&&!name.startsWith("OMX.qcom."))continue;
+            for(String mime:MIMES){
+                if(!Arrays.asList(info.getSupportedTypes()).contains(mime)||!seen.add(name+" "+mime))continue;
+                MediaCodec codec=null;
+                try {
+                    MediaCodecInfo.CodecCapabilities caps=info.getCapabilitiesForType(mime);
+                    MediaCodecInfo.EncoderCapabilities enc=caps.getEncoderCapabilities();
+                    log.accept("ENC "+name+" mime="+mime+" 1080p60="+caps.getVideoCapabilities().areSizeAndRateSupported(1920,1080,60)+" bitrateRange="+caps.getVideoCapabilities().getBitrateRange()+" CBR="+enc.isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)+" qpBounds="+caps.isFeatureSupported("qp-bounds"));
+                    codec=MediaCodec.createByCodecName(info.getName());
+                    List<String> keys=new ArrayList<>(codec.getSupportedVendorParameters());
+                    Collections.sort(keys);
+                    log.accept("VENDOR_COUNT "+keys.size());
+                    for(String key:keys){
+                        notCancelled();
+                        try {
+                            MediaCodec.ParameterDescriptor d=codec.getParameterDescriptor(key);
+                            log.accept("VENDOR "+key+" type="+(d==null?"unknown":Integer.toString(d.getType())));
+                        } catch(RuntimeException e){log.accept("DESCRIPTOR_FAILED "+key+" "+e);}
+                    }
+                    log.accept("ENUMERATION_COMPLETE "+name+" "+mime);
+                } catch(RuntimeException e){log.accept("ENUMERATION_FAILED "+name+" "+mime+" "+e);}
+                finally{if(codec!=null)try{codec.release();}catch(RuntimeException e){log.accept("RELEASE_FAILED "+e);}}
+            }
+        }
+        if(seen.isEmpty())log.accept("NO_MATCHING_QUALCOMM_ENCODER");
+        log.accept("END: advertised names/types only; writable range, units and effect are NOT_MEASURED");
+    }
     static void runLocal(File dir,Surface output,Consumer<String> log) throws Exception {
         log.accept("W01.1 "+Build.MANUFACTURER+" "+Build.MODEL+" API "+Build.VERSION.SDK_INT+" "+WIDTH+"x"+HEIGHT+" "+FPS+" fps "+BITRATE+" bps");
         for(String mime:MIMES) {

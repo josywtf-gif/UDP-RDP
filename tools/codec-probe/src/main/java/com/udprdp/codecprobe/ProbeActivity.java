@@ -15,7 +15,7 @@ import java.util.zip.*;
 public final class ProbeActivity extends Activity {
     private static final int EXPORT=1, IMPORT=2, CAPTURE=3, EXPORT_SOURCE=4;
     private File sourceExport;
-    private Button source,sourceSave;
+    private Button source,sourceSave,frameControl;
     private TextView sourceStatus;
     private boolean sourceStarting,tv;
     private FrameLayout content;
@@ -56,7 +56,17 @@ public final class ProbeActivity extends Activity {
         load=new Button(this);load.setText("2. Проверить архив со смартфона");root.addView(load);
         save=new Button(this);save.setText("3. Сохранить отчёт и образцы ZIP");root.addView(save);
         source=new Button(this);source.setText("4. Qualcomm EXTREME — 60 Гц");root.addView(source);
-        sourceSave=new Button(this);sourceSave.setText("5. Сохранить отчёт задержки TXT");root.addView(sourceSave);
+        sourceSave=new Button(this);sourceSave.setText("5. Сохранить TXT-отчёт");root.addView(sourceSave);
+        frameControl=new Button(this);frameControl.setText("6. Возможности управления кадром");root.addView(frameControl);
+        frameControl.setOnClickListener(v->start(()->{
+            StringBuilder result=new StringBuilder();
+            CodecProbe.frameControlCapabilities(line->{result.append(line).append('\n');append(line);});
+            File dir=new File(getFilesDir(),"source-reports");
+            if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("Cannot create report directory");
+            File f=new File(dir,"frame-control-"+System.currentTimeMillis()+".txt");
+            try(FileOutputStream out=new FileOutputStream(f)){out.write(result.toString().getBytes(StandardCharsets.UTF_8));}
+            append("Готово: нажмите 5 и выберите "+f.getName());
+        }));
         sourceStatus=new TextView(this);root.addView(sourceStatus);
         source.setOnClickListener(v->chooseSource());sourceSave.setOnClickListener(v->chooseSourceReport());
         video=new SurfaceView(this);
@@ -64,7 +74,7 @@ public final class ProbeActivity extends Activity {
         scroll=new ScrollView(this);
         report=new TextView(this);report.setTextIsSelectable(true);
         scroll.addView(report);root.addView(scroll,new LinearLayout.LayoutParams(-1,0,2f));
-        controls=new Button[]{local,load,save,source,sourceSave};
+        controls=new Button[]{local,load,save,source,sourceSave,frameControl};
         for(Button b:controls)com.udprdp.common.Ui.INSTANCE.styleButton(this,b,b==source,false);
         root.setBackground(ambient);
         if(tv){
@@ -119,7 +129,7 @@ public final class ProbeActivity extends Activity {
         boolean ready=s!=null&&s.isValid();
         local.setEnabled(idle&&ready);load.setEnabled(idle&&ready);save.setEnabled(idle);
         source.setText(SourceProbeService.running?"4. Остановить тест задержки":"4. Qualcomm EXTREME — 60 Гц");
-        source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);
+        source.setEnabled(!destroyed&&worker==null&&!sourceStarting);sourceSave.setEnabled(idle);frameControl.setEnabled(idle);
         sourceStatus.setText(SourceProbeService.status);
         if(tv)updateRemoteFocus();
     }
@@ -224,7 +234,7 @@ public final class ProbeActivity extends Activity {
             if(f!=null)start(()->{
                 try(InputStream in=new FileInputStream(f);OutputStream out=getContentResolver().openOutputStream(uri,"w")){
                     if(out==null)throw new IOException("Cannot open destination");copy(in,out,16L*1024*1024);
-                }append("Отчёт задержки сохранён");
+                }append("TXT-отчёт сохранён");
             });return;
         }
         if(request==EXPORT){
