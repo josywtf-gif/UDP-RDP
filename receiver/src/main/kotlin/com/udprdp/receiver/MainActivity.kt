@@ -531,7 +531,10 @@ class MainActivity:Activity() {
                             }
                             val answer=(if(slot.kind==ControlKind.USB)CodecNegotiation.answer(j,decoders)
                                 else CodecNegotiation.answerWireless(j,controlDecoders)).put("status","ok").put("connection",kind)
-                            if(j.optInt("ltr",0)==1)answer.put("ltr",1)
+                            if(j.optInt("ltr",0)==1){
+                                answer.put("ltr",1)
+                                if(j.optInt("ltrExtended",0)==1)answer.put("ltrExtended",1)
+                            }
                             runCatching {
                                 @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
                                 answer.put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())

@@ -15,6 +15,24 @@ class LtrRecoveryTest {
     private val p29="41fa258d1b7386ec"
     private val p30="41fc4a8fcf1a3771"
     private val p31="41feb913c68d71ad"
+    @Test fun extendedPeerProfilesAndExactLocalSeries() {
+        for(fps in listOf(30,60))for(h in listOf(720,1080,1440)){
+            assertTrue(LtrRecovery.peerProfile(true,h*16/9,h,fps))
+            assertEquals(fps==60 && h==1080,LtrRecovery.peerProfile(false,h*16/9,h,fps))
+        }
+        for(count in 2..9){
+            val flags=Wire.localSeriesFlags(count) or Wire.END
+            assertEquals(count,Wire.localSeriesCount(flags))
+            assertTrue(LtrRecovery.exactLocalSeries(true,count,100,101+count,flags))
+            assertFalse(LtrRecovery.exactLocalSeries(false,count,100,101+count,flags))
+            assertFalse(LtrRecovery.exactLocalSeries(true,count,99,101+count,flags))
+            assertFalse(LtrRecovery.exactLocalSeries(true,count,100,101+count,flags or Wire.KEY))
+            assertFalse(LtrRecovery.exactLocalSeries(true,count+1,100,101+count,flags))
+            assertTrue(LtrRecovery.exactLocalSeries(true,count,Int.MAX_VALUE,Int.MIN_VALUE+count,flags))
+        }
+        assertEquals(0,Wire.localSeriesCount(0x20))
+        assertEquals(0,Wire.localSeriesCount(Wire.KEY or Wire.CONFIG))
+    }
     @Test fun recognizesActualSampleHeadersAndRejectsUnknown() {
         val h=AvcLtrHeaders.from(config)!!
         assertTrue(h.picture(nal(idr))!!.marksZero)

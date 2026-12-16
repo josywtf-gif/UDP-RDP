@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "fec.hpp"
+#include "local_ltr_series.hpp"
 #ifdef UDPRDP_DIAGNOSTIC
 #include "diagnostic_impairment.hpp"
 #include <mutex>
@@ -301,7 +302,7 @@ struct Engine {
         auto source=localRoute;reinterpret_cast<sockaddr_in*>(&source)->sin_port=0;
         return bind(socket,reinterpret_cast<sockaddr*>(&source),sizeof(sockaddr_in))==0;
     }
-    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
+    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false,ltrExtended=false;
     int normalDeltaMbps=0,largeDeltaMbps=0;
     void setDeltaPacing(int normal,int large){
         if(tcp||receiver||smooth)return;
@@ -543,7 +544,7 @@ struct Engine {
     }
     bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0,int64_t deltaWindowUntilNs=0){
         if(tcp)resetTcpFailure();
-        if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
+        if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||!local_ltr_series::validFlags(flags,ltrExtended&&!tcp))return false;
         const auto started=Clock::now();
 #ifdef UDPRDP_DIAGNOSTIC
         const int experiment=pframeExperiment(diagPframeMode.load(std::memory_order_relaxed),tcp,receiver,smooth,(flags&KEY)!=0,n,bitrate,fpsTuning.preflightGentleLarge);
@@ -827,7 +828,7 @@ struct Engine {
         if(n<HEADER||b[0]!=0x80||(b[1]&127)!=96||u32(b+8)!=token){invalid++;return;}
         uint32_t id=u32(b+12),total=u32(b+16),flags=b[34];
         uint64_t pts=u64(b+20);int32_t enc=int32_t(u32(b+28));int idx=u16(b+32),parity=b[35];uint32_t checksum=u32(b+36);
-        if(!total||total>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY))||parity>3){invalid++;return;}
+        if(!total||total>MAX_FRAME||!local_ltr_series::validFlags(flags,ltrExtended&&!tcp)||parity>3){invalid++;return;}
         int count=int((total+rs::SHARD-1)/rs::SHARD),k=groupSize(flags);
         if(idx>=count||(parity&&idx%k)||n!=HEADER+parityBytes(total,idx)){invalid++;return;}
 #ifdef UDPRDP_DIAGNOSTIC
@@ -943,14 +944,16 @@ struct Engine {
                 return nextFrame(allowSkip,queuedDatagrams);
             }
         }
-#ifdef UDPRDP_DIAGNOSTIC
-        // Only a loopback TX-published exact discard may bypass the missing-ID
-        // wait. Preserve complete predecessors and never skip a partial assembly.
+        // Exact negotiated sender discard only: never bypass a partial AU,
+        // an additional real loss, or a complete predecessor. Verify payload CRC.
         if(allowSkip && it==pending.end() && best!=pending.end() && best->second->complete() &&
-           !(best->second->flags&(KEY|CONFIG|DISCONTINUITY)) && lastDeliveredPts &&
-           hasExactLocalSeries(token,lastDeliveredId,expected,best->first,now)){
+           !(best->second->flags&(KEY|CONFIG|DISCONTINUITY)) && lastDeliveredPts){
+            bool exact=local_ltr_series::matches(ltrExtended,best->second->flags,lastDeliveredId,expected,best->first);
+#ifdef UDPRDP_DIAGNOSTIC
+            exact=exact||hasExactLocalSeries(token,lastDeliveredId,expected,best->first,now);
+#endif
             const auto* raw=reinterpret_cast<const uint8_t*>(best->second->data.data());
-            if(crc32(raw,best->second->total)==best->second->crc){
+            if(exact&&crc32(raw,best->second->total)==best->second->crc){
                 best->second->verifiedFrame=std::make_unique<Frame>(best->second->finish(std::move(rxScratch)));
                 const uint32_t next=best->first;
                 const int skipped=delta(next,expected);
@@ -959,7 +962,6 @@ struct Engine {
                 return nextFrame(allowSkip,queuedDatagrams);
             }
         }
-#endif
         // On a measured high-cadence stream, several complete successors
         // with no progress at the hole indicate a growing latency backlog.
         // Leave the normal long recovery window intact for sparse/video and
@@ -1144,9 +1146,9 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImp
     env->SetLongArrayRegion(result,0,3,values);return result;
 }
 #endif
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps,jint fps){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps,jint fps,jboolean ltrExtended){
     try{
-        auto e=std::make_unique<Engine>(fps);e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
+        auto e=std::make_unique<Engine>(fps);e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;e->ltrExtended=ltrExtended&&!tcp;
         e->setDeltaPacing(normalDeltaMbps,largeDeltaMbps);
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}

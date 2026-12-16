@@ -20,6 +20,18 @@ object Wire {
     const val CONFIG = 2
     const val END = 4
     const val DISCONTINUITY = 16 // independent reference-chain start
+    // Native UDP only, negotiated ltrExtended: bit 3 plus bits 5..7 encode 2..9
+    // deliberately untransmitted AUs immediately preceding this complete P AU.
+    // Legacy Wire.FEC uses bit 3 only in the distinct legacy packet format.
+    private const val LOCAL_SERIES_MASK=0xe8
+    fun localSeriesFlags(count:Int):Int {
+        require(count in 2..9)
+        return 8 or ((count-2) shl 5)
+    }
+    fun localSeriesCount(flags:Int):Int {
+        val raw=flags and END.inv()
+        return if(raw and 8!=0 && raw and LOCAL_SERIES_MASK.inv()==0) 2+(raw ushr 5) else 0
+    }
     fun socket(port: Int = 0, route: LocalRoute? = null, peer: InetAddress? = null,
                bindLocal:InetAddress?=null): DatagramSocket {
         require(route==null || bindLocal==null) { "A socket must have exactly one explicit route" }
@@ -259,13 +271,17 @@ class StartTrace {
         return seen.size<12 && seen.add(stage)
     }
 }
-data class StreamSpec(val codec: String, val width: Int, val height: Int, val fps: Int, val audio: Boolean, val generation: Int, val transport: String = "native", val streamToken: Int = 0, val ltr:Boolean=false) {
+data class StreamSpec(val codec: String, val width: Int, val height: Int, val fps: Int, val audio: Boolean, val generation: Int, val transport: String = "native", val streamToken: Int = 0, val ltr:Boolean=false, val ltrExtended:Boolean=false) {
     val isNativeUdp: Boolean get() = transport == "native" || transport == "native_smooth"
-    fun json() = JSONObject().put("wire",Wire.VERSION).put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation).put("transport",transport).put("streamToken",streamToken).apply { if(ltr)put("ltr",1) }
+    fun json() = JSONObject().put("wire",Wire.VERSION).put("codec",codec).put("width",width).put("height",height).put("fps",fps).put("audio",audio).put("generation",generation).put("transport",transport).put("streamToken",streamToken).apply { if(ltr){put("ltr",1);if(ltrExtended)put("ltrExtended",1)} }
     companion object {
         fun from(j: JSONObject): StreamSpec? = runCatching {
             require(j.getInt("wire")==Wire.VERSION)
-            StreamSpec(j.getString("codec"),j.getInt("width"),j.getInt("height"),j.getInt("fps"),j.getBoolean("audio"),j.getInt("generation"),j.getString("transport"),j.getInt("streamToken"),j.optInt("ltr",0)==1 && j.optString("codec")=="video/avc" && j.optInt("fps")==60 && minOf(j.optInt("width"),j.optInt("height"))==1080 && j.optString("transport") in listOf("native","native_smooth","tcp")).also { require(it.transport in listOf("native","tcp","legacy","native_smooth")) }
+            val extended=j.optInt("ltrExtended",0)==1
+            val ltr=j.optInt("ltr",0)==1 && j.optString("codec")=="video/avc" &&
+                LtrRecovery.peerProfile(extended,j.getInt("width"),j.getInt("height"),j.getInt("fps")) &&
+                j.optString("transport") in listOf("native","native_smooth","tcp")
+            StreamSpec(j.getString("codec"),j.getInt("width"),j.getInt("height"),j.getInt("fps"),j.getBoolean("audio"),j.getInt("generation"),j.getString("transport"),j.getInt("streamToken"),ltr,ltr && extended).also { require(it.transport in listOf("native","tcp","legacy","native_smooth")) }
         }.getOrNull()?.takeIf { it.codec in listOf("video/avc","video/hevc") && it.width in 16..4096 && it.height in 16..4096 && it.fps in StreamQualityPreset.streamFps }
     }
 }

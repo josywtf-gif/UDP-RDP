@@ -18,7 +18,7 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": ".put(\"capSchema\",CodecNegotiation.SCHEMA).put(\"nonce\",nonce).put(\"connection\",connectionKind()).put(\"modes\",modes).put(\"ltr\",1))",
+    "a": ".put(\"capSchema\",CodecNegotiation.SCHEMA).put(\"nonce\",nonce).put(\"connection\",connectionKind()).put(\"modes\",modes).put(\"ltr\",1).put(\"ltrExtended\",1))",
     "b": ".put(\"capSchema\",CodecNegotiation.SCHEMA).put(\"nonce\",nonce).put(\"connection\",connectionKind()).put(\"modes\",modes).put(\"ltr\",1).put(\"diagnostic\",DiagnosticSuite.MARKER))",
     "count": 1
   },
@@ -564,61 +564,55 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "        val sendEpoch=AtomicInteger()\n        val pendingKey=",
-    "b": "        val sendEpoch=AtomicInteger()\n        val diagSeriesEnabled=localLoopback && DiagnosticSuite.multiLtr(diagnosticIndex) && renewLtr && currentSpec.transport==\"native\"\n        // Only the TX worker assigns wire IDs. A polled/in-flight older AU keeps\n        // its original order; the first fresh successor consumes the hole.\n        var diagGapCount=0\n        var diagGapCutoff=Long.MIN_VALUE\n        var diagGapAt=0L\n        val pendingKey=",
+    "a": "        val seriesEnabled=renewLtr && currentSpec.ltrExtended && currentSpec.isNativeUdp",
+    "b": "        val seriesEnabled=localLoopback && DiagnosticSuite.multiLtr(diagnosticIndex) && renewLtr && currentSpec.transport==\"native\"",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "            sendEpoch.incrementAndGet();pendingKey.set(null);keyCatchUpUntilNs.set(0);deltaWindow=false;clearSendQueue()",
-    "b": "            if(diagSeriesEnabled){diagGapCount=0;diagGapCutoff=Long.MIN_VALUE;diagGapAt=0;DiagnosticSuite.clearSeries()}\n            sendEpoch.incrementAndGet();pendingKey.set(null);keyCatchUpUntilNs.set(0);deltaWindow=false;clearSendQueue()",
+    "a": "            seriesCount=0;seriesCutoff=Long.MIN_VALUE;seriesAt=0",
+    "b": "            if(seriesEnabled)DiagnosticSuite.clearSeries()\n            seriesCount=0;seriesCutoff=Long.MIN_VALUE;seriesAt=0",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "                    val id=frameId.incrementAndGet() // only attempted network frames consume sequence IDs",
-    "b": "                    val id=if(diagSeriesEnabled) synchronized(sendEpoch) {\n                        if(unit.epoch!=sendEpoch.get())null\n                        else {\n                            if(diagGapCount>0 && unit.ptsUs>diagGapCutoff){\n                                if(key){diagGapCount=0;DiagnosticSuite.clearSeries()}\n                                else {\n                                    val before=frameId.getAndAdd(diagGapCount)\n                                    DiagnosticSuite.publishSeries(diagnosticIndex,currentSpec.streamToken,currentSpec.generation,before,before+diagGapCount+1,diagGapCount,diagGapAt)\n                                    sessionReport?.noteEncoder(\"LTRSERIES_WIRE_GAP before=$before successor=\"+(before+diagGapCount+1)+\" lost=$diagGapCount resetAt=$diagGapAt\",currentSpec.generation)\n                                    diagGapCount=0\n                                }\n                            }\n                            frameId.incrementAndGet()\n                        }\n                    } else frameId.incrementAndGet()\n                    if(id==null)continue",
+    "a": "                            if(key){seriesCount=0;seriesAt=0}",
+    "b": "                            if(key){seriesCount=0;seriesAt=0;DiagnosticSuite.clearSeries()}",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "                val now=SystemClock.elapsedRealtime()\n                val nextRate=ratePolicy?.next",
-    "b": "                val now=SystemClock.elapsedRealtime()\n                if(diagSeriesEnabled) synchronized(sendEpoch) {\n                    if(diagGapCount>0 && now-diagGapAt>=LtrRecovery.WAIT_MS){\n                        val dropped=resetQueue().coerceAtLeast(0)\n                        sourceDrops.addAndGet(dropped);queueDrops.addAndGet(dropped)\n                        needsKey=true;syncOutstanding=false;requestSync.set(true)\n                        sessionReport?.noteEncoder(\"LTRSERIES fallback: no fresh successor before deadline\",currentSpec.generation)\n                    }\n                }\n                val nextRate=ratePolicy?.next",
+    "a": "                                wireFlags=Wire.localSeriesFlags(seriesCount)\n                                if(reportEnabled)sessionReport?.noteEncoder(\"LTRFAST wire gap before=$before successor=\"+(before+seriesCount+1)+\" lost=$seriesCount\",currentSpec.generation)",
+    "b": "                                DiagnosticSuite.publishSeries(diagnosticIndex,currentSpec.streamToken,currentSpec.generation,before,before+seriesCount+1,seriesCount,seriesAt)\n                                sessionReport?.noteEncoder(\"LTRSERIES_WIRE_GAP before=$before successor=\"+(before+seriesCount+1)+\" lost=$seriesCount resetAt=$seriesAt\",currentSpec.generation)",
     "count": 1
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": "                            needsKey=true;syncOutstanding=false;requestSync.set(true)\n                            if(!key && pendingKey.get()?.epoch==epoch) {",
-    "b": "                            // Test-only admission of a naturally overflowing P series.\n                            // No queue enlargement; do not pretend queued AUs were sent.\n                            if(diagSeriesEnabled && !key && catchingUp && deltaWindow &&\n                                oldest!=null && oldest.flags and Wire.KEY==0 && sendQueue.size()>=2 &&\n                                diagGapCount==0 && !needsKey && !syncOutstanding && !requestSync.get() &&\n                                !confirmedLossSync.get() && acknowledged && !videoCongested &&\n                                pendingKey.get()==null && !remoteIdrRequests.hasPending(currentSpec.generation,remoteDecoderEpoch) &&\n                                remoteTracker?.reserveLocalGap(ptsUs,epoch)==true) {\n                                val dropped=clearSendQueue()+1\n                                sourceDrops.addAndGet(dropped);queueDrops.addAndGet(dropped)\n                                deltaWindow=false;keyCatchUpUntilNs.set(0)\n                                if(dropped in 2..9){\n                                    diagGapCount=dropped;diagGapCutoff=ptsUs;diagGapAt=SystemClock.elapsedRealtime()\n                                    sessionReport?.noteEncoder(\"LTRSERIES_LOCAL_DROP count=$dropped cutoffPtsUs=$ptsUs epoch=$epoch; waiting for exact RX proof\",currentSpec.generation)\n                                    return@synchronized false\n                                }\n                                // A concurrent poll can remove the last queued item. Fall back.\n                                resetQueue(epoch);needsKey=true;syncOutstanding=false;requestSync.set(true)\n                                return@synchronized false\n                            }\n                            needsKey=true;syncOutstanding=false;requestSync.set(true)\n                            if(!key && pendingKey.get()?.epoch==epoch) {",
+    "a": "                                    if(reportEnabled)sessionReport?.noteEncoder(\"LTRFAST local drop count=$dropped cutoffPtsUs=$ptsUs epoch=$epoch\",currentSpec.generation)",
+    "b": "                                    sessionReport?.noteEncoder(\"LTRSERIES_LOCAL_DROP count=$dropped cutoffPtsUs=$ptsUs epoch=$epoch; waiting for exact RX proof\",currentSpec.generation)",
     "count": 1
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
-    "a": "                            val action=if(spec.isNativeUdp && !usbSession && spec.ltr)\n                                LtrRecovery.nativeGap(lost,frame!=null,eligible,gapNow,pendingGapAt)",
+    "a": "                            val localSeriesAt=if(eligible && spec.isNativeUdp && !usbSession &&\n                                pendingGapAt<0L && frame!=null && previous!=null &&\n                                LtrRecovery.exactLocalSeries(spec.ltrExtended,lost,previous,frame.id,frame.flags)) gapNow else null\n                            val action=if(localSeriesAt!=null)LtrRecovery.GapAction.TRY\n                            else if(spec.isNativeUdp && !usbSession && spec.ltr)\n                                LtrRecovery.nativeGap(lost,frame!=null,eligible,gapNow,pendingGapAt)",
     "b": "                            val localSeriesAt=if(eligible && spec.isNativeUdp && !usbSession &&\n                                lost in 2..9 && pendingGapAt<0L && frame!=null && previous!=null &&\n                                frame.flags and (Wire.KEY or Wire.DISCONTINUITY)==0)\n                                com.udprdp.codecprobe.DiagnosticSuite.consumeSeries(spec.generation,previous,frame.id,lost,gapNow)\n                                else null\n                            val action=if(localSeriesAt!=null)LtrRecovery.GapAction.TRY\n                            else if(spec.isNativeUdp && !usbSession && spec.ltr)\n                                LtrRecovery.nativeGap(lost,frame!=null,eligible,gapNow,pendingGapAt)",
     "count": 1
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
-    "a": "                                val lossAt=if(pendingGapAt>=0L)pendingGapAt else gapNow",
-    "b": "                                val lossAt=localSeriesAt ?: if(pendingGapAt>=0L)pendingGapAt else gapNow",
+    "a": "                                    ltr?.beginGap(frame.data,epoch.get(),gapNow,lossAt,if(localSeriesAt!=null)totalLost else 1)==true",
+    "b": "                                    ltr?.beginGap(frame.data,epoch.get(),gapNow,lossAt,if(localSeriesAt!=null)totalLost else 1)==true\n                                if(localSeriesAt!=null)reportRemoteLtr(\"LTRSERIES_RX_PROOF lost=$totalLost started=$started ageMs=\"+(gapNow-lossAt))",
     "count": 1
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
-    "a": "                                    frame.id-previous==2 && frame.flags and (Wire.KEY or Wire.DISCONTINUITY)==0 &&\n                                    ltr?.beginGap(frame.data,epoch.get(),gapNow,lossAt)==true",
-    "b": "                                    frame.id-previous==(if(localSeriesAt!=null)totalLost+1 else 2) && frame.flags and (Wire.KEY or Wire.DISCONTINUITY)==0 &&\n                                    ltr?.beginGap(frame.data,epoch.get(),gapNow,lossAt,if(localSeriesAt!=null)totalLost else 1)==true\n                                if(localSeriesAt!=null)reportRemoteLtr(\"LTRSERIES_RX_PROOF lost=$totalLost started=$started ageMs=\"+(gapNow-lossAt))",
-    "count": 1
-  },
-  {
-    "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
-    "a": "                                    val confirmed=keyId!=null && epoch.confirmRecoveryKey(m.epoch,keyId)",
+    "a": "                                    if(m.ltrRecovery && spec.ltrExtended && ltr?.expired(SystemClock.elapsedRealtime())==true){\n                                        recoveryRequested.set(true)\n                                        inputTimes.remove(pts)\n                                        return null\n                                    }\n                                    val confirmed=keyId!=null && epoch.confirmRecoveryKey(m.epoch,keyId)",
     "b": "                                    if(m.ltrRecovery && com.udprdp.codecprobe.DiagnosticSuite.orAb &&\n                                        ltr?.expired(SystemClock.elapsedRealtime())==true){\n                                        recoveryRequested.set(true)\n                                        inputTimes.remove(pts)\n                                        return null\n                                    }\n                                    val confirmed=keyId!=null && epoch.confirmRecoveryKey(m.epoch,keyId)",
     "count": 1
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/Playback.kt",
-    "a": "                val ltrRecovery=waitingKey && !key && ltr?.candidate(payload,frame.ptsUs,epoch.get())==true",
+    "a": "                if(waitingKey && !key && spec.ltrExtended && ltr?.expired(SystemClock.elapsedRealtime())==true){recover();return}\n                val ltrRecovery=waitingKey && !key && ltr?.candidate(payload,frame.ptsUs,epoch.get())==true",
     "b": "                if(waitingKey && !key && com.udprdp.codecprobe.DiagnosticSuite.orAb &&\n                    ltr?.expired(SystemClock.elapsedRealtime())==true){recover();return}\n                val ltrRecovery=waitingKey && !key && ltr?.candidate(payload,frame.ptsUs,epoch.get())==true",
     "count": 1
   },

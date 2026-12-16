@@ -18,11 +18,19 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
         // TCP over LAN and legacy UDP are not part of this migration.
         fun supportsRenewal(transport:String,usbSession:Boolean):Boolean =
             if(usbSession)transport=="tcp" else transport=="native" || transport=="native_smooth"
-        // Admission is profile-independent; actual hardware/vendor-key checks
+        // Older receivers silently ignored LTR outside 1080p60.
+        fun peerProfile(extended:Boolean,width:Int,height:Int,fps:Int):Boolean =
+            extended || (fps==60 && minOf(width,height)==1080)
+        // Admission is profile-independent for extended peers; actual hardware/vendor-key checks
         // remain at MediaCodec configuration. The parser proves AVC only.
         fun eligible(peer:Boolean,mime:String,noB:Boolean,transport:String):Boolean =
             peer && mime=="video/avc" && noB &&
                 (transport=="native" || transport=="native_smooth" || transport=="tcp")
+        /** Only the negotiated native sender-declared missing range may use multi-AU recovery.
+         * The exact transport ID count is independent of the AVC frame_num proof. */
+        fun exactLocalSeries(enabled:Boolean,lost:Int,previous:Int,successor:Int,flags:Int):Boolean =
+            enabled && lost in 2..9 && successor-previous==lost+1 &&
+                Wire.localSeriesCount(flags)==lost
         // At most a short successor wait within the existing recovery budget.
         const val SUCCESSOR_WAIT_MS=25L
         fun nativeGap(lost:Int,hasFrame:Boolean,eligible:Boolean,now:Long,pendingSince:Long):GapAction {
