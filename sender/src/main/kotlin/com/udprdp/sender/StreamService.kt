@@ -51,7 +51,6 @@ class StreamService:Service() {
     private var vendorLatencyRejected=false
     // Lifecycle owner only: remember a rejected experimental GOP for this session.
     private var onDemandGopRejected=false
-    private var ltrRejected=false
     @Volatile private var activeNativeTx:NativeVideo?=null
     @Volatile private var lastEncoderOutputMs=0L
     @Volatile private var firstSourceOutputGeneration=0
@@ -476,7 +475,7 @@ class StreamService:Service() {
                 if(!active.get())return@post
                 try {
                     options=i
-                    onDemandGopRejected=false;ltrRejected=false
+                    onDemandGopRejected=false
                     receiverOptions=ReceiverOptions(i.getBooleanExtra("tvLow",true),i.getBooleanExtra("tvSurface",true),
                         i.getBooleanExtra("tvBalanced",false),i.getBooleanExtra("tvWifiHigh",false),
                         i.getBooleanExtra("tvMute",false),i.getBooleanExtra("tvOverlay",true),
@@ -642,8 +641,9 @@ class StreamService:Service() {
             ManualTuning.switchMode(i.getIntExtra("vendorLatencyMode",0))!=ManualTuning.OFF
         var vendorLatencyConfigured=false
         var failedWithVendor=false
-        var tryLtr=!ltrRejected && Build.VERSION.SDK_INT>=31 &&
-            LtrRecovery.eligible(peerLtr,mime,i.getBooleanExtra("noB",true),i.getStringExtra("transport") ?: "native")
+        var tryLtr=(peerLtr && fps==60 && minOf(width,height)==1080 &&
+            i.getStringExtra("transport") in listOf("native","native_smooth","tcp")) && mime=="video/avc" && Build.VERSION.SDK_INT>=31 &&
+            i.getBooleanExtra("noB",true) && info.name.startsWith("c2.qti.")
         var ltrConfigured=false
         var failedWithLtr=false
         val preserveVendor=EncoderFallbackPolicy.preserveVendor(info.canonicalName,mime,minOf(width,height),fps,sourceRefreshHz)
@@ -714,16 +714,16 @@ class StreamService:Service() {
                         format.setInteger(MediaFormat.KEY_BIT_RATE,targetBitrate)
                         continue
                     }
-                    if(failedWithLtr){
-                        tryLtr=false;ltrRejected=true
-                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
-                        continue
-                    }
                     if(configuredKeyInterval==-1f) {
                         onDemandGopRejected=true
                         configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,true)
                         format.setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,configuredKeyInterval)
                         sessionReport?.noteEncoder("On-demand GOP configure failed; retry periodic IDR 10s: "+e.message,generation+1)
+                        continue
+                    }
+                    if(failedWithLtr){
+                        tryLtr=false
+                        sessionReport?.noteEncoder("LTR configure rejected; retry same format with IDR: "+e.message,generation+1)
                         continue
                     }
                     sessionReport?.noteEncoder("Encoder configure rejected async=$async vendor=$vendor rate=$configuredOperatingRate: ${e.message}",generation+1)
@@ -865,15 +865,11 @@ class StreamService:Service() {
         // Keep the existing transport headroom; lowering encoder load must not
         // also slow delivery of already encoded reference pictures.
         val pacingBitrate=rateRange.last
-        val adaptiveRate=rateRange.first<rateRange.last
-        // Single generation-local mailbox; no per-frame allocation or queue.
-        val txPressureAt=AtomicLong(-1L)
         // Same AVC proof as RX; separate instance observes every encoded AU,
         // including the one a remote receiver did not get.
         // Share the renewable anchor lifecycle across Wi-Fi and ADB USB.
-        // A periodic IDR already invalidates the previous anchor; renewal is
-        // safe on either GOP policy and still requires the existing bitstream proof.
-        val renewLtr=currentSpec.ltr && LtrRecovery.supportsRenewal(currentSpec.transport,usbSession)
+        // Periodic GOP keeps the original one-use sender policy.
+        val renewLtr=currentSpec.ltr && LtrRecovery.supportsRenewal(currentSpec.transport,usbSession) && onDemandGop
         val remoteTracker=if(currentSpec.ltr)LtrRecovery(renewable=renewLtr) { detail ->
             if(renewLtr)sessionReport?.noteEncoder("TX "+detail,currentSpec.generation)
         } else null
@@ -993,10 +989,7 @@ class StreamService:Service() {
                                     currentSpec.transport=="native" && key && (wireFlags and Wire.DISCONTINUITY!=0 ||
                                         remoteIdrRequests.hasUnconfirmedRequest(currentSpec.generation,remoteDecoderEpoch)),
                                     unit.payload.size,pacingBitrate),remaining,
-                                budget.deltaWakeDeadline(unit.deltaWindowUntilNs, start, start-unit.queuedNs,
-                                    currentSpec.transport=="native" && !key && !recoveryBudget &&
-                                        !videoCongested && !smoothPackets && !sendQueue.isEmpty() &&
-                                        !budget.largeDelta(false,unit.payload.size)))
+                                budget.deltaWakeDeadline(unit.deltaWindowUntilNs, start, start-unit.queuedNs))
                         }
                         else {
                             val bytes=ByteArray(unit.payload.size)
@@ -1007,10 +1000,6 @@ class StreamService:Service() {
                     val end=System.nanoTime()
                     val sendUs=((end-start)/1000).toInt()
                     maxCounter(sendMaxUs,sendUs)
-                    if(adaptiveRate && currentSpec.isNativeUdp && token==encoderToken &&
-                        unit.epoch==sendEpoch.get() &&
-                        LinkPressure.Bitrate.deliveryPressure(pacingBitrate,currentSpec.fps,unit.payload.size,key,queueUs,sendUs))
-                        txPressureAt.set(SystemClock.elapsedRealtime())
                     if(!sent) {
                         if(guardEnabled)localVideoPressure.incrementAndGet()
                         sendFailures.incrementAndGet()
@@ -1101,24 +1090,18 @@ class StreamService:Service() {
                 }
                 if(acknowledged && !wasAck) { sourceHealth.reset();healthySourceWindows=0;needsKey=true;syncOutstanding=false;requestSync.set(true) }
                 wasAck=acknowledged
-                val deliveryAt=if(txPressureAt.get()>=0L)txPressureAt.getAndSet(-1L) else -1L
                 val now=SystemClock.elapsedRealtime()
-                if(deliveryAt>=0L)ratePolicy?.observeDelivery(now,deliveryAt)
-                val nextRate=ratePolicy?.next(now,acknowledged &&
+                val nextRate=ratePolicy?.next(now,acknowledged && !reconnecting &&
+                    now-lastAck in 0L..1000L &&
                     firstSourceOutputGeneration==currentSpec.generation && attachedGeneration==currentSpec.generation,
-                    videoCongested,smoothPackets,actualBitrate,
-                    canIncrease=!reconnecting && now-lastAck in 0L..1000L)
+                    videoCongested,smoothPackets,actualBitrate)
                 if(nextRate!=null && token==encoderToken) {
                     val changed=runCatching { codecCall("videoBitrate") {
                         codec.setParameters(Bundle().apply { putInt(MediaCodec.PARAMETER_KEY_VIDEO_BITRATE,nextRate) })
                     } }.isSuccess
                     if(changed) {
                         actualBitrate=nextRate;rateChanges.incrementAndGet()
-                    } else {
-                        // One existing session event, not per-frame tracing.
-                        sessionReport?.noteEncoder("Adaptive bitrate rejected: target=$nextRate; retained=$actualBitrate",currentSpec.generation)
-                        ratePolicy=null // unsupported runtime change: keep last accepted target
-                    }
+                    } else ratePolicy=null // unsupported runtime change: keep last accepted target
                 }
                 // An isolated old PTS is not a codec failure. Require
                 // consecutive coherent stale windows before bounded recovery.
@@ -1134,9 +1117,6 @@ class StreamService:Service() {
                             wantedW==sourceW && wantedH==sourceH &&
                             firstSourceOutputGeneration!=currentSpec.generation) {
                             startupRetried=true
-                            // Newly admitted LTR profiles retain the original startup fallback
-                            // without retrying an unproven vendor extension.
-                            if(currentSpec.ltr && !preserveVendor)ltrRejected=true
                             if(onDemandGop) {
                                 onDemandGopRejected=true
                                 sessionReport?.noteEncoder("Startup recovery: on-demand GOP produced no picture; retry periodic IDR 10s",currentSpec.generation)
@@ -1283,7 +1263,6 @@ class StreamService:Service() {
                                 firstOutputMs=outputAtMs-attachedAtMs
                             }
                             encodedFrames.incrementAndGet();maxCounter(maxFrameBytes,completeFrameBytes)
-                            ratePolicy?.observeFrame(outputAtMs,completeFrameBytes,currentSpec.fps,key)
                             sourceProgress.incrementAndGet();lastEncoderOutputMs=outputAtMs
                             outputRecorded=true
                         }
@@ -1693,7 +1672,7 @@ class StreamService:Service() {
                                         if(severeLoss && sessionReport!=null)severeReports++
                                         pressure.observeRecoveryLoss(now,severeLoss)
                                         if(feedback.receiverPressure())receiverPressure=(receiverPressure+2).coerceAtMost(4)
-                                        else if(feedback.repairPressure(current.ltr && current.isNativeUdp))fecPressure.set(true)
+                                        else if(feedback.repairPressure(current.ltr && current.transport=="native" && current.fps==60))fecPressure.set(true)
                                         sessionReport?.noteEncoder("LinkFeedback epoch=$e seq=$seq; $feedback; tvMonoUs=${j.optLong("diagMonoUs",-1)}; senderMonoUs=$receivedUs; offsetUs=$clockOffsetUs",current.generation)
                                     }
                                 }

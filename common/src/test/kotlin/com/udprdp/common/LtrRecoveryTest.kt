@@ -158,12 +158,6 @@ class LtrRecoveryTest {
         assertFalse(g.beginGap(nal(p2),1,220,100))
         assertTrue(g.canRecover())
     }
-    @Test fun eligibilityDependsOnProtocolAndCodecNotResolutionOrFps() {
-        for(peer in listOf(false,true))for(noB in listOf(false,true))
-            for(mime in listOf("video/avc","video/hevc"))for(transport in listOf("native","native_smooth","tcp","legacy"))
-                assertEquals(peer && noB && mime=="video/avc" && transport!="legacy",
-                    LtrRecovery.eligible(peer,mime,noB,transport))
-    }
     @Test fun renewablePolicyIncludesAdbTcpWithoutChangingOtherTransports() {
         assertTrue(LtrRecovery.supportsRenewal("native",false))
         assertTrue(LtrRecovery.supportsRenewal("native_smooth",false))

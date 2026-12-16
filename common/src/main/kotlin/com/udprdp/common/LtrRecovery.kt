@@ -18,10 +18,6 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
         // TCP over LAN and legacy UDP are not part of this migration.
         fun supportsRenewal(transport:String,usbSession:Boolean):Boolean =
             if(usbSession)transport=="tcp" else transport=="native" || transport=="native_smooth"
-        // Only the existing AVC parser and known integer vendor commands are
-        // supported. Resolution and negotiated FPS are not capability tests.
-        fun eligible(peer:Boolean,mime:String,noB:Boolean,transport:String):Boolean =
-            peer && mime=="video/avc" && noB && transport in listOf("native","native_smooth","tcp")
         // At most a short successor wait within the existing recovery budget.
         const val SUCCESSOR_WAIT_MS=25L
         fun nativeGap(lost:Int,hasFrame:Boolean,eligible:Boolean,now:Long,pendingSince:Long):GapAction {

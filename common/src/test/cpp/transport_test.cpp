@@ -671,11 +671,7 @@ static void ordinaryDeltaWindowWakeGuards(){
     assert(!normalWindowWake(true,false,80000,10000000,0,0,45000,16667));
     assert(!normalWindowWake(false,true,80000,10000000,0,0,45000,16667));
     assert(!normalWindowWake(false,false,LARGE_DELTA_BYTES,10000000,0,0,45000,16667));
-    assert(normalWindowWake(false,false,80000,16000001,0,0,45000,16667));
-    assert(normalWindowWake(false,false,80000,30000000,0,0,45000,33333,true));
-    assert(!normalWindowWake(false,true,80000,30000000,0,0,45000,33333,true));
-    assert(!normalWindowWake(false,false,80000,30000000,40,0,45000,33333,true));
-    assert(!normalWindowWake(false,false,80000,30000000,0,0,45000,41000,true));
+    assert(!normalWindowWake(false,false,80000,16000001,0,0,45000,16667));
     assert(!normalWindowWake(false,false,80000,10000000,40,0,45000,16667));
     assert(!normalWindowWake(false,false,80000,10000000,0,80,45000,16667));
     assert(!normalWindowWake(false,false,80000,10000000,0,0,0,16667));
