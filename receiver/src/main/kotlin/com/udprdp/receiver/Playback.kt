@@ -43,6 +43,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile var lastRxMs=0L;private set
     @Volatile var lastInputMs=0L;private set
     @Volatile var lastDecodedMs=0L;private set
+    @Volatile var lastRecoveryInputMs=0L;private set
     @Volatile var awaitingKey=true;private set
     @Volatile var inputRecoveryStreak=0;private set
     @Volatile var lastInputFailureMs=0L;private set
@@ -539,7 +540,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             if(confirmRecoveryAtDecoder)synchronized(epoch) {
                                 // awaitingKey describes input progress for the existing
                                 // watchdog. Remote confirmation is sent on output.
-                                if(epoch.markRecoveryKeySubmitted(unit.epoch,unit.frame.id))awaitingKey=false
+                                if(epoch.markRecoveryKeySubmitted(unit.epoch,unit.frame.id)){
+                                    if(spec.isNativeUdp && !usbSession)lastRecoveryInputMs=lastInputMs
+                                    awaitingKey=false
+                                }
                             }
                         }
                         } finally {unit.close()}

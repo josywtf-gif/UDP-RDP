@@ -75,6 +75,21 @@ class RecoveryWatchTest {
         w.heartbeat(18000,1,200,false,15000)
         assertTrue(w.status(18000,200).expired)
     }
+    @Test fun freshWifiRecoveryInputDoesNotRestartDecoderForOldNetworkStall() {
+        // beta.349: a new recovery IDR arrived just 30 ms before fallback.
+        assertFalse(RecoveryWatch.decoderStallEvidence(5030,5020,false,0,0,5000))
+        assertFalse(RecoveryWatch.decoderStallEvidence(5249,5240,false,0,0,5000))
+        assertTrue(RecoveryWatch.decoderStallEvidence(5250,5240,false,0,0,5000))
+        // The watchdog may sample now immediately before the input worker publishes.
+        assertFalse(RecoveryWatch.decoderStallEvidence(5000,4990,false,0,0,5001))
+        // Actual repeated input failures still qualify; network-only waits do not.
+        assertTrue(RecoveryWatch.decoderStallEvidence(5030,5020,true,3,5025,5000))
+        assertTrue(RecoveryWatch.decoderStallEvidence(5030,5020,false,3,5025,5000))
+        assertFalse(RecoveryWatch.decoderStallEvidence(6000,5990,true,0,0,5000))
+        assertFalse(RecoveryWatch.decoderStallEvidence(7000,5000,false,0,0,5000))
+        // USB/other transports pass the default and preserve the original decision.
+        assertTrue(RecoveryWatch.decoderStallEvidence(5030,5020,false,0,0))
+    }
     @Test fun probeNeverTriggersVideoStall() {
         val w=RecoveryWatch();w.reset(100)
         repeat(100){i->val now=100+i*250L;w.heartbeat(now,i.toLong(),0,true);assertFalse(w.status(now,0).recovering)}

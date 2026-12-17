@@ -202,7 +202,7 @@ class MainActivity:Activity() {
         if(state.recovering || rendered==0L || now-rendered>1000L)healthySince=0L else if(healthySince==0L)healthySince=now
         if(healthySince>0 && now-healthySince>=10_000L)runtimeAttempts=0
         val stallAge=recovery.videoStallAge(now)
-        val evidence=player?.let { RecoveryWatch.decoderStallEvidence(now,it.lastRxMs,it.awaitingKey,it.inputRecoveryStreak,it.lastInputFailureMs) }==true
+        val evidence=player?.let { RecoveryWatch.decoderStallEvidence(now,it.lastRxMs,it.awaitingKey,it.inputRecoveryStreak,it.lastInputFailureMs,it.lastRecoveryInputMs) }==true
         if((state.videoStalled || (state.recovering && rendered==0L)) && !sourceBlocked && evidence && stallAge>=4000L+runtimeAttempts*3000L && runtimeAttempts<2 && output?.isValid==true) {
             runtimeAttempts++;decoderRestarted=true;compatibilityAttempt=runtimeAttempts>=2
             recovery.retryPlayback(now)
