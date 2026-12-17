@@ -610,7 +610,6 @@ class StreamService:Service() {
         var requestedEncoderCap=choice.mode.encoderMaxFps
         val requestedKeyInterval=i.getFloatExtra("key",EncoderFallbackPolicy.keyIntervalForSelection(EncoderFallbackPolicy.DEFAULT_KEY_INTERVAL_SELECTION))
         var configuredKeyInterval=EncoderFallbackPolicy.keyInterval(requestedKeyInterval,onDemandGopRejected)
-        val staticRepeatUs=EncoderFallbackPolicy.staticRepeatUs(i.getStringExtra("transport"),usbSession,fps)
         val format=MediaFormat.createVideoFormat(mime,width,height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE,initialBitrate)
@@ -618,10 +617,9 @@ class StreamService:Service() {
             // Start with the existing throttle; configureAttempt selects the measured
             // source policy only when the actual codec supports the vendor hint.
             setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER,choice.mode.encoderMaxFps)
-            // Request a repeat at the selected cadence; this optional Surface API
-            // is not a guarantee of unlimited repeats. Keep the source age guard.
-            if(staticRepeatUs>0L)setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,staticRepeatUs)
-            else if(i.getStringExtra("transport")=="legacy")
+            // Native streaming does not need synthetic repeats of a static screen.
+            // Avoid feeding potentially old timestamps back through the source age guard.
+            if(i.getStringExtra("transport")=="legacy")
                 setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER,100_000L)
             setFloat(MediaFormat.KEY_I_FRAME_INTERVAL,configuredKeyInterval)
             val mode=if(i.getBooleanExtra("cbr",true)) MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR else MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR
@@ -718,12 +716,6 @@ class StreamService:Service() {
             while(active.get()) {
                 try { return configureAttempt(async,vendor) }
                 catch(e:Exception) {
-                    // Reject the new idle-repeat hint before changing any proven codec options.
-                    if(staticRepeatUs>0L && format.containsKey(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER)){
-                        format.removeKey(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER)
-                        sessionReport?.noteEncoder("Static repeat hint rejected; retry unchanged format: "+e.message,generation+1)
-                        continue
-                    }
                     // First remove only the newly introduced optional key.
                     if(pMin24Configured){
                         pMin24Configured=false;pMin24Rejected=true
@@ -783,7 +775,6 @@ class StreamService:Service() {
             error("Трансляция остановлена")
         }
         val runningCodec=try { configure() } catch(e:Exception) { throw EncoderStartupFailure(e) }
-        if(staticRepeatUs>0L)sessionReport?.noteEncoder("Static repeat: requestedUs=$staticRepeatUs; configured=${format.containsKey(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER)}; actual cadence unverified",generation+1)
         lockedSummary=width.toString()+"×"+height+" · "+fps+" FPS · "+
             (if(rateRange.first==rateRange.last)String.format(java.util.Locale.US,"%.1f",initialBitrate/1_000_000.0)
              else String.format(java.util.Locale.US,"%.1f–%.1f",rateRange.first/1_000_000.0,rateRange.last/1_000_000.0))+

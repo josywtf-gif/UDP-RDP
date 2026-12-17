@@ -13,10 +13,6 @@ object EncoderFallbackPolicy {
     fun keyInterval(requested:Float,rejected:Boolean):Float =
         if(requested==-1f && rejected)10f else requested
 
-    // Optional native Wi-Fi idle-frame repeat hint; the platform may limit repetitions.
-    fun staticRepeatUs(transport:String?,usb:Boolean,fps:Int):Long =
-        if(!usb && transport=="native" && fps in listOf(30,60))(1_000_000L+fps/2)/fps else 0L
-
     // Diagnostics-32: the standard P-only floor was observed even without advertised qp-bounds.
     // Do not assume the same behavior on another codec or in VBR.
     fun pMin24Eligible(codec:String,mime:String,fps:Int,api:Int,cbr:Boolean):Boolean =
