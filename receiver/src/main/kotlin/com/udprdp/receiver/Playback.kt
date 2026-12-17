@@ -32,6 +32,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val confirmRecoveryAtDecoder=DecodeRecoveryGate.requiresInputConfirmation(spec.isNativeUdp,usbSession && spec.transport=="tcp",spec.fps) || spec.ltr
     private val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
     private val pacerWaitMs=FramePacer.resolveWaitMs(requestedPacerWaitMs,spec.fps,gamingPace,usbSession)
+    private val smoothVsync=spec.transport=="native" && !usbSession && balanced && spec.fps==60 &&
+        requestedPacerWaitMs==FramePacer.AUTO_WAIT_MS
     private val allowPhase=ManualTuning.switchMode(phaseMode)!=ManualTuning.OFF
     private val active=AtomicBoolean(false)
     private val renderLock=ReentrantLock()
@@ -310,7 +312,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val inputTimes=HashMap<Long,Long>()
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
-                val pacer=FramePacer(spec.fps,refreshRate,maxPacingNs=pacerWaitMs*1_000_000L)
+                val pacer=FramePacer(spec.fps,refreshRate,maxPacingNs=pacerWaitMs*1_000_000L,smoothVsync=smoothVsync)
 
                  val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1
