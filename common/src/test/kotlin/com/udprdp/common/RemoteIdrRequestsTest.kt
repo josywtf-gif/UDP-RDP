@@ -94,4 +94,48 @@ class RemoteIdrRequestsTest {
         assertFalse(SyncRequestPolicy.nativeRecoveryReady(2000,1000,0,true,false,true))
         assertTrue(SyncRequestPolicy.transportReady(1160,1000,0,false,false,true))
     }
+
+    @Test fun coalescedWifiRetryCanUseTheBriefReturnOfControlInBeta349() {
+        val r=RemoteIdrRequests()
+        val t=FixedFpsPolicy.FPS60.idr
+        val last=540614L
+        val sent=540673L
+        val now=541404L
+        r.offer(1,3,6,false,true,false,540699)
+        val floor=SyncRequestPolicy.remoteRepeatFloor(now,last,sent,false,false,t)
+        assertEquals(541364L,floor)
+        assertFalse(SyncRequestPolicy.nativeRecoveryReady(now,last,sent,false,true,false,t))
+        assertTrue(SyncRequestPolicy.transportReady(now,last,sent,false,true,false,t))
+        assertFalse(SyncRequestPolicy.transportReady(now,last,sent,true,true,false,t))
+        assertTrue(SyncRequestPolicy.allowed(now,last,540632,false,false,true,true,true,t))
+        assertNull(r.take(1,3,floor))
+        r.offer(1,3,6,false,true,false,now)
+        assertEquals(false,r.take(1,3,floor))
+        assertNull(r.take(1,3))
+    }
+
+    @Test fun earlyRetryKeepsPressureGuardsAndNeverConsumesAnotherEpisode() {
+        val t=FixedFpsPolicy.FPS60.idr
+        fun floor(now:Long,sent:Long=1050,local:Boolean=false,busy:Boolean=false)=
+            SyncRequestPolicy.remoteRepeatFloor(now,1000,sent,local,busy,t)
+        assertEquals(0L,floor(1749))
+        assertEquals(1750L,floor(1750))
+        assertEquals(0L,floor(2000))
+        assertEquals(0L,floor(1800,999))
+        assertEquals(0L,floor(1800,local=true))
+        assertEquals(0L,floor(1800,busy=true))
+        val r=RemoteIdrRequests()
+        r.offer(1,3,6,false,true,true,1100)
+        r.offer(1,3,6,false,true,false,1749)
+        assertNull(r.take(1,3,floor(1800)))
+        assertEquals(true,r.take(1,3)) // ordinary retry still available
+        r.offer(1,3,6,false,true,false,1749)
+        r.offer(1,3,6,false,true,false,1750)
+        r.offer(1,3,6,true,false,false,1751)
+        assertNull(r.take(1,3,floor(1800)))
+        r.offer(1,3,7,false,true,false,1800)
+        r.offer(1,3,7,false,true,false,1801)
+        assertNull(r.take(1,3,floor(1801)))
+        assertEquals(false,r.take(1,3))
+    }
 }

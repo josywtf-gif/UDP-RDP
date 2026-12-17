@@ -1191,17 +1191,23 @@ class StreamService:Service() {
                 val recovery=if(usbTcp)usbRecovery.get() else UsbVideoRecovery.CONNECTED
                 val usbReady=recovery==UsbVideoRecovery.CONNECTED || UsbSenderBridge.videoAcceptReady()
                 val freshUsbChannel=usbReady && recovery==UsbVideoRecovery.NEEDS_REQUEST && localReset
+                val pressureNow=videoCongested
+                val sentAt=lastKeySentMs.get()
+                val repeatFloor=if(remotePending && pressureNow && currentSpec.transport=="native" && currentSpec.fps==60 &&
+                    !requestSync.get() && !confirmedLossSync.get())
+                    SyncRequestPolicy.remoteRepeatFloor(now,lastSync,sentAt,needsKey,syncOutstanding,idrTiming) else 0L
                 if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey || remotePending) &&
                     usbReady &&
                     (!guardEnabled || firstSourceOutputGeneration==currentSpec.generation ||
                         (attachedAtMs>0 && now-attachedAtMs>=350)) &&
-                    (if(currentSpec.isNativeUdp)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,lastKeySentMs.get(),keyInFlight,videoCongested,localReset,idrTiming)
-                        else !guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,lastKeySentMs.get(),keyInFlight,videoCongested,localReset)) &&
-                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,freshUsbChannel) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get() || remotePending,pressure=videoCongested,timing=idrTiming)) &&
+                    (if(currentSpec.isNativeUdp && repeatFloor==0L)SyncRequestPolicy.nativeRecoveryReady(now,lastSync,sentAt,keyInFlight,pressureNow,localReset,idrTiming)
+                        else !guardEnabled || SyncRequestPolicy.transportReady(now,lastSync,sentAt,keyInFlight,pressureNow,localReset)) &&
+                    (if(reliableTcp)SyncRequestPolicy.reliableAllowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,freshUsbChannel) else SyncRequestPolicy.allowed(now,lastSync,lastKeyOutput,needsKey,syncOutstanding,guardEnabled,confirmedLossSync.get() || remotePending,pressure=pressureNow,timing=idrTiming)) &&
                     (!freshUsbChannel || usbRecovery.compareAndSet(UsbVideoRecovery.NEEDS_REQUEST,UsbVideoRecovery.REQUESTED))) {
-                    val localRequest=requestSync.getAndSet(false)
-                    val legacyLoss=confirmedLossSync.getAndSet(false)
-                    val remote=if(currentSpec.isNativeUdp)remoteIdrRequests.take(currentSpec.generation,revision) else null
+                    // A shorter guard may consume only a matching repeat, never a local reset.
+                    val localRequest=repeatFloor==0L && requestSync.getAndSet(false)
+                    val legacyLoss=repeatFloor==0L && confirmedLossSync.getAndSet(false)
+                    val remote=if(currentSpec.isNativeUdp)remoteIdrRequests.take(currentSpec.generation,revision,repeatFloor) else null
                     // A confirmation can arrive between checking and consuming the request.
                     if(!currentSpec.isNativeUdp || localRequest || legacyLoss || needsKey || remote!=null) {
                         val lossRequest=legacyLoss || remote==true
@@ -1719,7 +1725,7 @@ class StreamService:Service() {
                                         val confirmed=j.optBoolean("keySubmitted",false)
                                         if((wantsKey || confirmed) && sessionReport!=null)sessionReport?.noteEncoder("RemoteIdr: decoderEpoch=$decoderEpoch; recoveryId=$recoveryId; request=$wantsKey; confirmed=$confirmed; networkLoss=${j.optBoolean("networkLoss")}; tvMonoUs=${j.optLong("diagMonoUs",-1)}; senderMonoUs=$receivedUs; offsetUs=$clockOffsetUs",current.generation)
                                         if(decoderEpoch>=remoteDecoderEpoch &&
-                                            remoteIdrRequests.offer(current.generation,decoderEpoch,recoveryId,confirmed,wantsKey,j.optBoolean("networkLoss"))) {
+                                            remoteIdrRequests.offer(current.generation,decoderEpoch,recoveryId,confirmed,wantsKey,j.optBoolean("networkLoss"),SystemClock.elapsedRealtime())) {
                                             if(confirmed)sessionReport?.noteEncoder("IDR recovery confirmed: decoderEpoch=$decoderEpoch; recoveryId=$recoveryId; stage=decoder_input",current.generation)
                                             else if(wantsKey)idrRx.incrementAndGet()
                                         }

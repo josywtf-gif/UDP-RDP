@@ -25,6 +25,15 @@ object SyncRequestPolicy {
         if(lastRequest>0L && now-lastRequest<retry)return false
         return lastSent<=0L || now-lastSent>=(if(pressure)timing.pressureLocalMs else timing.sentMs)
     }
+    /** During recurring Wi-Fi gaps a second request can arrive while the first
+     * is still gated. Use only the interval between the two existing guards.
+     * The remote queue must verify the repeat timestamp when consuming it. */
+    fun remoteRepeatFloor(now:Long,lastRequest:Long,lastSent:Long,needsKey:Boolean,outstanding:Boolean,
+                          timing:FixedFpsPolicy.Idr):Long =
+        if(!needsKey && !outstanding && lastRequest>0L && lastSent>=lastRequest &&
+            now-lastRequest in timing.pressureRemoteMs until timing.pressureRetryMs)
+            lastRequest+timing.pressureRemoteMs else 0L
+
     /** Reliable transport has no packet-loss repair; coalesce decoder resets. */
     fun reliableAllowed(now:Long,lastRequest:Long,lastKeyOutput:Long,needsKey:Boolean,outstanding:Boolean,freshUsbChannel:Boolean=false):Boolean {
         // A newly opened USB video channel needs its own reference picture.
