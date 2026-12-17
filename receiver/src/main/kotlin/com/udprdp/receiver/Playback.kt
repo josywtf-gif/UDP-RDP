@@ -32,8 +32,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val confirmRecoveryAtDecoder=DecodeRecoveryGate.requiresInputConfirmation(spec.isNativeUdp,usbSession && spec.transport=="tcp",spec.fps) || spec.ltr
     private val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
     private val pacerWaitMs=FramePacer.resolveWaitMs(requestedPacerWaitMs,spec.fps,gamingPace,usbSession)
-    private val smoothVsync=spec.transport=="native" && !usbSession && balanced && spec.fps==60 &&
-        requestedPacerWaitMs==FramePacer.AUTO_WAIT_MS
     private val allowPhase=ManualTuning.switchMode(phaseMode)!=ManualTuning.OFF
     private val active=AtomicBoolean(false)
     private val renderLock=ReentrantLock()
@@ -107,7 +105,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         var cause:Exception?=null
         for(info in candidates) {
             val preferredParts=preferredDecoder?.split("|").orEmpty()
-            val orderedModes=modes.sortedByDescending { info.name==preferredParts.getOrNull(0) && it.name==preferredParts.getOrNull(1) }
+            val preferCached=DecoderRecoveryPolicy.preferCachedMode(spec.isNativeUdp && !usbSession,full.lowLatency,compatibility,runtimeFallback,preferredParts.getOrNull(1))
+            val orderedModes=if(preferCached)modes.sortedByDescending { info.name==preferredParts.getOrNull(0) && it.name==preferredParts.getOrNull(1) } else modes
             for(hints in orderedModes.distinctBy { listOf(it.priority,it.rate,it.lowLatency,it.inputSize,it.largeInput) }) {
                 check(active.get() && surface.isValid) { "Поверхность декодера недоступна" }
                 val format=MediaFormat.createVideoFormat(spec.codec,spec.width,spec.height).apply {
@@ -312,7 +311,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             val inputTimes=HashMap<Long,Long>()
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
-                val pacer=FramePacer(spec.fps,refreshRate,maxPacingNs=pacerWaitMs*1_000_000L,smoothVsync=smoothVsync)
+                val pacer=FramePacer(spec.fps,refreshRate,maxPacingNs=pacerWaitMs*1_000_000L)
 
                  val surfaceTimeline=SurfaceTimeline()
                 var pacedEpoch=-1

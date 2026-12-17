@@ -2,8 +2,7 @@ package com.udprdp.common
 
 /** Source-clock pacing with a bounded delay, never accumulating vsync rounding error.
  * Learn actual capture cadence from PTS, not network arrival times. */
-class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L,
-                 private val smoothVsync:Boolean=false) {
+class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
     companion object {
         const val AUTO_WAIT_MS=0
         const val DEFAULT_WAIT_MS=17
@@ -57,6 +56,7 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L,
      * beyond the selected source-frame budget. Unavailable/stale phase uses PTS only. */
     private fun align(now:Long,due:Long,vsync:Long,stepUs:Long,waitNs:Long):Long? {
         val p=displayPeriodNs
+        if(p<=0 || vsync<=0 || now-vsync !in -1_000_000L..(p*3))return null
         val earliest=maxOf(now+1_000_000L,lastTarget,
             if(lastAlignedTarget>0)lastAlignedTarget+p/2 else 0L)
         val deadline=now+waitNs
@@ -168,26 +168,14 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L,
         // Never delay an already stale frame just to reach a display slot.
         // The PTS timeline remains continuous even when phase is unavailable.
         val due=if(late || phaseOffset==Long.MIN_VALUE)now else sourceNs+phaseOffset
-        val bypass=late || due<now-2_000_000L
+        lastBypassed=late || due<now-2_000_000L
         val waitNs=minOf(maxWaitNs,remainingNs.coerceAtLeast(0))
-        val p=displayPeriodNs
-        val usePhase=!late && waitNs>0 && p>0 && vsyncNs>0 && now-vsyncNs in -1_000_000L..(p*3)
-        val aligned=if(usePhase)align(now,due,vsyncNs,step,waitNs) else null
-        val proposed=if(late)now else aligned ?: maxOf(now,lastTarget,due).coerceAtMost(now+waitNs)
-        // At 60 Hz a small change in readiness can flip between a PTS fallback
-        // and the following VSync. Keep consecutive targets one period apart,
-        // correcting up to 1 ms earlier or 0.5 ms later within the age budget.
-        val target=if(smoothVsync && usePhase && !bypass && !lastBypassed && lastTarget>0L &&
-            estimatedFps==60f && p in 16_000_000L..17_000_000L && step in 14_000L..19_000L) {
-            val next=lastTarget+p
-            val wanted=if(kotlin.math.abs(proposed-next)>p/2)due else proposed
-            wanted.coerceIn(next-1_000_000L,next+500_000L).coerceIn(now,now+waitNs)
-        } else proposed
-        lastBypassed=bypass
-        lastAligned=aligned!=null && target==aligned
+        val aligned=if(late||waitNs==0L)null else align(now,due,vsyncNs,step,waitNs)
+        val target=if(late)now else aligned ?: maxOf(now,lastTarget,due).coerceAtMost(now+waitNs)
+        lastAligned=aligned!=null
         // A fallback does not erase the last real display slot until it is
         // past; otherwise the next frame may select the same future slot.
-        if(lastAligned)lastAlignedTarget=target
+        if(aligned!=null)lastAlignedTarget=aligned
         else if(lastAlignedTarget<=now)lastAlignedTarget=0L
         if(lastBypassed)lateFrames++
         lastTarget=target;lastWaitNs=target-now

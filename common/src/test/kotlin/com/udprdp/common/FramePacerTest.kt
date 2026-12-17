@@ -2,60 +2,6 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class FramePacerTest {
-    @Test fun smallReadyJitterAcrossVsyncDoesNotSkipAWholePeriod() {
-        for(hz in listOf(59.94f,60f)) {
-            val period=(1_000_000_000.0/hz).toLong()
-            val pacer=FramePacer(60,hz,smoothVsync=true)
-            var previous=0L
-            repeat(180) { i ->
-                val slot=1_040_000_000L+i*period
-                // Every eighth picture becomes ready 2 ms after VSync instead
-                // of 2 ms before. The source PTS stays regular throughout.
-                val missed=i%8==0
-                val now=slot+if(missed)2_000_000L else -2_000_000L
-                val pts=1_000_000L+i*period/1000L
-                val target=pacer.target(now,pts,if(missed)slot else slot-period,true)
-                assertTrue(target in now..now+17_000_000L)
-                if(i>=24) {
-                    assertTrue(target-previous in period-1_000_000L..period+2_000_000L)
-                    if(missed)assertEquals(now,target)
-                    if(i%8==2)assertEquals(slot,target)
-                    assertEquals(target==slot,pacer.lastAligned)
-                }
-                previous=target
-            }
-        }
-    }
-
-    @Test fun smoothVsyncRespectsBudgetAndLeavesUnrelatedTimelinesAlone() {
-        val slot=1_440_000_000L
-        val now=slot+2_000_000L
-        fun warmed(hz:Float=60f,smooth:Boolean=true):FramePacer {
-            val p=FramePacer(60,hz,smoothVsync=smooth)
-            val period=(1_000_000_000.0/hz).toLong()
-            repeat(24) { i ->
-                val vsync=slot-(24-i)*1_000_000_000L/60
-                p.target(vsync-2_000_000L,1_000_000L+i*1_000_000L/60,vsync-period,true)
-            }
-            return p
-        }
-        fun unchanged(hz:Float=60f,schedule:(FramePacer)->Long) {
-            assertEquals(schedule(warmed(hz,false)),schedule(warmed(hz,true)))
-        }
-        unchanged { it.target(now,1_400_000L,0L,true) }
-        unchanged { it.target(now,1_400_000L,now-55_000_000L,true) }
-        unchanged { it.target(now,1_433_333L,slot,true) }
-        unchanged(120f) { it.target(now,1_400_000L,slot,true) }
-        unchanged { it.reset();it.target(now,1_400_000L,slot,true) }
-        assertEquals(now,warmed().target(now,1_400_000L,slot,true,late=true))
-        assertEquals(now,warmed().target(now,1_400_000L,slot,false))
-        val early=slot-7_000_000L
-        for(budget in listOf(0L,250_000L,3_000_000L)) {
-            val target=warmed().target(early,1_400_000L,slot-16_666_666L,true,remainingNs=budget)
-            assertTrue(target in early..early+budget)
-        }
-    }
-
     @Test fun usbDefaultIs12WifiDefaultsUnchangedAndCustomIsBounded() {
         for(fps in listOf(30,60,90,120))for(gaming in listOf(false,true))for(usb in listOf(false,true)) {
             val expected=if(usb)12 else if(gaming && fps==60)14 else 17

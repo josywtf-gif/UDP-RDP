@@ -5,6 +5,15 @@ import org.junit.Test
 import com.udprdp.common.EncoderFallbackPolicy.Step
 
 class EncoderFallbackPolicyTest {
+    @Test fun staticRepeatHintOnlyChangesNativeWifi30And60() {
+        val p=EncoderFallbackPolicy
+        assertEquals(16667L,p.staticRepeatUs("native",false,60))
+        assertEquals(33333L,p.staticRepeatUs("native",false,30))
+        for(fps in listOf(30,60,90,120))for(transport in listOf(null,"native","native_smooth","tcp","legacy")) {
+            assertEquals(0L,p.staticRepeatUs(transport,true,fps))
+            if(transport!="native" || fps !in listOf(30,60))assertEquals(0L,p.staticRepeatUs(transport,false,fps))
+        }
+    }
     @Test fun onDemandGopAppendsWithoutChangingExistingPresetIndices() {
         val p=EncoderFallbackPolicy
         listOf(.5f,1f,2f,5f,10f,20f,30f,60f,-1f).forEachIndexed { index,seconds ->
