@@ -5,6 +5,27 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class UsbTunnelTest {
+    @Test fun ltrAcknowledgementRequiresEstablishedSenderEndpoint() {
+        for(type in listOf("capabilities","start","probe","stop")) {
+            assertTrue(type,UsbTunnel.allowsSenderControl(type,false))
+            assertTrue(type,UsbTunnel.allowsSenderControl(type,true))
+        }
+        assertFalse(UsbTunnel.allowsSenderControl("ltrAck",false))
+        assertTrue(UsbTunnel.allowsSenderControl("ltrAck",true))
+        for(type in listOf("","ltrRequest","ack","heartbeat","videoDiag","unknown")) {
+            assertFalse(type,UsbTunnel.allowsSenderControl(type,false))
+            assertFalse(type,UsbTunnel.allowsSenderControl(type,true))
+        }
+    }
+    @Test fun permittedLtrAckPreservesControlEnvelope() {
+        val payload="""{"type":"ltrAck","generation":1,"decoderEpoch":2,"anchor":123456789}""".toByteArray()
+        val out=ByteArrayOutputStream()
+        if(UsbTunnel.allowsSenderControl("ltrAck",true))
+            UsbTunnel.write(DataOutputStream(out),UsbTunnel.DATAGRAM,payload)
+        val message=UsbTunnel.read(DataInputStream(ByteArrayInputStream(out.toByteArray())))
+        assertEquals(UsbTunnel.DATAGRAM,message.type)
+        assertArrayEquals(payload,message.bytes)
+    }
     @Test fun consecutiveMessagesPreserveDatagramBoundaries() {
         val bytes=ByteArrayOutputStream()
         val out=DataOutputStream(bytes)
@@ -88,6 +109,65 @@ class UsbTunnelTest {
                 }
             }
         }
+    }
+    @Test fun videoRelayWritesOriginalWrteArraysAndDrainsTailAfterPeerClose() {
+        val chunks=listOf(byteArrayOf(1),ByteArray(64*1024){it.toByte()},byteArrayOf(2,3,4))
+        var sent=0
+        val out=object:OutputStream() {
+            override fun write(b:Int)=error("bulk write expected")
+            override fun write(b:ByteArray,off:Int,len:Int) {
+                assertSame(chunks[sent++],b)
+                assertEquals(0,off)
+                assertEquals(b.size,len)
+            }
+        }
+        // Peer CLSE does not invalidate the final queued WRTE. Only null is EOF.
+        var reads=0
+        UsbTunnel.relayVideo(chunks.first(),out,UsbTunnel.Timing(),{true}) {
+            assertEquals(++reads,sent)
+            chunks.getOrNull(reads)
+        }
+        assertEquals(chunks.size,sent)
+        assertEquals(chunks.size,reads)
+    }
+    @Test fun videoRelayDoesNotWritePrefixAfterLocalCancellation() {
+        val out=ByteArrayOutputStream()
+        UsbTunnel.relayVideo(byteArrayOf(1,2),out,UsbTunnel.Timing(),{false}) {
+            error("cancelled relay must not read")
+        }
+        assertEquals(0,out.size())
+    }
+    @Test fun videoRelayDoesNotWriteChunkReadAfterCancellation() {
+        var current=true
+        val out=ByteArrayOutputStream()
+        UsbTunnel.relayVideo(byteArrayOf(1,2),out,UsbTunnel.Timing(),{current}) {
+            current=false
+            byteArrayOf(9)
+        }
+        assertArrayEquals(byteArrayOf(1,2),out.toByteArray())
+    }
+    @Test fun videoRelayStopsBeforeDequeuingAfterCancelledWrite() {
+        var current=true
+        val out=object:ByteArrayOutputStream() {
+            override fun write(b:ByteArray,off:Int,len:Int) {
+                super.write(b,off,len)
+                current=false
+            }
+        }
+        UsbTunnel.relayVideo(byteArrayOf(3,4),out,UsbTunnel.Timing(),{current}) {
+            error("cancelled relay must not acknowledge another WRTE")
+        }
+        assertArrayEquals(byteArrayOf(3,4),out.toByteArray())
+    }
+    @Test fun videoRelayPropagatesWriteFailureAndEndsTiming() {
+        val timing=UsbTunnel.Timing()
+        val out=object:OutputStream() {
+            override fun write(b:Int)=throw IOException("closed")
+        }
+        assertThrows(IOException::class.java) {
+            UsbTunnel.relayVideo(byteArrayOf(5),out,timing,{true}) { error("unexpected read") }
+        }
+        assertEquals(-1L,timing.activeUs())
     }
     @Test fun usbTimingReportsPeakAndResetsWithoutRetainingSamples() {
         val timing=UsbTunnel.Timing()

@@ -8,6 +8,9 @@ object DecoderRecoveryPolicy {
                    config:ByteArray,installed:ByteArray,compatibility:Boolean):Boolean =
         epochChanged || (networkResync && (compatibility || !closedIdr ||
             config.isEmpty() || !config.contentEquals(installed)))
+    /** A runtime Wi-Fi fallback must not become the default for a fresh low-latency session. */
+    fun preferCachedMode(nativeWifi:Boolean,lowRequested:Boolean,compatibility:Boolean,runtimeFallback:Boolean,cachedMode:String?):Boolean =
+        !(nativeWifi && lowRequested && !compatibility && !runtimeFallback && cachedMode=="no-low-latency")
     fun inputHint(width:Int,height:Int,large:Boolean):Int =
         if(large)VideoBufferPool.MAX_FRAME else maxOf(1024*1024,width*height)
     /** VSync is useful for stable film cadence only. The caller still enforces

@@ -44,7 +44,6 @@ class MainActivity: Activity() {
     private var discoveryStarted=false
     private var lanBrowse=false
     private lateinit var updater: Updater
-    private var aboutDialog: Dialog? = null
     private lateinit var codec: Spinner
     private lateinit var transport: Spinner
     private lateinit var resolution: Spinner
@@ -57,8 +56,6 @@ class MainActivity: Activity() {
     private lateinit var realtime: Switch
     private lateinit var encoderCap: SeekBar
     private lateinit var encoderRate: SeekBar
-    private lateinit var normalDeltaPacing: SeekBar
-    private lateinit var largeDeltaPacing: SeekBar
     private lateinit var vendorLatency: Switch
     private lateinit var tvPhase: Switch
     private lateinit var audioTarget: SeekBar
@@ -81,12 +78,12 @@ class MainActivity: Activity() {
             MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { it.isEncoder && it.isHardwareAccelerated && it.supportedTypes.any { t -> t.equals(mime,true) } }
         }
     }
-    private val panelColor = Ui.cardFill
-    private val borderColor = Ui.outline
-    private val mutedColor = Ui.muted
-    private val accentColor = Ui.accent
-    private val fieldColor = Ui.field
-    private val brightAccent = Ui.mint
+    private val panelColor get() = Ui.cardFill
+    private val borderColor get() = Ui.outline
+    private val mutedColor get() = Ui.muted
+    private val accentColor get() = Ui.accent
+    private val fieldColor get() = Ui.field
+    private val brightAccent get() = Ui.mint
     private val ambient=AmbientBackground()
     private var statusInset=0
     private val headerBars=mutableListOf<LinearLayout>()
@@ -114,15 +111,18 @@ class MainActivity: Activity() {
     private lateinit var tvPacerWait: SeekBar
     private data class TuningBinding(val requested:()->Int,val refresh:()->Unit)
     private val tuningBindings=mutableMapOf<SeekBar,TuningBinding>()
-    private data class CustomSetting(val defaultValue:()->Int,val applyValue:(Int)->Unit) {
+    private data class CustomSetting(val id:String,val defaultValue:()->Int,val readValue:()->Int,val applyValue:(Int)->Unit) {
         fun reset()=applyValue(defaultValue())
     }
     private val customSettings=linkedMapOf<View,CustomSetting>()
+    private var activeCustomProfile:ManualTuning.Profile?=null
+    private var loadingCustomProfile=false
     private lateinit var transmitAudio: Switch
     private lateinit var tvOverlay: Switch
     private lateinit var saveReport: Switch
     private lateinit var fitDisplay: Switch
     private var qualityResolutionLabel:TextView?=null
+    private val presetBitrateLabels=mutableListOf<TextView>()
     private var changingFitDisplay=false
     // 0 = idle; 1 = geometry permission; 2 = stream permission.
     private var fitPermissionStage=0
@@ -208,12 +208,12 @@ class MainActivity: Activity() {
     }
     private fun shape(color: Int, radius: Int = 18, stroke: Int? = null) =
         Ui.shape(this,color,radius,stroke)
-    private fun label(value: String, size: Float = 14f, color: Int = Color.WHITE, bold: Boolean = false) =
+    private fun label(value: String, size: Float = 14f, color: Int = Ui.foreground, bold: Boolean = false) =
         TextView(this).apply {
             text = value
             textSize = size
             setTextColor(color)
-            if (bold) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            typeface = Ui.typography(bold)
         }
     private fun LinearLayout.space(height: Int) {
         addView(View(this@MainActivity), LinearLayout.LayoutParams(1, dp(height)))
@@ -225,7 +225,7 @@ class MainActivity: Activity() {
         val body = stack().apply {
             background = shape(panelColor, 20, borderColor)
             setPadding(dp(16), dp(15), dp(16), dp(16))
-            full(label(title, 17f, Color.WHITE, true))
+            full(label(title, 17f, Ui.foreground, true))
             if (description != null) {
                 space(4)
                 full(label(description, 13f, mutedColor))
@@ -284,7 +284,7 @@ class MainActivity: Activity() {
         val head=line()
         head.addView(SettingArt(this,kind),LinearLayout.LayoutParams(dp(42),dp(42)).apply { rightMargin=dp(9) })
         head.addView(stack().apply {
-            full(label(title,15f,Color.WHITE,true))
+            full(label(title,15f,Ui.foreground,true))
             if(description.isNotBlank()){space(3);full(label(description,12f,mutedColor))}
         },LinearLayout.LayoutParams(0,-2,1f))
         return head
@@ -298,7 +298,7 @@ class MainActivity: Activity() {
     private fun addPreset(title:String,description:String,kind:String,index:Int):LinearLayout {
         val outer=stack().apply { background=shape(panelColor,20,borderColor);setPadding(dp(14),dp(5),dp(14),dp(8)) }
         val header=line().apply { minimumHeight=dp(52) }
-        val name=label(title,17f,Color.WHITE,true)
+        val name=label(title,17f,Ui.foreground,true)
         val arrow=label("⌄",22f,mutedColor).apply { gravity=Gravity.CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         header.addView(name,LinearLayout.LayoutParams(0,-2,1f))
         header.addView(arrow,LinearLayout.LayoutParams(dp(32),dp(44)))
@@ -319,32 +319,80 @@ class MainActivity: Activity() {
         if(index==StreamQualityPreset.entries.size)closeSections(customBody)
         if(selectedPreset==StreamQualityPreset.entries.size)rememberCustom()
         selectedPreset=index
+        activeCustomProfile=null
         if(index in StreamQualityPreset.entries.indices)applyPreset(StreamQualityPreset.entries[index])
-        else {
-            resolution.setSelection(prefs.getInt("custom_resolution",resolution.selectedItemPosition).coerceIn(0,StreamResolution.entries.lastIndex))
-            fps.setSelection(StreamQualityPreset.normalizeFpsIndex(prefs.getInt("custom_fps",fps.selectedItemPosition)))
-            bitrate.progress=prefs.getInt("custom_mbps",bitrate.progress+2).coerceIn(2,50)-2
-        }
+        else restoreCustomSelection()
         refreshSummary()
         renderPresets(anchor)
         save()
     }
+    private fun currentCustomProfile()=ManualTuning.profile(resolution.selectedItemPosition,fps.selectedItemPosition)
+    private fun rememberedCustomProfile()=ManualTuning.profile(
+        prefs.getInt("custom_resolution",resolution.selectedItemPosition),
+        prefs.getInt("custom_fps",fps.selectedItemPosition))
+    private fun restoreCustomSelection() {
+        val profile=rememberedCustomProfile()
+        loadingCustomProfile=true
+        try {
+            resolution.setSelection(profile.resolutionIndex)
+            fps.setSelection(profile.fpsIndex)
+        } finally { loadingCustomProfile=false }
+        syncCustomProfile()
+    }
+    private fun storeCustomProfile(profile:ManualTuning.Profile,legacyBitrate:Int?=null) {
+        val edit=prefs.edit()
+        customSettings.values.forEach { setting ->
+            val value=when {
+                setting.id=="bitrate_v3" && legacyBitrate!=null -> legacyBitrate
+                legacyBitrate!=null && setting.id=="custom_encoder_cap_v2" -> ManualTuning.defaultEncoderCap(profile.fps)
+                legacyBitrate!=null && setting.id=="custom_encoder_rate_v2" -> ManualTuning.defaultEncoderRate(profile.fps)
+                else -> setting.readValue()
+            }
+            edit.putInt(profile.key(setting.id),value)
+            if(setting.id=="bitrate_v3")edit.putInt("custom_mbps",value)
+        }
+        edit.putInt("custom_resolution",profile.resolutionIndex).putInt("custom_fps",profile.fpsIndex).apply()
+    }
+    private fun initializeCustomProfiles() {
+        // Before the old shared controls are restored, migrate them into exactly
+        // one remembered pair. Unvisited pairs use the normal reset policy.
+        if(prefs.getBoolean("custom_profiles_v1",false))return
+        if(selectedPreset==StreamQualityPreset.entries.size)storeCustomProfile(currentCustomProfile())
+        else if(prefs.contains("custom_resolution") && prefs.contains("custom_fps")) {
+            val profile=rememberedCustomProfile()
+            storeCustomProfile(profile,prefs.getInt("custom_mbps",StreamQualityPreset.defaultBitrate(profile.resolution,profile.fps)).coerceIn(2,50))
+        }
+        prefs.edit().putBoolean("custom_profiles_v1",true).apply()
+    }
+    private fun syncCustomProfile() {
+        val next=currentCustomProfile()
+        if(activeCustomProfile==next)return
+        activeCustomProfile?.let { storeCustomProfile(it) }
+        loadingCustomProfile=true
+        try {
+            customSettings.values.forEach { setting ->
+                setting.applyValue(prefs.getInt(next.key(setting.id),setting.defaultValue()))
+            }
+            activeCustomProfile=next
+        } finally { loadingCustomProfile=false }
+    }
     private fun rememberCustom() {
-        prefs.edit().putInt("custom_resolution",resolution.selectedItemPosition)
-            .putInt("custom_fps",fps.selectedItemPosition).putInt("custom_mbps",bitrate.progress+2).apply()
+        if(loadingCustomProfile || selectedPreset!=StreamQualityPreset.entries.size)return
+        syncCustomProfile()
+        activeCustomProfile?.let { storeCustomProfile(it) }
     }
     private fun renderPresets(anchor:View?=null) {
         presetBodies.forEachIndexed { index,_ ->
             val selected=index==selectedPreset
             presetCards[index].background=shape(panelColor,20,if(selected)accentColor else borderColor)
-            presetHeads[index].setTextColor(if(selected)brightAccent else Color.WHITE)
+            presetHeads[index].setTextColor(if(selected)brightAccent else Ui.foreground)
             presetArrows[index].rotation=if(selected)180f else 0f
             // Keep selection visual and local: ViewGroup.setSelected propagates to descendants.
         }
         presetMotion.show(presetBodies,presetBodies.getOrNull(selectedPreset),anchor)
     }
     private fun setupConnectionMethods(parent:LinearLayout) {
-        connectionMode=prefs.getInt("connection_method_v2",if(prefs.getInt("connection_method_v1",0)==2)1 else 0).coerceIn(0,1)
+        connectionMode=prefs.getInt("connection_method_v2",if(prefs.getInt("connection_method_v1",0)==2)1 else 0).let { if(it==1)1 else 0 }
         val titles=listOf("WI-FI","ADB USB")
         val kinds=listOf("lan","usb")
         val descriptions=listOf(
@@ -355,7 +403,7 @@ class MainActivity: Activity() {
             val card=stack().apply { setPadding(dp(14),dp(5),dp(14),dp(8)) }
             val head=line().apply { minimumHeight=dp(52) }
             head.addView(SettingArt(this,kinds[index]),LinearLayout.LayoutParams(dp(42),dp(42)).apply { rightMargin=dp(9) })
-            val name=label(title,17f,Color.WHITE,true)
+            val name=label(title,17f,Ui.foreground,true)
             head.addView(name,LinearLayout.LayoutParams(0,-2,1f))
             val mark=label("○",22f,mutedColor).apply { gravity=Gravity.CENTER;importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO }
             head.addView(mark,LinearLayout.LayoutParams(dp(32),dp(44)))
@@ -378,7 +426,7 @@ class MainActivity: Activity() {
         connectionCards.forEachIndexed { index,card ->
             val selected=index==connectionMode
             card.background=shape(panelColor,20,if(selected)accentColor else borderColor)
-            connectionNames[index].setTextColor(if(selected)brightAccent else Color.WHITE)
+            connectionNames[index].setTextColor(if(selected)brightAccent else Ui.foreground)
             connectionMarks[index].text=if(selected)"✓" else "○"
             connectionMarks[index].setTextColor(if(selected)brightAccent else mutedColor)
             if(Build.VERSION.SDK_INT>=30)card.stateDescription=if(selected)"Выбрано" else "Не выбрано"
@@ -404,14 +452,14 @@ class MainActivity: Activity() {
         }
         val heading = line()
         val words = stack().apply {
-            full(label(title,17f,Color.WHITE,true))
+            full(label(title,17f,Ui.foreground,true))
             space(3);full(label(description,12f,mutedColor))
         }
         heading.addView(words,LinearLayout.LayoutParams(0,-2,1f))
         val body = AccordionPanel(this).apply { visibility=View.GONE }
         val arrow=ImageView(this).apply {
             setImageResource(com.udprdp.common.R.drawable.ui_chevron)
-            setColorFilter(Color.WHITE)
+            setColorFilter(Ui.foreground)
             scaleType=ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(12),dp(12),dp(12),dp(12))
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -453,7 +501,7 @@ class MainActivity: Activity() {
         group.forEach { it.body.visibility=View.GONE }
     }
     private fun registerCustomSetting(root:LinearLayout,control:View,setting:CustomSetting) {
-        if(::customBody.isInitialized && sections[customBody]?.any { it.body===root }==true)
+        if(::customBody.isInitialized && sections[customBody]?.any { it.body===root }==true && ManualTuning.isProfileSetting(setting.id))
             customSettings[control]=setting
     }
     private fun effective(control:View,value:Int):Int =
@@ -461,12 +509,12 @@ class MainActivity: Activity() {
     private fun effective(control:Spinner):Int=effective(control,control.selectedItemPosition)
     private fun effective(control:Switch):Boolean=effective(control,if(control.isChecked)1 else 0)!=0
     private fun selectedFps():Int=StreamQualityPreset.streamFps.getOrElse(fps.selectedItemPosition){60}
-    private fun defaultBitrate():Int=StreamQualityPreset.forResolution(
-        StreamResolution.entries.getOrElse(resolution.selectedItemPosition){StreamResolution.FULL_HD}).mbps
+    private fun defaultBitrate():Int=StreamQualityPreset.defaultBitrate(
+        StreamResolution.entries.getOrElse(resolution.selectedItemPosition){StreamResolution.FULL_HD},selectedFps())
     private fun tuningSlider(root:LinearLayout,title:String,kind:String,id:String,values:List<Int>,initial:Int=0,
         format:(Int)->String,description:String,resetValue:()->Int={ManualTuning.AUTO},
-        stepReference:()->Int={values.first { it>0 }},changed:()->Unit={},
-        manualEnabled:()->Boolean={true},estimatedDefault:Boolean=false):SeekBar {
+        stepReference:()->Int={values.first { it>0 }},changed:()->Unit={refreshSummary()},
+        manualEnabled:()->Boolean={true},estimatedDefault:Boolean=false,minimumValue:()->Int={0}):SeekBar {
         // All six numerical settings use the same framed card as other settings.
         val card=settingCard()
         val heading=line()
@@ -482,7 +530,7 @@ class MainActivity: Activity() {
             scaleType=ImageView.ScaleType.CENTER_INSIDE
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         },LinearLayout.LayoutParams(dp(24),dp(24)).apply { rightMargin=dp(8) })
-        heading.addView(label(title,15f,Color.WHITE,true),LinearLayout.LayoutParams(0,-2,1f))
+        heading.addView(label(title,15f,Ui.foreground,true),LinearLayout.LayoutParams(0,-2,1f))
         val value=label("",20f,brightAccent,true).apply { gravity=Gravity.CENTER }
         val automatic=ManualTuning.AUTO in values
         val numericValues=values.filter { it!=ManualTuning.AUTO }
@@ -503,7 +551,7 @@ class MainActivity: Activity() {
             // may be below the 60 FPS manual range; display it without allowing
             // an unsupported manual override.
             shownValues=if(!enabled && reference<numericValues.first())
-                (reference..numericValues.last()).toList() else numericValues
+                (reference..numericValues.last()).toList() else numericValues.filter { it>=minimumValue() }
             val display=ManualTuning.displayedValue(requested,reference,enabled)
             val position=shownValues.indexOf(display).coerceAtLeast(0)
             updating=true
@@ -514,10 +562,10 @@ class MainActivity: Activity() {
             if(Build.VERSION.SDK_INT>=30)control.stateDescription=value.text
             updating=false
         }
-        fun setValue(next:Int) {
-            if(next !in values)return
+        fun setValue(value:Int) {
+            val next=value.takeIf { it in values && it>=minimumValue() } ?: resetValue()
             requested=next
-            prefs.edit().putInt(id,next).apply()
+            if(!loadingCustomProfile)prefs.edit().putInt(id,next).apply()
             refreshValue()
             changed()
         }
@@ -535,14 +583,14 @@ class MainActivity: Activity() {
             override fun onStartTrackingTouch(s:SeekBar) {}
             override fun onStopTrackingTouch(s:SeekBar) {}
         })
-        val controlOutline=Color.rgb(80,89,84)
+        val controlOutline=Ui.controlOutline
         fun icon(icon:Int,description:String,reset:Boolean=false,action:()->Unit)=Ui.iconButton(this,icon,description,action).apply {
             setPadding(dp(10),dp(10),dp(10),dp(10))
             setColorFilter(if(reset)brightAccent else mutedColor)
-            background=if(reset)shape(Color.rgb(42,56,48),24) else shape(Color.TRANSPARENT,24,controlOutline)
+            background=if(reset)shape(Ui.resetFill,24) else shape(Color.TRANSPARENT,24,controlOutline)
             foreground=pressOverlay(24)
         }
-        val setting=CustomSetting(resetValue,::setValue)
+        val setting=CustomSetting(id,resetValue,{requested},::setValue)
         registerCustomSetting(root,control,setting)
         val reset=icon(com.udprdp.common.R.drawable.ui_refresh,"Сброс: "+title,reset=true,action=setting::reset)
         heading.addView(reset,LinearLayout.LayoutParams(dp(38),dp(38)).apply { leftMargin=dp(6) })
@@ -550,17 +598,17 @@ class MainActivity: Activity() {
         card.space(6);card.full(value);card.space(6)
         val adjustments=line()
         val minus=icon(com.udprdp.common.R.drawable.ui_chevron,"Уменьшить: "+title) {
-            setValue(ManualTuning.stepValue(numericValues,requested,stepReference(),-1))
+            setValue(ManualTuning.stepValue(shownValues,requested,stepReference(),-1))
         }.apply { rotation=90f }
         val plus=icon(com.udprdp.common.R.drawable.ui_chevron,"Увеличить: "+title) {
-            setValue(ManualTuning.stepValue(numericValues,requested,stepReference(),1))
+            setValue(ManualTuning.stepValue(shownValues,requested,stepReference(),1))
         }.apply { rotation=-90f }
 
         // Keep the native SeekBar (touch, keyboard, accessibility and existing
         // progress listener), replacing only its track and thumb drawables.
         val track=LayerDrawable(arrayOf(
-            shape(Color.rgb(52,63,57),2),
-            ClipDrawable(shape(Color.rgb(239,243,240),2),Gravity.START,ClipDrawable.HORIZONTAL)
+            shape(Ui.track,2),
+            ClipDrawable(shape(Ui.sliderFill,2),Gravity.START,ClipDrawable.HORIZONTAL)
         )).apply {
             setId(0,android.R.id.background)
             setId(1,android.R.id.progress)
@@ -571,7 +619,7 @@ class MainActivity: Activity() {
         }
         fun knob(outline:Int)=GradientDrawable().apply {
             shape=GradientDrawable.OVAL
-            setColor(Color.BLACK);setSize(dp(22),dp(22));setStroke(dp(1),outline)
+            setColor(Ui.sliderThumb);setSize(dp(22),dp(22));setStroke(dp(1),outline)
         }
         control.apply {
             background=null
@@ -619,7 +667,7 @@ class MainActivity: Activity() {
                         gravity=Gravity.CENTER_VERTICAL;minHeight=dp(48)
                     }
                 override fun getDropDownView(position:Int,convertView:View?,parent:android.view.ViewGroup):View =
-                    label(getItem(position).orEmpty(),15f,if(position==this@spinnerField.selectedItemPosition) accentColor else Color.WHITE).apply {
+                    label(getItem(position).orEmpty(),15f,if(position==this@spinnerField.selectedItemPosition) accentColor else Ui.foreground).apply {
                         gravity=Gravity.CENTER_VERTICAL;minHeight=dp(52)
                         setPadding(dp(16),dp(9),dp(16),dp(9))
                         background=Ui.itemBackground(this@MainActivity,position==this@spinnerField.selectedItemPosition)
@@ -641,8 +689,8 @@ class MainActivity: Activity() {
             }
             override fun onNothingSelected(parent: AdapterView<*>?) { refreshSummary() }
         }
-        registerCustomSetting(root,field,CustomSetting({ default.coerceIn(0,values.lastIndex.coerceAtLeast(0)) }) {
-            if(values.isNotEmpty())field.setSelection(it)
+        registerCustomSetting(root,field,CustomSetting(id,{ default.coerceIn(0,values.lastIndex.coerceAtLeast(0)) },{field.selectedItemPosition}) {
+            if(values.isNotEmpty())field.setSelection(it.coerceIn(0,values.lastIndex))
         })
         return field
     }
@@ -662,16 +710,13 @@ class MainActivity: Activity() {
             thumbTintList=null;trackTintList=null
             thumbDrawable=StateListDrawable().apply {
                 addState(intArrayOf(-android.R.attr.state_enabled),InsetDrawable(switchShape(mutedColor,22,22),dp(2)))
-                addState(intArrayOf(),InsetDrawable(switchShape(Color.WHITE,22,22),dp(2)))
+                addState(intArrayOf(),InsetDrawable(switchShape(Ui.onAccent,22,22),dp(2)))
             }
             trackDrawable=StateListDrawable().apply {
                 addState(intArrayOf(-android.R.attr.state_enabled),switchShape(borderColor,52,28))
                 addState(intArrayOf(android.R.attr.state_checked),switchShape(accentColor,52,28))
-                addState(intArrayOf(),switchShape(Color.rgb(68,76,72),52,28))
+                addState(intArrayOf(),switchShape(Ui.switchOff,52,28))
             }
-        }
-        if(manualMode)control.setOnCheckedChangeListener { _,checked ->
-            prefs.edit().putInt(id,if(checked)ManualTuning.AUTO else ManualTuning.OFF).apply()
         }
         row.addView(control,LinearLayout.LayoutParams(-2,-2).apply { leftMargin=dp(8) })
         clickableCard(item,16) { if(control.isEnabled)control.performClick() }
@@ -690,16 +735,20 @@ class MainActivity: Activity() {
             if(id!="fit_display_resolution_v1")item.full(label(note,12f,mutedColor).apply { gravity=Gravity.CENTER })
         }
         root.full(item);root.space(8)
-        registerCustomSetting(root,control,CustomSetting({ if(default)1 else 0 }) { control.isChecked=it!=0 })
+        registerCustomSetting(root,control,CustomSetting(id,{ if(default)1 else 0 },{if(control.isChecked)1 else 0}) { control.isChecked=it!=0 })
+        if(control in customSettings)control.setOnCheckedChangeListener { _,checked ->
+            if(manualMode && !loadingCustomProfile)prefs.edit().putInt(id,if(checked)ManualTuning.AUTO else ManualTuning.OFF).apply()
+            refreshSummary()
+        }
         return control
     }
     private fun settingInfo(id:String):Pair<String,String> = when(id) {
         "codec" -> "Аппаратное сжатие видео. HEVC эффективнее при одинаковом битрейте, если поддерживается устройствами." to "chip"
         "resolution" -> "Размер изображения без растяжения и увеличения выше родного." to "quality"
         "fps" -> "Целевая частота кадров; фактическая зависит от источника." to "speed"
-        "bitrate" -> "Целевой битрейт кодера фиксируется на выбранном значении. UDP адаптирует защиту от потерь и темп отправки, не снижая битрейт." to "network"
-        "mode" -> "CBR поддерживает выбранную цель, VBR меняет объём данных по сложности сцены. Цель не снижается автоматически при перегрузке сети." to "network"
-        "key_interval_v4" -> "Период опорных кадров для восстановления изображения." to "frames"
+        "bitrate" -> "В Wi-Fi RTP выбранное значение — верхняя граница. При устойчивой перегрузке битрейт плавно снижается не более чем на 2 Мбит/с. USB и TCP используют фиксированное значение." to "network"
+        "mode" -> "CBR поддерживает текущую цель, VBR меняет объём данных по сложности сцены. В Wi-Fi RTP целевой битрейт плавно адаптируется в заданном диапазоне." to "network"
+        "key_interval_v4" -> "По умолчанию — по запросу, без регулярных IDR. Аварийное восстановление сохраняется; при несовместимости кодера используется период 10 с." to "frames"
         "low" -> "Запрашивает режим минимальной задержки аппаратного кодера." to "speed"
         "noB" -> "Убирает переупорядочивание B-кадров при поддержке кодером." to "frames"
         "realtime" -> "Запрашивает высокий приоритет кодирования." to "chip"
@@ -716,6 +765,7 @@ class MainActivity: Activity() {
         "video_qos" -> "Запрашивает сетевую маркировку AF41, если сеть её учитывает." to "network"
         "tv_overlay" -> "Показывать FPS, задержку и состояние трансляции." to "stats"
         "save_report" -> "Записывать диагностический отчёт в Download после сеанса." to "report"
+        "live_stream_test" -> "20 минут игровой 3D-сцены через выбранное подключение. Автоматический прогон и расширенный отчёт; обычный режим не меняется." to "stats"
         "fit_display_resolution_v1" -> "Подгоняет экран под формат 16:9 и выбранное качество." to "screen"
         else -> "" to "chip"
     }
@@ -741,7 +791,7 @@ class MainActivity: Activity() {
     // The top and bottom chrome share one translucent palette; only the fade direction changes.
     private fun panelScrim(bottom:Boolean=false)=GradientDrawable().apply {
         orientation=if(bottom)GradientDrawable.Orientation.BOTTOM_TOP else GradientDrawable.Orientation.TOP_BOTTOM
-        setColors(intArrayOf(Color.argb(144,8,11,10),Color.argb(128,8,11,10),Color.argb(96,8,11,10),Color.argb(0,8,11,10)),
+        setColors(intArrayOf(144,128,96,0).map { (it shl 24) or (Ui.ink and 0xFFFFFF) }.toIntArray(),
             floatArrayOf(0f,0.42f,0.74f,1f))
     }
     private fun header(parent:FrameLayout,body:LinearLayout,title:String,subtitle:String,buttonText:String,callback:()->Unit) {
@@ -758,13 +808,15 @@ class MainActivity: Activity() {
                 LinearLayout.LayoutParams(dp(48),dp(48)).apply { rightMargin=dp(12) })
         }
         val titles=stack().apply {
-            full(label(title,25f,Color.WHITE,true))
+            full(label(title,25f,Ui.foreground,true))
             if(subtitle.isNotBlank()) { space(3);full(label(subtitle,12f,mutedColor)) }
         }
         bar.addView(titles,LinearLayout.LayoutParams(0,-2,1f))
         if(buttonText=="⚙")bar.addView(
             headerButton(com.udprdp.common.R.drawable.ui_settings,"Настройки"),
             LinearLayout.LayoutParams(dp(48),dp(48)))
+        if(buttonText!="⚙")bar.addView(Ui.themeButton(this) { changeAppearance() },
+            LinearLayout.LayoutParams(dp(48),dp(48)).apply { leftMargin=dp(12) })
         overlay.full(bar)
         overlay.space(24)
         parent.addView(overlay,FrameLayout.LayoutParams(-1,-2,Gravity.TOP))
@@ -775,65 +827,18 @@ class MainActivity: Activity() {
         }
     }
 
-    private fun showAboutDialog() {
-        if(isFinishing || isDestroyed || aboutDialog?.isShowing==true)return
-        val dialog=Dialog(this)
-        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
-        fun openLink(url:String) {
-            try {
-                startActivity(Intent(Intent.ACTION_VIEW,android.net.Uri.parse(url)))
-            } catch (_: ActivityNotFoundException) {
-                Toast.makeText(this,"Не найдено приложение для открытия ссылки",Toast.LENGTH_SHORT).show()
-            }
+    private var appearanceChanging=false
+    private fun changeAppearance() {
+        if(appearanceChanging)return
+        if(!canChangeConnection() || fitPermissionStage!=0 || DisplayPowerController.restoring || !updater.canChangeAppearance()) {
+            Toast.makeText(this,"Сначала завершите трансляцию или обновление",Toast.LENGTH_SHORT).show();return
         }
-        val content=stack().apply {
-            background=shape(Ui.panel,24,borderColor)
-            elevation=dp(18).toFloat()
-            setPadding(dp(20),dp(19),dp(20),dp(20))
-            full(label("О программе",22f,Color.WHITE,true))
-            space(12)
-            full(Updater.aboutVersion(this@MainActivity))
-            space(8)
-            full(Updater.channelSwitch(this@MainActivity))
-            full(label("При выключении — только стабильные обновления. Установленная бета не понижается.",12f,mutedColor))
-            space(12)
-            full(label("Разработал josywtf",15f,Color.WHITE,true))
-            space(14)
-            full(line().apply {
-                addView(button("4PDA") { openLink("https://4pda.to/forum/index.php?showuser=11268484") },
-                    LinearLayout.LayoutParams(0,-2,1f).apply { rightMargin=dp(4) })
-                addView(button("GitHub") { openLink("https://github.com/josywtf-gif/UDP-RDP") },
-                    LinearLayout.LayoutParams(0,-2,1f).apply { leftMargin=dp(4) })
-            })
-            space(8)
-            full(button("Telegram") { openLink("http://t.me/josywtf") })
-            space(12)
-            full(button("Закрыть",true) { dialog.dismiss() })
-        }
-        // Keep space around the card for a soft elevation shadow, even on small displays.
-        val scroll=ScrollView(this).apply {
-            clipChildren=false
-            clipToPadding=false
-            isVerticalScrollBarEnabled=false
-            setPadding(dp(24),dp(24),dp(24),dp(24))
-            addView(content,FrameLayout.LayoutParams(-1,-2))
-        }
-        dialog.setContentView(scroll)
-        dialog.setCanceledOnTouchOutside(true)
-        dialog.setOnDismissListener { if(aboutDialog===dialog)aboutDialog=null }
-        aboutDialog=dialog
-        dialog.show()
-        dialog.window?.apply {
-            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
-            addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setDimAmount(0.42f)
-            setLayout(minOf(dp(440),this@MainActivity.window.decorView.width.takeIf { it>0 }
-                ?: resources.displayMetrics.widthPixels),WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.CENTER)
-        }
+        appearanceChanging=true
+        save()
+        Ui.toggleTheme(this)
     }
-
     override fun onCreate(savedInstanceState: Bundle?) {
+        Ui.prepare(this)
         super.onCreate(savedInstanceState)
         updater = Updater(this, AppModeNavigation.APK_ASSET)
         migrateQualitySettings()
@@ -871,6 +876,7 @@ class MainActivity: Activity() {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_LAYOUT_STABLE or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
         }
+        Ui.systemBars(this)
         screen.setOnApplyWindowInsetsListener { view,insets ->
             val left:Int;val top:Int;val right:Int;val bottom:Int
             if(Build.VERSION.SDK_INT>=30) {
@@ -913,7 +919,7 @@ class MainActivity: Activity() {
         connection.full(status)
         devices=stack()
         connection.full(devices)
-        main.full(label("Пресеты",19f,Color.WHITE,true))
+        main.full(label("Пресеты",19f,Ui.foreground,true))
         main.space(10)
         presetStack=stack()
         main.full(presetStack)
@@ -923,10 +929,11 @@ class MainActivity: Activity() {
             val detail=addPreset(preset.label,descriptions[index],kinds[index],index)
             val values=line()
             listOf(if(preset.resolution==StreamResolution.NATIVE)"Родное" else preset.resolution.label,preset.fps.toString()+" FPS",preset.mbps.toString()+" Мбит/с").forEachIndexed { i,value ->
-                val chip=label(value,13f,Color.WHITE,true).apply {
+                val chip=label(value,13f,Ui.foreground,true).apply {
                     gravity=Gravity.CENTER; background=shape(fieldColor,12);setPadding(dp(5),dp(10),dp(5),dp(10))
                 }
                 if(preset==StreamQualityPreset.QUALITY && i==0)qualityResolutionLabel=chip
+                if(i==2)presetBitrateLabels.add(chip)
                 values.addView(chip,LinearLayout.LayoutParams(0,-2,1f).apply { if(i>0)leftMargin=dp(6) })
             }
             detail.full(values);detail.space(6)
@@ -948,7 +955,7 @@ class MainActivity: Activity() {
         mode = spinner(video, "Режим битрейта", listOf("CBR", "VBR"), "mode")
 
         val latency = section(options, "Задержка и кодер", "Производительность и ключевые кадры")
-        key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с (игровой)", "20 с", "30 с", "60 с"), "key_interval_v4", 4)
+        key = spinner(latency, "Интервал ключевых кадров", listOf("0.5 с", "1 с", "2 с", "5 с", "10 с", "20 с", "30 с", "60 с", "По запросу"), "key_interval_v4", EncoderFallbackPolicy.DEFAULT_KEY_INTERVAL_SELECTION)
         low = toggle(latency, "Режим низкой задержки (Low Latency)", "low", true)
         noB = toggle(latency, "Отключить B-кадры", "noB", true)
         realtime = toggle(latency, "Приоритет реального времени", "realtime", true)
@@ -970,12 +977,12 @@ class MainActivity: Activity() {
             background=shape(panelColor,20,borderColor)
             setPadding(dp(16),dp(8),dp(16),dp(10))
             addView(stack().apply {
-                full(label("Режим работы",17f,Color.WHITE,true))
+                full(label("Режим работы",17f,Ui.foreground,true))
                 space(3);full(label("Отправка · Сменить режим",12f,mutedColor))
             },LinearLayout.LayoutParams(0,-2,1f))
             addView(ImageView(this@MainActivity).apply {
                 setImageResource(com.udprdp.common.R.drawable.ui_chevron)
-                setColorFilter(Color.WHITE);rotation=-90f
+                setColorFilter(Ui.foreground);rotation=-90f
                 scaleType=ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(12),dp(12),dp(12),dp(12))
                 importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -987,7 +994,7 @@ class MainActivity: Activity() {
                 beforeSwitch={discoveryStarted=false;syncDiscovery();save()})
         }
         appOptions.full(roleCard);appOptions.space(12)
-        setupConnectionMethods(section(appOptions,"Способ подключения","Локальная сеть, прямое соединение или USB"))
+        setupConnectionMethods(section(appOptions,"Способ подключения","Wi-Fi или ADB USB"))
         val playback=section(appOptions,"Трансляция","Звук и дисплей смартфона")
         transmitAudio=toggle(playback,"Передача звука","transmit_audio",true)
         transmitAudio.setOnCheckedChangeListener { _, checked ->
@@ -1006,55 +1013,48 @@ class MainActivity: Activity() {
         videoQos = toggle(network, "Приоритет Wi-Fi AF41 (эксперимент)", "video_qos", false)
         val experimental=section(options,"Экспериментально","Тонкая настройка кодера, кадров, сети и звука")
         tvWifi=toggle(experimental,"Wi-Fi High Performance","tv_wifi_high",false)
-        tvWifi.setOnCheckedChangeListener { _,checked -> prefs.edit().putBoolean("tv_wifi_high",checked).apply() }
+        tvWifi.setOnCheckedChangeListener { _,checked ->
+            if(!loadingCustomProfile)prefs.edit().putBoolean("tv_wifi_high",checked).apply()
+            refreshSummary()
+        }
+        // New scoped keys deliberately ignore overrides saved before removal of these controls.
         val rateValues=listOf(ManualTuning.AUTO)+ManualTuning.rates
-        fun rateLabel(value:Int)="$value FPS"
-        val previousRate=if(prefs.getBoolean("encoder_headroom_v71",false))120 else 0
-        encoderCap=tuningSlider(experimental,"Encoder FPS CAP","speed","custom_encoder_cap",rateValues,format=::rateLabel,
-            description="Лимит FPS на входе кодера. Выше — запас для плавности, но больше нагрузка; ниже — риск пропусков. Ручная настройка для потока 60 FPS.",
-            stepReference={ VideoMode("",0,0,selectedFps()).encoderMaxFps.toInt() },
-            manualEnabled={selectedFps()==60},estimatedDefault=true)
-        encoderRate=tuningSlider(experimental,"Operating Rate","chip","custom_encoder_rate",rateValues,initial=previousRate,format=::rateLabel,
-            description="Резерв скорости кодера, не FPS потока. Выше — возможна меньшая задержка, но больше нагрев. Ручная настройка для потока 60 FPS при поддержке кодером.",
-            stepReference={ ManualTuning.preferredOperatingRate(selectedFps(),false,low.isChecked && (isUsb || (realtime.isChecked && transport.selectedItemPosition==0))) },
-            manualEnabled={selectedFps()==60},estimatedDefault=true)
-        if(!prefs.contains("custom_encoder_rate") && previousRate!=0)prefs.edit().putInt("custom_encoder_rate",previousRate).apply()
+        encoderCap=tuningSlider(experimental,"Encoder FPS CAP","speed","custom_encoder_cap_v2",rateValues,
+            initial=ManualTuning.defaultEncoderCap(selectedFps()),format={ "$it FPS" },
+            description="Лимит FPS на входе кодера. Настройка только выбранного профиля; выше — больше нагрузка.",
+            resetValue={ManualTuning.defaultEncoderCap(selectedFps())},
+            stepReference={ManualTuning.defaultEncoderCap(selectedFps())},minimumValue={selectedFps()})
+        encoderRate=tuningSlider(experimental,"Operating Rate","chip","custom_encoder_rate_v2",rateValues,
+            initial=ManualTuning.defaultEncoderRate(selectedFps()),format={ "$it FPS" },
+            description="Запас производительности кодера, не FPS потока. Применяется при поддержке кодером.",
+            resetValue={ManualTuning.defaultEncoderRate(selectedFps())},
+            stepReference={ManualTuning.defaultEncoderRate(selectedFps())},minimumValue={selectedFps()})
         prefs.edit().remove("encoder_headroom_v71").apply()
         vendorLatency=toggle(experimental,"Vendor Low Latency","custom_vendor_latency",true,manualMode=true)
         // Removed manual QP: discard obsolete overrides, retain the original automatic codec policy.
         prefs.edit().remove("custom_encoder_qp").remove("qp_guard_v3").apply()
 
-        val deltaRates=listOf(ManualTuning.AUTO)+ManualTuning.deltaPacingRates
-        val deltaEnabled={ !isUsb && transport.selectedItemPosition==0 }
-        normalDeltaPacing=tuningSlider(experimental,"Отправка обычных P-кадров","network","custom_normal_delta_mbps",deltaRates,
-            format={ "$it Мбит/с" },description="Целевая скорость RTP для кадров меньше 128 КиБ. Выше — быстрее отправка, но возможны сетевые потери. При перегрузке действует авто.",
-            stepReference={ ManualTuning.deltaPacingReference(bitrate.progress+2,false) },manualEnabled=deltaEnabled,estimatedDefault=true)
-        largeDeltaPacing=tuningSlider(experimental,"Отправка крупных P-кадров","network","custom_large_delta_mbps",deltaRates,
-            format={ "$it Мбит/с" },description="Целевая скорость RTP для кадров от 128 КиБ. Выше — меньше очередь, но возможны потери. Сеть и дедлайн ограничивают скорость.",
-            stepReference={ ManualTuning.deltaPacingReference(bitrate.progress+2,true) },manualEnabled=deltaEnabled,estimatedDefault=true)
-
         tvPacerWait=tuningSlider(experimental,"Ожидание Frame Pacer","speed","custom_tv_pacer_wait_ms",(0..FramePacer.MAX_WAIT_MS).toList(),
             format={ "$it мс" },
             description="Лимит ожидания Pacer. Меньше — ниже задержка, риск рывков; больше — запас плавности. Предел зависит от FPS и возраста кадра.",
-            stepReference={ FramePacer.resolveWaitMs(0,selectedFps(),tvLow.isChecked && !tvBalanced.isChecked) })
+            stepReference={ FramePacer.resolveWaitMs(0,selectedFps(),tvLow.isChecked && !tvBalanced.isChecked,isUsb) })
         tvPhase=toggle(experimental,"Frame Pacer · VSync","custom_tv_phase",true,manualMode=true)
         audioTarget=tuningSlider(experimental,"Цель аудиобуфера","audio","custom_audio_target",listOf(0)+ManualTuning.audioTargets,
             format={ "$it мс" },
             description="Минимальная цель аудиобуфера. Меньше — ниже задержка, риск треска; больше — устойчивее звук. Адаптация до 40 мс с учётом AudioTrack.",stepReference={AudioPlayoutBudget.MIN_TARGET/48})
-        // Automatic marker follows the selected mode and relevant switches.
-        listOf(low,realtime,tvLow,tvBalanced).forEach { control ->
-            control.setOnCheckedChangeListener { _,_ -> refreshSummary() }
-        }
         options.addView(button("Сбросить настройки") {
             if(!canChangeConnection() || fitPermissionStage!=0) {
                 Toast.makeText(this,"Сначала завершите трансляцию",Toast.LENGTH_SHORT).show()
             } else AlertDialog.Builder(this)
-                .setTitle("Сбросить свои параметры?")
-                .setMessage("Все параметры этого меню вернутся к значениям по умолчанию. Общие настройки и способ подключения сохранятся.")
+                .setTitle("Сбросить настройки профиля?")
+                .setMessage("Настройки выбранного разрешения и FPS вернутся к значениям по умолчанию. Разрешение, FPS, другие профили и общие настройки сохранятся.")
                 .setNegativeButton("Отмена",null)
                 .setPositiveButton("Сбросить") { _,_ ->
                     if(canChangeConnection() && fitPermissionStage==0 && selectedPreset==StreamQualityPreset.entries.size) {
-                        customSettings.values.forEach { it.reset() }
+                        syncCustomProfile()
+                        loadingCustomProfile=true
+                        try { customSettings.values.forEach { it.reset() } }
+                        finally { loadingCustomProfile=false }
                         refreshSummary()
                         save()
                     }
@@ -1066,8 +1066,9 @@ class MainActivity: Activity() {
         },LinearLayout.LayoutParams(-2,dp(44)).apply { gravity=Gravity.CENTER_HORIZONTAL })
         tvOverlay = toggle(diagnostic, "Показывать показатели на ТВ", "tv_overlay", true)
         saveReport = toggle(diagnostic, "Сохранять отчёт в Download", "save_report", true)
+        prefs.edit().remove("live_stream_test").apply()
         val advice=settingCard()
-        advice.full(label("Для стабильной работы рекомендуется:",15f,Color.WHITE,true))
+        advice.full(label("Для стабильной работы рекомендуется:",15f,Ui.foreground,true))
         advice.space(5)
         advice.full(label("• Отключите Miracast / Беспроводной дисплей на ТВ (Настройки → Приложения → Принудительно остановить, если доступно).\n\n• Перед трансляцией в 60 FPS установите 60 Гц в настройках экрана смартфона.\n\n• Добавьте UDP-RDP в исключения энергосбережения на смартфоне и ТВ, если доступно.",12f,mutedColor))
         appOptions.full(advice);appOptions.space(12)
@@ -1088,9 +1089,7 @@ class MainActivity: Activity() {
             background=panelScrim(bottom=true)
             setPadding(dp(18),dp(8),dp(18),dp(16))
         }
-        footer.full(button("О программе") { showAboutDialog() })
-        footer.space(8)
-        footer.full(button("Проверить обновления",true) { updater.check() })
+        footer.full(button("О программе") { updater.showAbout() })
         // Keep the footer in the same measured column, outside the scroll viewport.
         // No overlay can cover the last setting or consume swipes over it.
         val settingsScroll=appOptions.parent as ElasticScrollView
@@ -1098,10 +1097,19 @@ class MainActivity: Activity() {
 
         val matching=selectedProfile()
         selectedPreset=if(prefs.getBoolean("custom_preset_selected",false) || matching<0)StreamQualityPreset.entries.size else matching
+        initializeCustomProfiles()
+        if(selectedPreset==StreamQualityPreset.entries.size)restoreCustomSelection()
         renderPresets()
         setContentView(screen)
         screen.requestApplyInsets()
         screen.requestFocus()
+        if(savedInstanceState?.getBoolean("appearanceChanging")==true) {
+            page=2;home.visibility=View.GONE;appSettings.visibility=View.VISIBLE
+            val scroll=appOptions.parent as ScrollView
+            val position=savedInstanceState?.getInt("appearanceScroll") ?: 0
+            scroll.post { scroll.scrollTo(0,position) }
+            Ui.reveal(appSettings)
+        }
         pendingAddress=savedInstanceState?.getString("pendingAddress")
         captureRequested=savedInstanceState?.getBoolean("captureRequested") ?: false
         usbLaunchConnection=savedInstanceState?.getString("usbLaunchConnection").takeIf { captureRequested && isUsb && pendingAddress==UsbTunnel.HOST }
@@ -1132,9 +1140,9 @@ class MainActivity: Activity() {
         val entering=if(next==0)home else appSettings
         if(ValueAnimator.areAnimatorsEnabled()) {
             entering.alpha=0f
-            entering.translationX=dp(if(next==2)24 else -24).toFloat()
+            entering.translationX=dp(if(next==2)16 else -16).toFloat()
             entering.animate().alpha(1f).translationX(0f).setDuration(220L)
-                .setInterpolator(AccelerateDecelerateInterpolator()).start()
+                .setInterpolator(android.view.animation.DecelerateInterpolator()).start()
         }
         refreshSummary()
         refreshConnection()
@@ -1145,7 +1153,7 @@ class MainActivity: Activity() {
             background=shape(fieldColor,16,borderColor)
             setPadding(dp(12),dp(8),dp(8),dp(8))
         }
-        val nameView=label(name,14f,Color.WHITE,true)
+        val nameView=label(name,14f,Ui.foreground,true)
         val detail=label("Доступен",12f,mutedColor)
         val info=stack().apply { full(nameView);space(3);full(detail) }
         row.addView(info,LinearLayout.LayoutParams(0,-2,1f))
@@ -1173,17 +1181,27 @@ class MainActivity: Activity() {
         }
     }
     private fun refreshSummary() {
+        if(loadingCustomProfile)return
         val fit=::fitDisplay.isInitialized && fitDisplay.isChecked
         qualityResolutionLabel?.text=if(fit)"до 1440p" else "Родное"
         if (!::customSummary.isInitialized || !::codec.isInitialized || !::resolution.isInitialized ||
             !::fps.isInitialized || !::bitrate.isInitialized || !::transport.isInitialized) return
+        rememberCustom()
+        val adaptive=!isUsb && effective(transport)==0
+        StreamQualityPreset.entries.forEachIndexed { index,preset ->
+            presetBitrateLabels.getOrNull(index)?.text=if(isUsb)"${preset.mbps} Мбит/с"
+                else "${StreamQualityPreset.wifiBitrateRange(preset.wifiMbps*1_000_000).first/1_000_000}–${preset.wifiMbps} Мбит/с"
+        }
         val selected=StreamResolution.entries.getOrNull(resolution.selectedItemPosition)
         val res=if(fit && selected!=null)DisplayFitProfile.fromShortEdge(selected.shortEdge).let { (if(selected.shortEdge==0 || selected.shortEdge==1440)"до " else "")+"${it.width}×${it.height}" } else selected?.label ?: "—"
         val rate = fps.selectedItem?.toString() ?: "—"
         val coding = codec.selectedItem?.toString()?.substringBefore(" /") ?: "Нет кодека"
         val network = listOf("Adaptive RTP / RS FEC", "TCP · тест")
             .getOrElse(transport.selectedItemPosition) { "—" }
-        customSummary.text = "$res · $rate FPS · $coding\n${bitrate.progress + 2} Мбит/с · $network"
+        val upper=bitrate.progress+2
+        val floor=StreamQualityPreset.wifiBitrateRange(upper*1_000_000).first/1_000_000
+        val bitrateText=if(adaptive && floor<upper)"$floor–$upper" else upper.toString()
+        customSummary.text = "$res · $rate FPS · $coding\n$bitrateText Мбит/с · $network"
         tuningBindings.values.forEach { it.refresh() }
     }
     private fun refreshConnection() {
@@ -1196,6 +1214,7 @@ class MainActivity: Activity() {
             card.isEnabled=enabled;card.alpha=if(enabled)1f else .65f
         }
         if(::tvWifi.isInitialized)tvWifi.isEnabled=!isUsb && canChangeConnection()
+        if(::transmitAudio.isInitialized)transmitAudio.isEnabled=true
         if(::fitDisplay.isInitialized) {
             if(fitDisplay.isChecked && !prefs.getBoolean("fit_display_resolution_v1",false))fitDisplay.isChecked=false
             fitDisplay.isEnabled=Build.VERSION.SDK_INT>=35 && !running && !draining && fitPermissionStage==0 && !captureRequested && pendingUntil<=SystemClock.elapsedRealtime()
@@ -1277,6 +1296,8 @@ class MainActivity: Activity() {
     }
 
     override fun onSaveInstanceState(outState:Bundle) {
+        outState.putBoolean("appearanceChanging",appearanceChanging)
+        if(appearanceChanging)outState.putInt("appearanceScroll",(appOptions.parent as ScrollView).scrollY)
         outState.putString("pendingAddress",pendingAddress)
         outState.putBoolean("captureRequested",captureRequested)
         outState.putString("usbLaunchConnection",usbLaunchConnection)
@@ -1306,7 +1327,7 @@ class MainActivity: Activity() {
     override fun onStop() { discoveryStarted=false;UsbSenderBridge.activity(false);handler.removeCallbacks(refreshTask);syncDiscovery();found.clear();super.onStop() }
     override fun onPause() { foregroundPage=false;ambient.setAnimating(false);save(); super.onPause() }
     override fun onDestroy() {
-        aboutDialog?.dismiss();aboutDialog=null
+        updater.destroy()
         presetMotion.finish();connectionMotion.finish();sectionMotions.values.forEach { it.finish() }
         home.animate().cancel();appSettings.animate().cancel()
         if(isFinishing && !StreamService.running && !StreamService.cleaningUp && pendingUntil<=SystemClock.elapsedRealtime()) {
@@ -1348,13 +1369,13 @@ class MainActivity: Activity() {
             if(next!=null)edit.putInt("resolution",next.resolutionIndex).putInt("fps",next.fpsIndex).putInt("bitrate_v3",next.mbps)
             edit.putBoolean("fixed_presets_v1",true).apply()
         }
-        if(!prefs.getBoolean("preset_bitrates_v2",false)) {
+        if(!prefs.getBoolean("preset_bitrates_v3",false)) {
             val current=prefs.getInt("bitrate_v3",StreamQualityPreset.BALANCE.mbps)
             val migrated=StreamQualityPreset.migrateBitrate(
                 prefs.getInt("resolution",StreamQualityPreset.BALANCE.resolutionIndex),
                 prefs.getInt("fps",StreamQualityPreset.BALANCE.fpsIndex),current,
                 prefs.getBoolean("custom_preset_selected",false))
-            prefs.edit().putInt("bitrate_v3",migrated).putBoolean("preset_bitrates_v2",true).apply()
+            prefs.edit().putInt("bitrate_v3",migrated).putBoolean("preset_bitrates_v2",true).putBoolean("preset_bitrates_v3",true).apply()
         }
     }
     private fun captureIntent():Intent =
@@ -1362,7 +1383,7 @@ class MainActivity: Activity() {
         else projection.createScreenCaptureIntent()
     private fun save() {
         if(selectedPreset==StreamQualityPreset.entries.size)rememberCustom()
-        prefs.edit().putBoolean("custom_preset_selected",selectedPreset==StreamQualityPreset.entries.size).remove("ip").putInt("codec",codec.selectedItemPosition)
+        prefs.edit().putBoolean("custom_preset_selected",selectedPreset==StreamQualityPreset.entries.size).remove("ip").remove("auto_preset_selected").putInt("codec",codec.selectedItemPosition)
             .putInt("resolution",resolution.selectedItemPosition).putInt("fps",fps.selectedItemPosition)
             .putInt("bitrate_v3",bitrate.progress+2).remove("transport_v3").putInt("transport_v4",transport.selectedItemPosition).putInt("mode",mode.selectedItemPosition).putInt("key_interval_v4",key.selectedItemPosition)
             .putBoolean("async_encoder_v70",asyncEncoder.isChecked).remove("probe_baseline").remove("qp_guard").remove("qp_guard_v2").putBoolean("video_qos",videoQos.isChecked).putBoolean("low",low.isChecked).putBoolean("noB",noB.isChecked).putBoolean("realtime",realtime.isChecked)
@@ -1429,13 +1450,12 @@ class MainActivity: Activity() {
             .putExtra("permission",data).putExtra("result",resultCode).putExtra("ip",address).putExtra("adbUsb",isUsb).putExtra("usbConnectionId",usbConnection)
             .putExtra("transport",if(isUsb)"tcp" else listOf("native","tcp")[effective(transport)]).putExtra("codec",supported[effective(codec)]).putExtra("shortEdge",streamResolution.let { if(fitDisplay.isChecked && it==StreamResolution.NATIVE)StreamResolution.QHD.shortEdge else it.shortEdge })
             .putExtra("fps",preset?.fps ?: selectedFps()).putExtra("bitrate",(preset?.mbps ?: (bitrate.progress+2))*1000000)
+            .putExtra("wifiBitrateCeiling",(preset?.wifiMbps ?: (bitrate.progress+2))*1000000)
             .putExtra("encoder_headroom",false).putExtra("asyncEncoder",effective(asyncEncoder))
             .putExtra("encoderCap",customTuning(encoderCap))
             .putExtra("encoderRate",customTuning(encoderRate))
-            .putExtra("normalDeltaMbps",customTuning(normalDeltaPacing))
-            .putExtra("largeDeltaMbps",customTuning(largeDeltaPacing))
             .putExtra("vendorLatencyMode",customTuning(vendorLatency))
-            .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",listOf(.5f,1f,2f,5f,10f,20f,30f,60f)[effective(key)])
+            .putExtra("videoQos",effective(videoQos)).putExtra("cbr",effective(mode)==0).putExtra("key",EncoderFallbackPolicy.keyIntervalForSelection(effective(key)))
             .putExtra("low",effective(low)).putExtra("noB",effective(noB)).putExtra("realtime",effective(realtime)).putExtra("audio",transmitAudio.isChecked && checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)
         i.putExtra("tvLow",effective(tvLow)).putExtra("tvSurface",effective(tvSurface))
             .putExtra("tvBalanced",effective(tvBalanced)).putExtra("tvWifiHigh",!isUsb && effective(tvWifi))
@@ -1446,6 +1466,8 @@ class MainActivity: Activity() {
             .putExtra("saveReport",saveReport.isChecked).putExtra("fitDisplayResolution",fitDisplay.isChecked)
         pendingUntil = SystemClock.elapsedRealtime() + 15000L
         ambient.setAnimating(false)
-        runCatching { startForegroundService(i) }.onFailure { if(isUsb)UsbSenderBridge.stream(false);pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()
+        runCatching {
+            startForegroundService(i)
+        }.onFailure { if(isUsb)UsbSenderBridge.stream(false);pendingUntil=0L;pendingAddress=null;Toast.makeText(this,it.message ?: "Ошибка запуска",Toast.LENGTH_LONG).show() }; refreshConnection()
     }
 }

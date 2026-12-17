@@ -18,8 +18,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
-    "a": ".put(\"capSchema\",CodecNegotiation.SCHEMA).put(\"nonce\",nonce).put(\"connection\",connectionKind()).put(\"modes\",modes))",
-    "b": ".put(\"capSchema\",CodecNegotiation.SCHEMA).put(\"nonce\",nonce).put(\"connection\",connectionKind()).put(\"modes\",modes).put(\"diagnostic\",DiagnosticSuite.MARKER))",
+    "a": ".put(\"capSchema\",CodecNegotiation.SCHEMA).put(\"nonce\",nonce).put(\"connection\",connectionKind()).put(\"modes\",modes).put(\"ltr\",1).put(\"ltrProfiles\",1))",
+    "b": ".put(\"capSchema\",CodecNegotiation.SCHEMA).put(\"nonce\",nonce).put(\"connection\",connectionKind()).put(\"modes\",modes).put(\"ltr\",1).put(\"ltrProfiles\",1).put(\"diagnostic\",DiagnosticSuite.MARKER))",
     "count": 1
   },
   {
@@ -96,13 +96,25 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "        val update=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_refresh,\"Проверить обновления\") { updater.check() }\n        header.addView(update,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))\n",
+    "a": "        val settings=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,\"Настройки\") {\n            if(AppModeNavigation.isUnified(this))showRoleSettings() else updater.showAbout()\n        }\n        val theme=Ui.themeButton(this) {\n            if(appearanceChanging)Unit\n            else if(session==null && !closingSession && drainingSessions.get()==0 && updater.canChangeAppearance()) {\n                appearanceChanging=true\n                Ui.toggleTheme(this)\n            }\n            else android.widget.Toast.makeText(this,\"Сначала завершите трансляцию или обновление\",android.widget.Toast.LENGTH_SHORT).show()\n        }\n        header.addView(theme,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)).apply { rightMargin=Ui.dp(this@MainActivity,10) })\n        header.addView(settings,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))\n",
     "b": "",
     "count": 1
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "        update.requestFocus()",
+    "a": "            .setNeutralButton(\"О программе\"){_,_->updater.showAbout()}\n",
+    "b": "",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        updater.destroy()\n",
+    "b": "",
+    "count": 1
+  },
+  {
+    "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
+    "a": "        settings.requestFocus()",
     "b": "        root.isFocusable=true;root.requestFocus()",
     "count": 1
   },
@@ -240,8 +252,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "if(session!=null && !sessionUsb && (route==null || !route.valid(peer?.address)))",
-    "b": "if(!embeddedReceiver && session!=null && !sessionUsb && (route==null || !route.valid(peer?.address)))",
+    "a": "if(route==null || !route.valid(endpoint.address))handler.post {",
+    "b": "if(!embeddedReceiver && (route==null || !route.valid(endpoint.address)))handler.post {",
     "count": 1
   },
   {
@@ -288,8 +300,8 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address))) {",
-    "b": "ControlKind.LAN -> if(if(embeddedReceiver)!com.udprdp.codecprobe.LoopbackAddress.matches(from.address) else (from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address)))) {",
+    "a": "if(from.address.isLoopbackAddress || route==null || (needsProof && !lanPeerVerified)) {",
+    "b": "if(if(embeddedReceiver)!com.udprdp.codecprobe.LoopbackAddress.matches(from.address) else (from.address.isLoopbackAddress || route==null || (needsProof && !lanPeerVerified))) {",
     "count": 1
   },
   {
@@ -300,20 +312,20 @@ PATCHES = json.loads(r'''[
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "        if(from.address.isLoopbackAddress && !usb.isPeer(from))return",
-    "b": "        if(embeddedReceiver){if(!com.udprdp.codecprobe.LoopbackAddress.matches(from.address)||kind!=ControlKind.LAN)return}\n        else if(from.address.isLoopbackAddress && !usb.isPeer(from))return",
+    "a": "        if(from.address.isLoopbackAddress && !usb.isPeer(from)){traceStart(\"rejected: UI usb peer\");return}",
+    "b": "        if(embeddedReceiver){if(!com.udprdp.codecprobe.LoopbackAddress.matches(from.address)||kind!=ControlKind.LAN)return}\n        else if(from.address.isLoopbackAddress && !usb.isPeer(from)){traceStart(\"rejected: UI usb peer\");return}",
     "count": 1
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "        val next=StreamSpec.from(j) ?: return",
-    "b": "        val next=StreamSpec.from(j) ?: return\n        if(embeddedReceiver && !next.isNativeUdp)return",
+    "a": "        val next=StreamSpec.from(j) ?: run { traceStart(\"rejected: invalid StreamSpec\");return }",
+    "b": "        val next=StreamSpec.from(j) ?: run { traceStart(\"rejected: invalid StreamSpec\");return }\n        if(embeddedReceiver && !next.isNativeUdp)return",
     "count": 1
   },
   {
     "path": "receiver/src/main/kotlin/com/udprdp/receiver/MainActivity.kt",
-    "a": "if(kind==ControlKind.LAN && (route==null || !route.valid(from.address)))return",
-    "b": "if(!embeddedReceiver && kind==ControlKind.LAN && (route==null || !route.valid(from.address)))return",
+    "a": "if(kind==ControlKind.LAN && (route==null || !lanPeerVerified)){traceStart(\"rejected: missing LAN route proof\");return}",
+    "b": "if(!embeddedReceiver && kind==ControlKind.LAN && (route==null || !lanPeerVerified)){traceStart(\"rejected: missing LAN route proof\");return}",
     "count": 1
   },
   {
@@ -500,6 +512,12 @@ PATCHES = json.loads(r'''[
     "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
     "a": "        encoderToken++;stopAudioCapture()",
     "b": "        DiagnosticSuite.clearImpairment();diagnosticIsolation?.close();diagnosticIsolation=null\n        encoderToken++;stopAudioCapture()",
+    "count": 1
+  },
+  {
+    "path": "sender/src/main/kotlin/com/udprdp/sender/StreamService.kt",
+    "a": "        val pMin24Requested=EncoderFallbackPolicy.pMin24Eligible(info.canonicalName,mime,fps,Build.VERSION.SDK_INT,\n            format.containsKey(MediaFormat.KEY_BITRATE_MODE) && format.getInteger(MediaFormat.KEY_BITRATE_MODE)==MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)",
+    "b": "        val pMin24Requested=false // Linked diagnostic controls remain independent of production defaults.",
     "count": 1
   }
 ]''')

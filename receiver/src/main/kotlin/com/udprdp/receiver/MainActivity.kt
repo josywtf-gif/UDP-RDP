@@ -39,6 +39,7 @@ class MainActivity:Activity() {
     private lateinit var updater:Updater
     private val homeAmbient=AmbientBackground()
     private var homeResumed=false
+    private var appearanceChanging=false
     private var beaconGlow:View?=null
     private var beaconPulse:ValueAnimator?=null
     private fun updateBeaconPulse() {
@@ -96,9 +97,9 @@ class MainActivity:Activity() {
     private var rejectedStop:ByteArray?=null
     @Volatile private var peer:InetSocketAddress?=null
     @Volatile private var spec:StreamSpec?=null
-    private var playback:Playback?=null
+    @Volatile private var playback:Playback?=null
     private var sessionAudio:SessionAudio?=null
-    private var playbackToken=0L
+    @Volatile private var playbackToken=0L
     private var compatibilityAttempt=false
     private var largeInputRequested=false
     private var decoderHistory=""
@@ -201,7 +202,7 @@ class MainActivity:Activity() {
         if(state.recovering || rendered==0L || now-rendered>1000L)healthySince=0L else if(healthySince==0L)healthySince=now
         if(healthySince>0 && now-healthySince>=10_000L)runtimeAttempts=0
         val stallAge=recovery.videoStallAge(now)
-        val evidence=player?.let { RecoveryWatch.decoderStallEvidence(now,it.lastRxMs,it.awaitingKey,it.inputRecoveryStreak,it.lastInputFailureMs) }==true
+        val evidence=player?.let { RecoveryWatch.decoderStallEvidence(now,it.lastRxMs,it.awaitingKey,it.inputRecoveryStreak,it.lastInputFailureMs,it.lastRecoveryInputMs) }==true
         if((state.videoStalled || (state.recovering && rendered==0L)) && !sourceBlocked && evidence && stallAge>=4000L+runtimeAttempts*3000L && runtimeAttempts<2 && output?.isValid==true) {
             runtimeAttempts++;decoderRestarted=true;compatibilityAttempt=runtimeAttempts>=2
             recovery.retryPlayback(now)
@@ -234,10 +235,7 @@ class MainActivity:Activity() {
             val now=SystemClock.elapsedRealtime()
             if(now-routeCheckedAt>=1000L) {
                 routeCheckedAt=now
-                val route=sessionRoute
-                if(session!=null && !sessionUsb && (route==null || !route.valid(peer?.address))) {
-                    receiverError="Wi-Fi: локальный сетевой интерфейс потерян";stopSession(false)
-                }
+                // Peer-route validation runs on the existing LAN control worker.
                 syncBeacons()
             }
             updateRecovery()
@@ -245,6 +243,7 @@ class MainActivity:Activity() {
         }
     }
     override fun onCreate(state:Bundle?) {
+        Ui.prepare(this)
         super.onCreate(state)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updater=Updater(this,AppModeNavigation.APK_ASSET)
@@ -293,6 +292,7 @@ class MainActivity:Activity() {
     }
     private fun fullscreen(on:Boolean) {
         window.decorView.systemUiVisibility=if(on) (View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY) else 0
+        if(!on)Ui.systemBars(this)
     }
     private var requestedDisplayFps=0
     @Suppress("DEPRECATION")
@@ -330,19 +330,26 @@ class MainActivity:Activity() {
         }
         val title=LinearLayout(this).apply { orientation=LinearLayout.VERTICAL }
         title.addView(Ui.text(this,"UDP-RDP",27f).apply {
-            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
+            typeface=Ui.typography(true)
             setPadding(0,0,0,0)
         })
         title.addView(Ui.text(this,"Локальная трансляция экрана",13f).apply {
             setTextColor(Ui.muted);setPadding(0,Ui.dp(this@MainActivity,3),0,0)
         })
         header.addView(title,LinearLayout.LayoutParams(0,-2,1f))
-        val update=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_refresh,"Проверить обновления") { updater.check() }
-        header.addView(update,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))
-        if(AppModeNavigation.isUnified(this)) {
-            val settings=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки") { showRoleSettings() }
-            header.addView(settings,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)).apply { leftMargin=Ui.dp(this@MainActivity,8) })
+        val settings=Ui.iconButton(this,com.udprdp.common.R.drawable.ui_settings,"Настройки") {
+            if(AppModeNavigation.isUnified(this))showRoleSettings() else updater.showAbout()
         }
+        val theme=Ui.themeButton(this) {
+            if(appearanceChanging)Unit
+            else if(session==null && !closingSession && drainingSessions.get()==0 && updater.canChangeAppearance()) {
+                appearanceChanging=true
+                Ui.toggleTheme(this)
+            }
+            else android.widget.Toast.makeText(this,"Сначала завершите трансляцию или обновление",android.widget.Toast.LENGTH_SHORT).show()
+        }
+        header.addView(theme,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)).apply { rightMargin=Ui.dp(this@MainActivity,10) })
+        header.addView(settings,LinearLayout.LayoutParams(Ui.dp(this,56),Ui.dp(this,52)))
         page.addView(header,LinearLayout.LayoutParams(-1,-2))
         val center=FrameLayout(this)
         val card=LinearLayout(this).apply {
@@ -352,6 +359,7 @@ class MainActivity:Activity() {
         }
         val logo=ImageView(this).apply {
             setImageResource(com.udprdp.receiver.R.drawable.beacon_wifi)
+            if(Ui.isLight)setColorFilter(Ui.mint)
             scaleType=ImageView.ScaleType.FIT_CENTER
             importantForAccessibility=View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
@@ -370,8 +378,8 @@ class MainActivity:Activity() {
         }
         card.addView(iconBox,LinearLayout.LayoutParams(haloSize,haloSize))
         card.addView(Ui.text(this,"Готов к подключению",24f).apply {
-            gravity=Gravity.CENTER;setTextColor(Color.WHITE)
-            typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
+            gravity=Gravity.CENTER;setTextColor(Ui.foreground)
+            typeface=Ui.typography(true)
         },LinearLayout.LayoutParams(-1,-2))
         center.addView(card,FrameLayout.LayoutParams(Ui.dp(this,360),-2,Gravity.CENTER))
         beaconGlow=glow
@@ -380,12 +388,12 @@ class MainActivity:Activity() {
         setContentView(root)
         homeAmbient.setAnimating(homeResumed && session==null && ValueAnimator.areAnimatorsEnabled())
         updateBeaconPulse()
-        update.requestFocus()
+        settings.requestFocus()
     }
     private fun showRoleSettings() {
         val settings=AlertDialog.Builder(this).setTitle("Настройки")
             .setMessage("Режим работы: Приём")
-            .setNeutralButton("О программе"){_,_->Updater.showAbout(this)}
+            .setNeutralButton("О программе"){_,_->updater.showAbout()}
             .setNegativeButton("Закрыть",null)
             .setPositiveButton("Сменить режим") { _,_->
                 AppModeNavigation.confirmSwitch(this,AppMode.SEND,
@@ -419,19 +427,65 @@ class MainActivity:Activity() {
                 val decoders=if(slot.kind==ControlKind.USB)controlDecoders else emptyList()
                 var cachedRequest:String?=null
                 var cachedAnswer:ByteArray?=null
+                var negotiatedPeer:InetSocketAddress?=null
+                var negotiatedSession:String?=null
+                val startTrace=StartTrace()
+                var checkedSession:String?=null
+                var lastPeerRouteCheck=0L
                 android.util.Log.i("UDP-RDP","Control ready: $kind; ${s.localSocketAddress}; route=${route?.interfaceName ?: kind}")
                 handler.post { if(active.get() && slot.socket===s)syncBeacons() }
                 while(active.get() && epoch.get()==token && !s.isClosed) {
+                    // Same one-second route watchdog, but never perform the
+                    // unpinned UDP-connect route probe on Android's UI thread.
+                    if(slot.kind==ControlKind.LAN) {
+                        val id=session
+                        val endpoint=peer
+                        if(id!=null && endpoint!=null && sessionControl===s) {
+                            val now=SystemClock.elapsedRealtime()
+                            if(checkedSession!=id || now-lastPeerRouteCheck>=1000L) {
+                                checkedSession=id;lastPeerRouteCheck=now
+                                if(route==null || !route.valid(endpoint.address))handler.post {
+                                    if(active.get() && session==id && peer==endpoint && sessionControl===s && slot.socket===s) {
+                                        receiverError="Wi-Fi: локальный сетевой интерфейс потерян";stopSession(false)
+                                    }
+                                }
+                            }
+                        } else checkedSession=null
+                    }
                     val p=DatagramPacket(b,b.size)
                     try { s.receive(p) } catch(_:SocketTimeoutException) { continue } catch(e:java.io.IOException) { if(s.isClosed)break;Thread.sleep(50);continue }
                     val j=Wire.parse(b,p.length) ?: continue
                     val from=InetSocketAddress(p.address,p.port)
                     val established=sessionControl===s && peer==from
+                    val start=j.optString("type")=="start"
+                    val startId=j.optString("session")
+                    val startGeneration=j.optInt("generation",-1)
+                    // Only report to the endpoint that completed capabilities.
+                    // This is observation, never admission or liveness.
+                    val traceStart:(String)->Unit=if(start && from==negotiatedPeer && startId==negotiatedSession) { stage ->
+                        if(startTrace.first(startId,startGeneration,stage)) {
+                            val detail="START $stage; transport=$kind; gen=$startGeneration; receiver=${Build.MODEL}; Android ${Build.VERSION.RELEASE}"
+                            android.util.Log.i("UDP-RDP",detail)
+                            val bytes=Wire.control("videoDiag",startId,org.json.JSONObject().put("wire",Wire.VERSION)
+                                .put("generation",startGeneration).put("detail",detail))
+                            if(!replyWorker.isShutdown)replyWorker.execute {
+                                if(!s.isClosed && active.get() && slot.socket===s)runCatching { Wire.send(s,from.address,from.port,bytes) }
+                            }
+                        }
+                    } else { _ -> }
+                    if(start && (session==null || spec?.generation!=startGeneration))traceStart("received")
+                    var lanPeerVerified=false
                     when(slot.kind) {
-                        ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from))continue
-                        ControlKind.LAN -> if(from.address.isLoopbackAddress || route==null || (!established && !route.valid(from.address))) {
-                            if(j.optString("type") in listOf("ready","capabilities"))android.util.Log.w("UDP-RDP","LAN handshake rejected by route: peer=$from; local=${s.localSocketAddress}; interface=${route?.interfaceName}; pinned=${route?.pinned}")
-                            continue
+                        ControlKind.USB -> if(!from.address.isLoopbackAddress || !usb.isPeer(from)){traceStart("rejected: usb peer");continue}
+                        ControlKind.LAN -> {
+                            val needsProof=LanRoute.requiresPeerValidation(established,start && session!=startId)
+                            if(!from.address.isLoopbackAddress && route!=null && needsProof)
+                                lanPeerVerified=route.valid(from.address)
+                            if(from.address.isLoopbackAddress || route==null || (needsProof && !lanPeerVerified)) {
+                                traceStart("rejected: socket LAN route")
+                                if(j.optString("type") in listOf("ready","capabilities"))android.util.Log.w("UDP-RDP","LAN handshake rejected by route: peer=$from; local=${s.localSocketAddress}; interface=${route?.interfaceName}; pinned=${route?.pinned}")
+                                continue
+                            }
                         }
                     }
                     val arrivedUs=System.nanoTime()/1000
@@ -477,6 +531,10 @@ class MainActivity:Activity() {
                             }
                             val answer=(if(slot.kind==ControlKind.USB)CodecNegotiation.answer(j,decoders)
                                 else CodecNegotiation.answerWireless(j,controlDecoders)).put("status","ok").put("connection",kind)
+                            if(j.optInt("ltr",0)==1){
+                                answer.put("ltr",1)
+                                if(j.optInt("ltrProfiles",0)==1)answer.put("ltrProfiles",1)
+                            }
                             runCatching {
                                 @Suppress("DEPRECATION") val mode=windowManager.defaultDisplay.mode
                                 answer.put("displayLong",maxOf(mode.physicalWidth,mode.physicalHeight)).put("refreshHz",mode.refreshRate.toDouble())
@@ -486,7 +544,10 @@ class MainActivity:Activity() {
                             val response=Wire.control("capabilitiesAck",id,answer)
                             if(requestKey!=null){cachedRequest=requestKey;cachedAnswer=response}
                             runCatching { Wire.send(s,from.address,from.port,response) }
-                                .onSuccess { android.util.Log.i("UDP-RDP","Capabilities ACK $kind: $from; match="+answer.optString("match","exact")+"; accepted="+answer.optJSONArray("accepted")?.length()) }
+                                .onSuccess {
+                                    negotiatedPeer=from;negotiatedSession=id
+                                    android.util.Log.i("UDP-RDP","Capabilities ACK $kind: $from; match="+answer.optString("match","exact")+"; accepted="+answer.optJSONArray("accepted")?.length())
+                                }
                                 .onFailure { android.util.Log.w("UDP-RDP","Capabilities reply failed",it) }
                         }
                         continue
@@ -499,8 +560,20 @@ class MainActivity:Activity() {
                         }
                         continue
                     }
-                    if(j.optString("type")=="start" && j.optString("connection",kind)!=kind)continue
-                    handler.post { if(active.get() && slot.socket===s) onControl(j,from,arrivedUs,s,route,slot.kind) }
+                    // Native Wi-Fi LTR ACK is time-critical and touches only the
+                    // synchronized recovery state, not the Activity UI.
+                    if(slot.kind==ControlKind.LAN && j.optString("type")=="ltrAck" && spec?.isNativeUdp==true) {
+                        val player=playback
+                        val binding=player?.ltrControlRoute
+                        if(player!=null && binding!=null && j.optInt("wire")==Wire.VERSION &&
+                            binding.matches(j.optString("session"),j.optInt("generation",-1),j.optLong("decoderEpoch",-1),s,from) &&
+                            currentLtrRoute(binding))
+                            player.acknowledgeRemoteLtr(j.optLong("anchor",-1))
+                        continue
+                    }
+                    if(start && j.optString("connection",kind)!=kind){traceStart("rejected: connection kind");continue}
+                    val verified=lanPeerVerified
+                    handler.post { if(active.get() && slot.socket===s && !s.isClosed) onControl(j,from,arrivedUs,s,route,slot.kind,verified,traceStart) }
                 }
             } catch(e:Exception) {
                 if(active.get() && epoch.get()==token) android.util.Log.e("UDP-RDP","Control socket: $kind",e)
@@ -524,35 +597,59 @@ class MainActivity:Activity() {
     private val telemetryWorker=ThreadPoolExecutor(1,1,0L,TimeUnit.MILLISECONDS,ArrayBlockingQueue<Runnable>(4),
         { task -> Thread(task,"receiver-telemetry") },ThreadPoolExecutor.DiscardOldestPolicy())
     override fun onDestroy(){
+        updater.destroy()
         replyWorker.shutdownNow();telemetryWorker.shutdownNow()
         super.onDestroy()
     }
-    private fun reply(kind:String,extra:org.json.JSONObject=org.json.JSONObject()) {
-        val s=sessionControl ?: return; val p=peer ?: return; val id=session ?: return
+    private fun currentLtrRoute(binding:LtrControlRoute):Boolean {
+        val current=spec ?: return false
+        return active.get() && drainingSessions.get()==0 && current.ltr && current.isNativeUdp &&
+            lanControl.socket===binding.socket && !binding.socket.isClosed &&
+            binding.matches(session,current.generation,playbackToken,sessionControl,peer)
+    }
+    private fun reply(kind:String,extra:org.json.JSONObject=org.json.JSONObject(),ltrRoute:LtrControlRoute?=null) {
+        if(ltrRoute!=null && !currentLtrRoute(ltrRoute))return
+        val s=ltrRoute?.socket ?: sessionControl ?: return
+        val p=ltrRoute?.peer ?: peer ?: return
+        val id=ltrRoute?.session ?: session ?: return
         val bytes=Wire.control(kind,id,extra)
         val worker=if(kind=="telemetry"||kind=="videoDiag")telemetryWorker else replyWorker
-        if(!worker.isShutdown)worker.execute { if(!s.isClosed && session==id && peer==p)runCatching { Wire.send(s,p.address,p.port,bytes) } }
+        if(!worker.isShutdown)worker.execute {
+            if(!s.isClosed && session==id && peer==p && (ltrRoute==null || currentLtrRoute(ltrRoute)))
+                runCatching { Wire.send(s,p.address,p.port,bytes) }
+        }
     }
-    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:LocalRoute?,kind:ControlKind) {
+    private fun onControl(j:org.json.JSONObject,from:InetSocketAddress,arrivedUs:Long,socket:DatagramSocket,route:LocalRoute?,kind:ControlKind,lanPeerVerified:Boolean,traceStart:(String)->Unit) {
         val id=j.optString("session")
         if(id.isBlank()) return
-        if(from.address.isLoopbackAddress && !usb.isPeer(from))return
+        if(from.address.isLoopbackAddress && !usb.isPeer(from)){traceStart("rejected: UI usb peer");return}
         if(id==rejected) {
+            traceStart("rejected: previous session")
             if(from==rejectedPeer && j.optString("type")=="start") rejectedStop?.let { bytes -> thread { runCatching { Wire.send(socket,from.address,from.port,bytes) } } }
             return
         }
-        if(drainingSessions.get()>0)return
-        if(session!=null && (session!=id || peer!=from || sessionControl!==socket)) return
+        if(drainingSessions.get()>0){traceStart("rejected: draining");return}
+        if(session!=null && (session!=id || peer!=from || sessionControl!==socket)){traceStart("rejected: busy");return}
         if(j.optString("type")=="stop") { if(session==id) stopSession(false); return }
+        if(j.optString("type")=="ltrAck") {
+            val current=spec
+            if(session==id && current?.ltr==true && j.optInt("wire")==Wire.VERSION &&
+                j.optInt("generation")==current.generation && j.optLong("decoderEpoch",-1)==playbackToken)
+                playback?.acknowledgeRemoteLtr(j.optLong("anchor",-1))
+            return
+        }
         if(j.optString("type")!="start") return
-        if(kind==ControlKind.LAN && j.optString("connection",kind.tag)!=kind.tag)return
-        val next=StreamSpec.from(j) ?: return
+        if(kind==ControlKind.LAN && j.optString("connection",kind.tag)!=kind.tag){traceStart("rejected: UI connection kind");return}
+        val next=StreamSpec.from(j) ?: run { traceStart("rejected: invalid StreamSpec");return }
         val now=SystemClock.elapsedRealtime()
         if(session==null) {
-            if(kind==ControlKind.LAN && (route==null || !route.valid(from.address)))return
+            // The proof belongs to this received packet and current socket.
+            // Do not redo a potentially forbidden UDP connect on the UI thread.
+            if(kind==ControlKind.LAN && (route==null || !lanPeerVerified)){traceStart("rejected: missing LAN route proof");return}
             sessionUsb=kind==ControlKind.USB && usb.isPeer(from)
-            if(kind==ControlKind.USB && !sessionUsb)return
-            if(sessionUsb && next.transport!="tcp") { sessionUsb=false;return }
+            if(kind==ControlKind.USB && !sessionUsb){traceStart("rejected: USB session peer");return}
+            if(sessionUsb && next.transport!="tcp") { sessionUsb=false;traceStart("rejected: USB requires TCP");return }
+            traceStart("accepted")
             sessionRoute=route
             receiverOptions=ReceiverOptions.from(j.optJSONObject("receiverOptions"))
             session=id; peer=from; spec=next;sessionControl=socket
@@ -698,7 +795,7 @@ class MainActivity:Activity() {
         }
         val indicator=LinearLayout(this).apply {
             orientation=LinearLayout.VERTICAL;gravity=Gravity.CENTER
-            background=Ui.shape(this@MainActivity,0xE61B201E.toInt(),20,Ui.outline)
+            background=Ui.shape(this@MainActivity,if(Ui.isLight)Ui.cardFill else 0xE61B201E.toInt(),20,Ui.outline)
             setPadding(Ui.dp(this@MainActivity,28),Ui.dp(this@MainActivity,20),Ui.dp(this@MainActivity,28),Ui.dp(this@MainActivity,20))
         }
         val progress=ProgressBar(this).apply { isIndeterminate=true;indeterminateTintList=ColorStateList.valueOf(Ui.mint) }
@@ -722,9 +819,13 @@ class MainActivity:Activity() {
         }.onFailure { android.util.Log.w("UDP-RDP","Surface frame rate hint unavailable",it) }
         diagnostic?.text=StreamOverlay.format(s.width,s.height,emptyList())
         val id=session
+        val endpoint=peer
+        val controlSocket=sessionControl
+        val ltrRoute=if(!sessionUsb && s.isNativeUdp && s.ltr && id!=null && endpoint!=null && controlSocket!=null)
+            LtrControlRoute(id,s.generation,token,controlSocket,endpoint) else null
         val audioEngine=sessionAudio ?: return
         @Suppress("DEPRECATION") val refresh=windowManager.defaultDisplay.refreshRate
-        playback=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure, recoveryId, keySubmitted ->
+        val player=Playback(s,out,address,receiverOptions.low,!receiverOptions.mute,receiverOptions.balanced,refresh,{ networkLoss, requestIdr, overload, fecPressure, recoveryId, keySubmitted ->
             val eventMonoUs=if(s.isNativeUdp)System.nanoTime()/1000 else -1L
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
@@ -756,7 +857,22 @@ class MainActivity:Activity() {
             }
         },compatibilityAttempt,decoderPrefs.getString(decoderKey(s),null),
             displayRefresh={ @Suppress("DEPRECATION") val hz=windowManager.defaultDisplay.refreshRate;hz },sessionAudio=audioEngine,runtimeFallback=runtimeAttempts>0,largeInputRequested=largeInputRequested,route=sessionRoute,
-            requestedPacerWaitMs=receiverOptions.pacerWaitMs,phaseMode=receiverOptions.phaseMode,
+            requestedPacerWaitMs=receiverOptions.pacerWaitMs,phaseMode=receiverOptions.phaseMode,usbSession=sessionUsb,
+            ltrControlRoute=ltrRoute,
+            requestRemoteLtr={ anchor ->
+                val request=org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation)
+                    .put("decoderEpoch",token).put("anchor",anchor)
+                if(ltrRoute!=null)reply("ltrRequest",request,ltrRoute)
+                else handler.post {
+                    if(session==id && spec?.generation==s.generation && playbackToken==token)
+                        reply("ltrRequest",request)
+                }
+            },reportRemoteLtr={ detail ->
+                handler.post {
+                    if(session==id && spec?.generation==s.generation && playbackToken==token)
+                        reply("videoDiag",org.json.JSONObject().put("wire",Wire.VERSION).put("generation",s.generation).put("detail",detail))
+                }
+            },
             reportLink={ f ->
                 val eventMonoUs=System.nanoTime()/1000
                 handler.post {
@@ -793,7 +909,10 @@ class MainActivity:Activity() {
                     }
                 }
             }
-        }.also { it.start() }
+        }
+        // Publish the exact player/route before its worker can issue LTR requests.
+        playback=player
+        player.start()
     }
     private fun stopSession(notify:Boolean) {
         if(session==null || closingSession) return

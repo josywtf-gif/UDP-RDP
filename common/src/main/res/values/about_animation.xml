@@ -1,0 +1,6 @@
+<resources>
+    <style name="UdpAboutAnimation">
+        <item name="android:windowEnterAnimation">@anim/udp_about_enter</item>
+        <item name="android:windowExitAnimation">@anim/udp_about_exit</item>
+    </style>
+</resources>

@@ -2,12 +2,97 @@
 
 Согласовано 03.12.2026. Сначала Wi-Fi, потом ADB USB. Правила и шлюз приёмки: [rule.md](rule.md). История и откаты: [changelog.md](changelog.md).
 
+## WIFI-IDR-REPEAT-30-001 · WAITING_FOR_CI (17.12.2026)
+
+- По запросу пользователя отдельный кандидат для Wi-Fi 30 FPS на базе beta.354 `5bbaa737482da1153c069060ae46960605fafdfb`, production CI 49987221258 SUCCESS. Расширить только существующий допуск объединённого повторного IDR на negotiated 30 FPS: те же интервалы pressureRemoteMs=750 и pressureRetryMs=1000, подтверждение эпизода и остальные guards. 60 FPS, USB/TCP, обычный IDR, FEC/LTR, кодеры, CAP/Operating Rate, pacing, очереди и звук не менять. У 30 FPS есть собственный slow-cadence pacing; не переносить 25 Mbps и 1080p60 vendor fallback без отдельного аппаратного обоснования.
+- Проверка: CI нового SHA; 1080p30 AVC CBR 10 Mbps FIT-ON, 20 минут обычной игры на том же Wi-Fi; сравнить beta.354 при одинаковых настройках, естественные сетевые паузы, повторные запросы и подтверждения IDR, отсутствие циклов, FPS, очередь, звук и переподключение. Затем 720p30, 1440p30, контроль 1080p60 и USB. Если сетевого сбоя не было, ускоренное восстановление не считать проверенным. До аппаратной приёмки дальнейшие изменения pacing/vendor fallback отложить. Откат — revert WIFI-IDR-REPEAT-30-001.
+
+## WIFI-IDLE-REPEAT-REVERT-001 · WAITING_FOR_CI (17.12.2026)
+
+- По прямому запросу пользователя отменить только P2 из beta.353: повтор статичных кадров вызвал превышение 60 FPS и тормоза. Вернуть StreamService, EncoderFallbackPolicy и соответствующий тест к beta.351. Допустить нулевой FPS при неизменном изображении; не вводить искусственный FPS cap, новые очереди или таймеры. P0/P1 и исправления восстановления beta.350/351 сохраняются.
+- Проверка: 1080p60 CBR10, статичный экран, переход в игру, 20 минут активного стриминга; сопоставить encoder/RX/Surface FPS и задержку, локальные сбросы очереди, LTR/IDR, обрывы и звук. 30 FPS и USB smoke. Дальше только причины длительных зависаний и переподключений, не экспериментировать с плавностью. CI и физическая приёмка отдельно.
+
+## WIFI-LATENCY-IDLE-001 · PARTIAL_ROLLBACK (17.12.2026)
+
+- Явно согласованный пакет P0–P2, один коммит: возврат FramePacer к beta.351, повторная попытка low-latency на новом native Wi-Fi подключении вместо кешированного no-low-latency, штатный опциональный повтор кадра на 30/60 FPS. Непрерывный FPS при статике не гарантирован API; подтвердить на Qualcomm до принятия. ADB USB и сетевые механизмы не менять.
+- Проверка: 1080p60 CBR10 30–60 секунд статики, затем активная игра 20 минут, сравнить режим декодера, PTS/возраст, encoder/RX/Surface FPS и задержку, ошибки, очереди, звук, IDR; отдельно 30 FPS, переподключение, USB smoke. При регрессии вернуть дерево beta.351 `4832e71277a7ad9cc225611979a2c3e499638fcb` новым коммитом, без force push. CI и физическая приёмка обязательны.
+
+## WIFI-VSYNC-STEP-001 · ROLLED_BACK (17.12.2026)
+
+- По запросу пользователя отдельный шаг для плавности вывода на базе beta.351 `4832e71277a7ad9cc225611979a2c3e499638fcb`. Прежние аппаратные проверки остаются открытыми. Сгладить скачки между PTS и VSync только при устойчивых 60 FPS, native Wi-Fi, сбалансированном выводе, автоматическом лимите и 59,94/60 Гц.
+- Проверить на обоих устройствах один APK. Сравнить с beta.351 при 1080p60 AVC CBR 10 Мбит/с, FIT-ON, Opus, 20 минут игры с поворотами камеры, затем переподключение и контроль USB. При стабильном источнике должно стать меньше секунд с Pacer target P99 ≥32 мс без роста задержки захват → Surface, очередей, потерь или заметных рывков. Отдельно оценить паузы сети, звук и память после GC. При регрессии откатить WIFI-VSYNC-STEP-001.
+
+## WIFI-IDR-REPEAT-001 · CI SUCCESS, WAITING_FOR_TEST (17.12.2026)
+
+- Отдельная задача по логу beta.349 поверх beta.350 `5d59c4f1f1d44763fd059d93baf7939b3683cf59`. При перегрузке native Wi-Fi 60 FPS разрешать объединённый повтор IDR после 750 мс, если первый запрос ещё ждёт, а повтор пришёл после этой границы. Одиночный запрос сохраняет ограничение 1000 мс. Прошлый шаг защиты декодера остаётся на проверке.
+- Сравнить с beta.350 на том же маршруте. 1080p60 AVC 10 Мбит/с, игра 20 минут. При сетевых паузах сверить RemoteIdr → IDR request → UdpKeySent → подтверждение, количество ключевых кадров, паузы Surface, звук и стабильность. Проверить переподключение и USB. При регрессии откатить WIFI-IDR-REPEAT-001.
+
+## WIFI-RECOVERY-INPUT-001 · CI SUCCESS, WAITING_FOR_TEST (17.12.2026)
+
+- Локальная задача по запросу пользователя: ускорить выход из сетевого зависания beta.349 `06e5ea08403b199cb3512b47bde7f0d00641461c`, не компенсировать физический Wi-Fi blackout дополнительными очередями/нагрузкой. Не перезапускать декодер из-за старого stall в первые 250 мс после фактической подачи recovery AU (только native Wi-Fi); настоящие повторные ошибки ввода и существующий 15-секундный предел не меняются.
+- CI и аппаратная проверка: Wi-Fi 1080p60 AVC CBR10 20–30 минут на тех же устройствах и маршруте, сравнить время от пригодного recovery AU до output, decoder fallback, режим low-latency и обычную плавность; отдельно 30 FPS, повторный старт и USB smoke. Не объявлять устранение радиообрывов. При регрессии revert WIFI-RECOVERY-INPUT-001. Предыдущие этапы остаются в своих статусах.
+
+## Видео ADB USB · USB-TCP-GATHER-001 и USB-WRTE-DIRECT-001 · WAITING_FOR_TEST (17.12.2026)
+
+- По явному запросу пользователя два отдельных изменения в одной тестовой сборке на базе beta.348 `2502e7e83d31caea01fd6e87754a1a00ee889fd9`. Это отдельное исключение из очерёдности плана. Приёмка предыдущих шагов по Wi-Fi и LTR остаётся самостоятельной.
+- На смартфоне объединить заголовок и данные в sendmsg только для USB. На ТВ передавать массив WRTE в локальный видеосокет без дополнительной копии. Сохранить очередь, момент OKAY, дочитывание при закрытии, отмену сессии, CRC и сроки. Параметры Wi-Fi, Frame Pacer, аудио и кодеков не менять.
+- Сравнить с beta.348 на тех же устройствах и настройках. USB 1080p60 AVC 10 Мбит/с, игра 15–20 минут, разворот, остановка, разрыв и повторный старт. Проверить FPS, задержку, ошибки TCP, USB bridge, очереди, IDR, звук и стабильность. Отдельно USB30, Wi-Fi UDP и TCP. При регрессии изолировать и откатить соответствующий коммит.
+
+## Предыдущая задача WIFI-PACING-25-001 — CI SUCCESS, WAITING_FOR_TEST (16.12.2026)
+
+- Явно согласованный P0: изолированный A/B 30→25 Мбит/с для обычных P-кадров (<128 КиБ), AUTO, native Wi-Fi, профиль 60 FPS, фактическая cadence 14–20 мс, целевой bitrate 10 Мбит/с. Не менять ручные цели, floor/deadline, large AU, gentle/pressure, 30 FPS, FEC, кодер, Frame Pacer, USB и очереди. Native не получает resolution/CBR flag: область включает любой такой 60 FPS/10 Mbps поток, а не только 1080p AVC CBR. Это эксперимент, не доказанное исправление.
+- База beta.347 `368c0376a8fe61287632e1414aed84fc0b9f58a6`, production CI 49880310967 SUCCESS. Логи 22:35 AF41 и 22:41 USB, предыдущие LAN/точка доступа: сокет блокируется на маршруте через две стены, USB без потерь; прямой тест у роутера/Ethernet невозможен по словам пользователя. Предыдущий LTR шаг проверен частично, не объявляется PASS; пользователь отдельно согласовал P0. 
+- Проверить CI и одинаковые APK, Wi-Fi 1080p60 CBR10 AF41 OFF, 15–20 минут в той же игре через прежний роутер; actual pacing 25, сравнить blocked/мин, sendErrors, потери, IDR/LTR, max queue/send, payload Mbps, FPS, задержку, звук, переподключение. Deadline floor вправе поднять скорость выше 25. USB smoke test. Не начинать P1 до решения по P0. При регрессии revert WIFI-PACING-25-001.
+
+## Текущая приоритетная задача WIFI-LTR-CONTROL-001 — WAITING_FOR_CI (16.12.2026)
+
+- Явно согласованный пользователем локальный шаг на beta.346 `6f7dfdf36902b17745eaccf78f2f36327bb46572`: убрать UI handler только для срочных LTR Request/ACK native Wi-Fi; существующий reply worker и control thread, точная привязка сессии/поколения/декодера/сокета/peer, прежний 120 мс deadline и подтверждение опоры. USB, IDR, P_MIN24, Frame Pacer, transport и остальные механизмы без изменений.
+- Обе CI beta.346 SUCCESS; новый SHA требует сборки/тестов, затем Wi-Fi 1080p60 AVC CBR10 FIT-ON 15–20 минут в той же игре, сравнение LTR/IDR и длительности фризов, остановка/переподключение, USB smoke-test. Отдельно остаются исходные проверки всех профилей; причина сетевого сбоя и фактического UI delay не доказана. Откат — revert только WIFI-LTR-CONTROL-001. Новые оптимизации до приёмки не начинать.
+
+## Текущая приоритетная задача STABILITY-317-PROFILES-001 — WAITING_FOR_CI (16.12.2026)
+
+- Явное исключение по запросу пользователя: на восстановленной beta.317 (beta.345 production CI SUCCESS) единовременно разрешены LTR для шести профилей, P_MIN24 и IDR по запросу по умолчанию. Существующая однослотовая LTR без поздних механизмов; остальные оптимизации запрещены. Стабильная ветка не меняется. Старые сохранённые ручные настройки не сбрасываются автоматически.
+- Проверка: production и diagnostic CI нового SHA, затем Wi-Fi 1080p60 AVC CBR 10 Мбит/с FIT-ON 15–20 минут; далее 720/1080/1440p30/60 на Wi-Fi и ADB USB, сверить фактические параметры, восстановление, FPS/каденцию, звук, переподключение. Не считать P_MIN24 или LTR универсально подтверждёнными до этих логов. При регрессии откатить этот единый коммит.
+
+## Текущая приоритетная задача STABILITY-ROLLBACK-317-002 — WAITING_FOR_CI (16.12.2026)
+
+- Полный откат к beta.317 `78e1825569d3ce2a38d1adbb491d44d62a72fd8a` по явному запросу пользователя. Все исходники приложения, диагностического инструмента и тесты точно из этой базы; сохраняются только актуальные release CI, README, правила и история документов. Ветка releases не меняется.
+- Этот шаг имеет приоритет над всеми предыдущими экспериментами и открытыми задачами ниже; их записи остаются историей, а не инструкцией повторно внедрять откатанные изменения. Новые оптимизации запрещены до практической приёмки.
+- CI нового коммита, затем одинаковые APK на обоих устройствах, Wi-Fi 1080p60 AVC 10 Мбит/с FIT-ON в той же игре 15–20 минут, сравнение с beta.317 и beta.343, ADB USB и переподключение. Проверять сохранённые настройки профиля; физическую плавность не объявлять по CI.
+
 ## Статусы и порядок
 
 - TODO — ожидает; IN_PROGRESS — текущий шаг; WAITING_FOR_TEST — изменение есть, проверка не завершена; FAIL/BLOCKED — ошибка или препятствие; PASS — все необходимые проверки пройдены; ROLLED_BACK — изменение откатили.
 - Только один активный шаг оптимизации. Следующий шаг допускается после PASS предыдущего; для условных экспериментов PASS означает документированное решение (включая отказ при неподдерживаемой/невыгодной функции), а не обязательное внедрение. Исключение W06/W07: параллельная разработка в отдельных ветках после закрытия W05.1/W05.2, последовательная интеграция и приёмка по rule.md. Если анализ показывает, что механизм уже реализован, не внедрять повторно: проверить существующую реализацию, подтвердить результат и зафиксировать его.
 - Наличие механизма или коммита не означает PASS. Исходные статусы ниже отражают отсутствие подтверждённой здесь приёмки, а не отсутствие функций в коде.
 - Текущий фокус: W01 (Wi-Fi), W01-001: CI PASS, Wi-Fi RX PASS по имеющемуся логу; пользователь подтвердил наличие проблем USB до W01. USB smoke-test остаётся FAIL, сопоставимого A/B нет; общая приёмка WAITING_FOR_TEST, см. W01-001-V2. Допустима подготовка изолированной диагностики W01.1 без изменения боевого пути; следующий шаг оптимизации только после шлюза rule.md. W00 PASS только как ограниченная базовая линия по трём полученным логам (см. W00-001 в changelog). Sender v1.0.162, receiver v1.0.167: сравнение тегов показывает только изменения документации; разные сборки не выдаём за один SHA. Новая контрольная пара для последующих тестов — оба APK одной версии. Дополнительные исходные логи пользователь не требует; непроверенные сценарии перенесены в соответствующие регрессионные проверки и W08. Glass-to-glass NOT_MEASURED. ADB USB отдельно не оптимизируем.
+
+## Активная задача STABILITY-ROLLBACK-317-001 — WAITING_FOR_TEST (16.12.2026)
+
+- По явному запросу пользователя приоритет — устранение микро- и сильных фризов, а не дальнейшее снижение задержки. Остановить новые оптимизации до подтверждения восстановленной стабильности. Этот локальный шлюз имеет приоритет над прежними незавершёнными задачами P0–P7.
+- Вернуть все исходники приложения и соответствующие тесты точно к beta.317 `78e1825569d3ce2a38d1adbb491d44d62a72fd8a`; сохранить CI workflow beta.323, подпись, версии, историю и стабильную ветку. Откат пяти runtime-коммитов после beta.317; прежние LTR, адаптивный битрейт, FEC и настройки остаются ровно в состоянии beta.317. Не возвращать экспериментальные функции отдельными правками до приёмки.
+- Сборка и автоматические тесты нового SHA обязательны. Затем обе APK новой беты, Wi-Fi 1080p60 AVC 10 Мбит/с FIT-ON, та же динамичная игра, 15–20 минут; сравнить с beta.317/319/323, особенно паузы видео/аудио, потери, каденцию, джиттер, IDR/LTR, очереди. Проверить ADB USB, запуск/остановку и повторное подключение. Не считать причинность отдельных коммитов доказанной. При сохранении зависаний исследовать тракт доставки до приёмника; не увеличивать очередь или нагрузку.
+
+## Активный план P0–P7 — LTR-first (утверждён 15.12.2026)
+
+Этот план — единственная активная последовательность дальнейших оптимизаций до завершения P7. Он имеет приоритет над прежними очередями W/P/C в части текущей работы; прежние записи сохраняются как история и источник регрессионных проверок. Порядок приёмки из rule.md остаётся обязательным.
+
+База: beta.308, `e4f0cb03637623d6b1322e4c1994979eb385672c`, [CI 49615570316](https://github.com/josywtf-gif/UDP-RDP/actions/runs/49615570316) PASS. Физическая приёмка не завершена. beta.307 `77c92e7406acdcf181d5e429c87fa51b54934a42`: компиляция, автоматические тесты, подпись и artifact успешны; публикация прервана защитой от устаревшего HEAD после перехода на beta.308, не дефект компиляции. [CI 49614754540](https://github.com/josywtf-gif/UDP-RDP/actions/runs/49614754540).
+
+| Этап | Задача | Статус и критерий завершения |
+|---|---|---|
+| P0 | Общее ядро LTR для Wi-Fi и ADB USB | WAITING_FOR_TEST — реализовано, CI PASS; проверить согласование, обновление опор и повторное восстановление на обоих транспортах без регрессий. |
+| P1 | Удаление искусственных потерь | Реализация завершена, CI PASS; проверить отсутствие искусственного пропуска в обычном потоке. Не возвращать Loopback, кнопку OK/Enter или тестовые потери в приложение. Автоматические тесты сохранить. |
+| P2 | Восстановление при реальных потерях | WAITING_FOR_TEST — beta.310 Wi-Fi: 3 из 6 естественных одиночных потерь восстановлены LTR, все 3 обновления опоры подтверждены выходом декодера; 3 корректных IDR fallback без полного successor в 25ms. Pixel integrity и ADB USB не проверены. Локальная P2-FEC-SINGLE-EXPIRY-001 исправляет отсутствие FEC boost после одиночного expiry, CI/устройства pending. |
+| P3 | Оптимизация крупных P-кадров | WAITING_FOR_TEST — P3-LARGE-P-PREFLIGHT-001 сохранён. beta.311: пользователь подтверждает улучшение плавности после FEC, но P AU 786045 B с TX age 37260us и deadline 82739us не завершён. P3-LTR-NAL-SCAN-001 оптимизирует существующий полный поиск границ NAL без ослабления проверки LTR; размер AU и политика кодера не изменены. beta.312 CI PASS, повтор крупного AU 779100 B и накопление до 98604us. P3-LARGE-P-DEADLINE-DRAIN-001: уточнить AUTO rate по фактическому остатку срока, ускорить только уже накопившиеся обычные P в существующем окне на чистом 60fps AUTO, повторить feasibility check при подтверждённом socket pressure. CI/практическая проверка pending. |
+| P4 | Восстановление после сброса очереди | TODO — использовать LTR вместо IDR только при доказанной сохранности опоры и корректности цепочки. Не ослаблять защиту при локальном сбросе, смене поколения или обрыве TCP. |
+| P5 | Согласование механизмов восстановления | TODO — устранить подтверждённые конфликты LTR и IDR в существующем ядре, без параллельной машины состояний. |
+| P6 | Очистка устаревшего кода | TODO — удалить только доказанно неиспользуемые механизмы после проверки зависимостей, совместимости и регрессий. |
+| P7 | LTR-first по умолчанию | TODO — только после успешной приёмки P0–P6, на совместимых профилях, с начальным и аварийным IDR и безопасным fallback для неподдерживаемых кодеров. |
+
+**Текущий шаг:** по явному разрешению пользователя 15.12.2026 выполнен один изолированный кандидат P3-LARGE-P-PREFLIGHT-001 перед общей практической проверкой. База beta.309 CI PASS; Wi-Fi обычный игровой лог beta.309 без искусственных пропусков и потерь целых AU, P1 подтверждён для Wi-Fi, P0/P2 остаются WAITING_FOR_TEST. После CI кандидата — обычная игровая проверка Wi-Fi/ADB USB P0–P3, без тестовых пропусков. P4 не начинать до приёмки или нового явного согласования. При регрессии исправить/откатить конкретную правку по rule.md, не добавлять компенсационные слои.
+
+**Ограничения:** строго P0 → P1 → P2 → P3 → P4 → P5 → P6 → P7. Не расширять план, не менять приоритеты, не добавлять функции, диагностику, транспорт, потоки, таймеры, очереди, буферы или дублирующий код без доказанной необходимости и согласования. Перед каждой правкой читать три корневых файла и актуальный код; менять один механизм минимальным диффом, проверять зависимости, сборку, тесты и сравнимые логи. Не менять стабильные подключения, UI, звук, профили 30/60, CAP/Operating Rate, pacing и битрейт вне доказанной задачи. Стабильную ветку не трогать без явного согласия. Не выдавать CI за аппаратный PASS.
 
 ## Приоритет: CONNECTION-STABILITY-001 — WAITING_FOR_TEST
 
@@ -384,8 +469,492 @@ C01-RECOVERY-PRESSURE-001 — 2026-12-07: по уточнённому запро
 
 - Продолжение текущего P5.1, только beta, по двум логам v1.0.251-beta.253: три UdpSendFailure во втором сеансе при 271635/265059/148710 B, age 92948/89857/89158 us, budget 27051/30142/30841 us, elapsed 27121/30210/30933 us; каждый discarded=8. Первое окно крупных AU начиналось с 142403/139513/162750 B. Не увеличивать очередь или дедлайны: ускорить AUTO fast-path large delta (>=128 KiB, presets <=16 Mbps) внутри прежнего hardLimit, с pacing floor 16–24ms и запасом 5ms от оставшегося явного бюджета; no change for key, gentle/pressure/slow cadence, manual, TCP, normal delta, FEC or protocol. Это гипотеза сокращения backlog, не гарантия доставки кадра, уже превышающего hard cap. Отдельно source stalls и IDR pacing пока не изменять. Приёмка: CI, затем те же 1080p60 CBR10 AUTO WH0, 20+ минут динамичной игры и переходы контента, сравнить число больших AU, UdpSendFailure/drops, age, FEC, RTT, audio, latency; USB smoke 5–7 минут. Нет новых потоков/очередей/расширений дедлайнов. При регрессии revert отдельного коммита, stable releases не менять.
 
+## 2026-12-08 — P5.1.3-UDP-NORMAL-AUTO-CADENCE-001 — WAITING_FOR_TEST
+
+- P0 user-approved local continuation of P5.1 in beta, not a general transport rewrite. beta.254 normal queue failures at 261.054/441.580s, 33.555/35.290ms age, normal max send24.539/26.548ms. Existing clean fast AUTO normal-delta floor adapted to observed14–20ms cadence (14–16ms target span); existing hard rate cap, queues, deadlines, large delta, manual/slow/pressure, TCP unchanged. At 415.992s six large frames already reached80Mbps, leave limits intact. Source game FPS drops not assigned to app; recovery task deferred. Host calculation PASS; full CI and matched Wi-Fi 20+min/USB 5–7min pending. See changelog. Do not close P5.1 or start next optimization before acceptance.
+
+
+## 2026-12-08 — SIZE-LONG-EDGE-FALLBACK-001 — WAITING_FOR_TEST
+
+- User-approved local compatibility fix in beta: reuse existing startup negotiation and bounded size ladder; for portrait/ultrawide add long-edge limits 1440/1080/720 below previous short-edge floor when needed. Preserve original top, common limits, aspect-preserving downscale, FPS/bitrate and 48-mode bound. Receiver independently checks exact sizes; no change to decoder startup or wire, no new threads/queues. CI and device tests pending: 980×2158 portrait/landscape, ordinary 1080p60, Wi-Fi and USB. Capability misreporting at actual decoder start remains separate.
+
+
+## 2026-12-08 — P5.2-IDR-CLEAN-FAST-FLOOR-001 — WAITING_FOR_TEST
+
+- Explicit user approval for a beta candidate alongside the isolated size compatibility fix. beta.256 log: 35 UdpKeySent events, 27 exceed 50ms, max 102.412ms (390907 B). Reuse pacing floor for large key AU >=64KiB only on clean fast 14–20ms cadence, bitrate <=16Mbps and explicit budget: min(two source periods, budget-5ms), clamped 25–35ms. Old 90ms floor on other key paths; existing 100Mbps preset hard cap, four-packet batches, socket-pressure fallback, FEC and deadlines unchanged. Normal/large P, 30fps/slow cadence, USB and interval 10s unchanged. CI and matched device A/B pending, P5.1 not declared accepted. No next optimization or stable promotion before hardware validation.
+
+
+## 2026-12-08 — P5.2.1-IDR-SOFT-RTT-RECOVERY-001 — WAITING_FOR_TEST
+
+- User-approved P0 continuation of IDR recovery in beta, not a new optimization stage or stable promotion. beta.257 CI 48125730419 PASS. At t437031ms smooth=true, congested=false, pressureHold=false, severeRtt=false, rttSmooth=true; recovery IDR 182971 B sent in 85992us, next large delta failed with only 36742us remaining. Interval native TX blocked=0, partial=0. At t296645–296889 actual native socket blocking also observed; retain socket protection. Reuse existing clean large IDR pacing for native UDP discontinuity keys >=64KiB, requested 60 FPS, bitrate <=16Mbps when only soft smoothing is set. Preserve hard congestion, explicit smooth mode, native socket pressure, slow source cadence, all P-frame policy, queue capacity/deadlines, FEC and USB. 192 extracted Kotlin policy combinations PASS; complete CI and matched device A/B pending. Test same game 20+ min, compare repeated recovery chains, IDR time, queue age, loss/RTT and audio, 30fps/USB smoke. Do not claim prior P5.2 acceptance or guarantee elimination of true pressure failures.
+
+
+## 2026-12-08 — P1-LARGE-DELTA-DEADLINE-001 — WAITING_FOR_TEST
+
+- Base beta d4846538cce29fcb93a2f3559aaa68abb0b76c04, CI 48129167987 success. beta.258 log 2026-12-08_22-14-36-388: at t7340ms UdpSendFailure id277, payload 294316 B, age 83537us, remaining budget 36462us, elapsed 36539us, discarded8; interval native TX blocked=0/partial=0 (not per-frame trace), largeDeltaMaxMbps=80. Recovery IDR confirmed at t7386ms. Payload plus RTP/RS overhead may not fit 36.462ms at the existing 80Mbps cap; no claim of sole causality. Extend existing bounded pacing rate only for AUTO large deltas >=128KiB on clean fast measured 14–20ms cadence, bitrate <=16Mbps, explicit budget >5ms: allow the minimum required ceiling for min(two cadence slots, remaining budget minus 5ms), bounded by the existing 100Mbps preset key ceiling. Same actual FEC, packet count, 4-packet batch, queue capacities, admission and deadlines; no extra worker or buffer. Explicit manual rate, ordinary P, key, congestion/socket pressure (including mid-AU fallback), slow cadence, USB and protocol unchanged. Tests cover observed failure-shaped inputs and eligibility boundaries; full CI/device A/B pending. P2 reviewed: existing RTP/RS adaptive partial/missing waits, 8ms queued-datagram grace, backlog caps and late evidence; no code change until P1 hardware acceptance, avoid duplicating reorder logic. Test same 1080p60 CBR10 dynamic video/game, start/orientation and 20+min, compare UdpSendFailure, local resets, sender drops, queue age, RTT/FEC/loss, Surface and audio, 30fps/USB smoke. Revert P1 commit if regression after approval; releases unchanged.
+
+
+## 2026-12-08 — P1.1-LARGE-DELTA-EARLY-FLOOR-001 — WAITING_FOR_TEST
+
+- Base beta bb68527252f3ca71ad7be7949812a4b425961187, CI 48143050312 success. User approved P1.1 then P1.2 sequentially. beta.259 Wi-Fi 22-49-29-879: UdpSendFailure at 85387ms (248180 B, age 96952us, budget 23047us, discarded8) and 307083ms (370598 B, age 76115us, budget 43884us, discarded9). Five producer resets followed expiry of the existing large-delta window (125183/137249/206169/236524/263477ms; another at 314791ms); one worker drop at 20127ms. No socket blocking in corresponding interval stats (not per-AU proof). Two ordinary queue resets at 86369/310175ms occurred during soft RTT smoothing, following confirmed IDR, not duplicate remote requests. P1.1: existing AUTO large-delta ceiling targeted two source periods (28–40ms) while rate floor targets 16–24ms; align ceiling to <=24ms or remaining budget minus 5ms, within already allowed 100Mbps. 2.4M wire bits example: 80->100Mbps, theoretical 30->24ms; 1.5M unchanged at 62.5Mbps. This is a bounded early-drain hypothesis, not a guarantee under consecutive oversized AUs or radio pressure. No change to 8/3 FIFO, 180ms window, per-AU deadline, manual, ordinary P, key, smooth/slow/pressure, TCP/USB, FEC, bitrate, protocol or UI. Extracted C++ policy check PASS 4608 combinations; full CI/device acceptance pending. P1.2 soft RTT policy review only, no code until hardware gate P1.1. Compare same content Wi-Fi 20+min, UdpSendFailure, LocalQueueReset, post-IDR recovery, max queue, RTT/FEC/loss, audio, FPS, latency; 30fps and USB smoke. Rollback via specific commit revert if regression; releases unchanged.
+
+
+## 2026-12-09 — P1.1-LARGE-DELTA-CADENCE-001 — WAITING_FOR_TEST
+
+- Base beta.260 6630a166d7e74663847a2bc1674034d566e6eb3d; CI 48148940493 success after retry (Opus download failure first attempt). User confirmed 23-08-56-478 log is a real game. Four local failures following LargeDeltaWindow: 814893ms reset queued6 oldest98319us; 1040353ms send failure 261230 B age100430us budget19569us discarded8; 1225945ms reset queued5 oldest81988us; 1680033ms send failure 394958 B age83866us budget36133us discarded9. At 1226.34s native interval has 7 large deltas, max100Mbps, blocked0/partial0; no repeated local recovery immediately after confirmed IDR. Interval summaries cannot identify individual AU pacing rates or prove a sole cause. P1.1 remains not accepted; improve existing early pacing target for eligible clean AUTO large deltas from 24ms to one measured fast source slot (16–20ms), reuse same target in rate floor and ceiling, retain budget margin and existing 100Mbps maximum. Example 1.5M wire bits: 62.5->~90Mbps, theoretical 24->16.67ms. More time for subsequent pictures; no guarantee for bursts exceeding available airtime. No new state, buffers, workers, queue capacity, recovery window or send deadlines; normal P, IDR, manual, slow/pressure, TCP/USB, FramePacer, FEC and bitrate unchanged. Risk: denser early UDP batches within prior cap; verify RTT, audio, loss, local drops and latency in same dynamic game 20+min; 30fps/USB smoke. Extracted C++ policy check PASS 22400 combinations and 3 regression assertions; full native/Gradle CI and device test pending. P1.2 not modified since repeated local recovery not reproduced; P2 and USB FramePacer optimization deferred. Revert this specific commit if regression, releases unchanged.
+
+
+## 2026-12-09 — LIVE-STREAM-TEST20-001 — WAITING_FOR_TEST
+
+- Base beta.261 d7ebacb02ade0800f1c40d39dac4e7dfa2d4a6dd; CI 48161820606 success, P1.1 hardware gate remains open. User explicitly requested a real-link 20-minute test to support this gate. Sender Diagnostics adds opt-in default-off test toggle; selected link/codec/quality retained, report forced for test only, normal launch untouched. Move existing GameStressView/SourceGameClock/SourceProbeProfile into common rather than duplicate, preserve original probe behavior, share existing test tone. Live scene uses repeating static/moving/fast/camera-cut cycle, no extra geometry; actual large AU occurrence depends on codec. Timer starts after receiver picture + scene frames, 4x180s AUTO/reference, normal manual, large manual, both, then 2x240s guarded IDR probe (request every 5s, not forced codec interval) and AUTO repeat; runtime pacing setter reuses existing native policy on TX owner only, no restart/queue/transport cap change. TCP/USB retains its transport policy, five baseline windows plus the same guarded IDR probe; no UDP tuning. Expanded bounded per-category TX attempts/failures/bytes/maxQueue/maxSend/maxBytes and scene FPS/gaps/thermal/battery/renderer/refresh, stage markers and TEST20 filename; no per-frame reporting or added normal-path worker. Automatic stop after 1200s or scene/thermal/startup error, partial report on interruption. No automatic application of winners. Native policy/plan tests added; full CI, old probe build and device checks pending; verify off mode, cancellation, timeout, report completion, USB and same game. Releases unchanged. Separate diagnostic task for P1.1 evidence, not acceptance or next optimization.
+
+
+## 2026-12-09 — P1.1-LARGE-DELTA-WAKE-001 — WAITING_FOR_TEST
+
+- Base beta.262 31e7666fad7a7484afd6f6cdae9b43092e715a58; CI 48164968483 success. Full TEST20 07-08-23-764: all six stages, 26 UdpSendFailure (25 large/1 normal), 34 LocalQueueReset, 21 UdpQueueDrop, 58 LargeDeltaWindow. At 5231ms 344859 B queued 86736us, remaining 33263us, 9 discarded; at 65247ms 382893 B queued 94233us, remaining 25766us. Both exceed ideal 100Mbps service even at two parity shards; no pacing-only guarantee. Existing finishBurst reanchors to actual wake per batch, potentially accumulating scheduler overshoot. For existing eligible clean fast AUTO large delta only, compensate scheduled wake lateness within half one actual batch interval; never advance cumulative scheduled debt or grant idle credit. No cap, batch size, queue, deadline, FEC, IDR, manual, slow/pressure, TCP/USB, audio, FramePacer or codec changes. Partial/blocked batches conservative. Local extracted C++ finishBurst test PASS 6432 deterministic cases; synthetic 100 batches with 80us wake overshoot 50240->42240us, not hardware measurement. Full CI and same TEST20 pending. P1.2 evidence reviewed: 45287ms producer reset, 45318ms worker discard, 45329ms queued IDR sent, 45348ms confirmed, 45580ms local request; 123217–125199ms repeated remote non-network IDR requests and large IDR monopolization. Separate recovery review after P1.1 acceptance per rule.md; no suppression of valid loss recovery. Risk: shorter inter-batch gap, bounded to half nominal gap; compare RTT/FEC/loss/audio/latency/drops. Revert specific commit if regression after approval; releases unchanged.
+
+
+## 2026-12-09 — P1.3-REMOTE-RECOVERY-KEY-PACING-001 — WAITING_FOR_TEST
+
+- Base beta.263 6c83a7d464c406f65a1d10fecb7f0a56cd25301e; CI 48229510682 completed success (native transport/FEC, Opus, retention, Kotlin unit tests and unified APK). User approved P1.3, P1.4, P1.5 sequentially. TEST20 beta.263 07-38-26-781: at reportTms 1103371 recoveryId=50, networkLoss=true, smooth=true/congested=false/pressureHold=false; 1103538 IDR 657093 B, send108755us, discontinuity=false. New episodes 51/52 (networkLoss=false) sent 657237 B in 109708/108940us, no decoder confirmation for these episodes; decoderOverload=1/2 in feedback, queue age111866us, Surface=0 in one interval. At 1105039 P195166 B age87703us budget32296us failed; episode53 recovered with 12883 B discontinuity key in5196us, confirmed at1105207. Distinct episodes are valid requests, not duplicates; do not suppress them. Existing remote episode guard already cancels matching confirmed/late requests, but pacing considered only local DISCONTINUITY. Extend existing episode state with request-seen bit until matching confirmation; reuse existing clean large recovery-IDR smoothing exemption for native UDP keys in that unconfirmed episode. No change to request cooldown/retry, wire flags, recovery IDs, bitrate, FEC, caps, deadlines, queues, threads, receiver, USB, normal P, explicit smooth mode, 30fps or hard pressure. If confirmation is lost, an open episode can remain eligible until next episode; existing retry behavior is unchanged. This is a targeted candidate, not proof of the sole cause or elimination of overload. Added regression test for episodes50/51/52, stale confirmation, feedback-only, restart, hard pressure, size/bitrate/FPS guards. New CI and hardware comparison pending. P1.4/P1.5 reviewed but not changed before P1.3 gate (rule.md): existing native pacing already uses remaining deadline and bounded wake compensation; the worst large delta can exceed physical 100Mbps service budget; avoid raising caps or dropping dependent pictures without verified recovery. Compare identical TEST20 and 30fps/USB smoke; measure remote episodes, IDR time, queue age, sender drops, RX loss, Surface pauses, audio, RTT. Revert this specific commit if regression, releases unchanged.
+
+
+## 2026-12-09 — P1.4-LARGE-DELTA-EXISTING-FAST-CAP-001 — WAITING_FOR_TEST
+
+- Base beta 6143732ccf6af607dcfb5d78937f34c3f0fa49f1; user requested actual fixes without expanding code, after P1.3. TEST20 beta.263: 25 large P deadline failures; t5056ms AU341840 B age88613us budget31386us. At 2/3 parity shards estimated wire pacing minimum 33.91/36.76ms at 100Mbps versus 28.26/30.63ms at 120Mbps, excluding scheduling/system overhead. Some bursts remain impossible even at 120Mbps. Change only the existing clean AUTO fast-cadence large delta cap to the already-existing global 120Mbps fast delta limit and remove the 16ms lower clamp when an eligible remaining-budget target is shorter. Actual rate remains size/deadline bounded. No extra production code, queue/window/deadline, bitrate, parity, packet batch, manual settings, pressure fallback, key, ordinary P, slow cadence, USB or protocol changes. Higher instantaneous burst density is a deliberate bounded beta experiment, not extra payload or a measured improvement. Regression assertions updated; CI/device checks pending. User requests continuing candidates rather than waiting for separate hardware gates; no PASS declared. Revert this specific commit if regression, releases unchanged.
+
+
+## 2026-12-09 — P1.5-KEY-STALE-PREFIX-001 — WAITING_FOR_TEST
+
+- Base P1.4 21c5d7ba4be55f569e0362b0644fc8b4accd1e6c; user requested direct fixes without new mechanisms. TEST20 beta.263 t1025058 producer reset queued8 oldest99940us while existing key pending; t1025069 IDR471966 B queued59440us send64894us; t1025078 dependent P300969 B age111125us budget8874us failed, discarded8. Reuse existing producer epoch reset when a fresh key is available and the oldest queued AU has exceeded the ordinary 60fps UDP queue age (33.33ms). Only fast native UDP at configured60fps; existing pending/in-flight key protection runs first. No discard of arbitrary dependent AU: discard old prefix as a whole before the new key; existing epoch discontinuity and key admission protect the new chain. In-flight old AU retains its existing bound. Preserve USB/TCP, explicit smooth mode, 30fps, ordinary key with fresh FIFO, FEC, buffers, workers, queue/deadline limits, bitrate and wire. A newer IDR can still fail, triggering existing recovery; this candidate may trade old pictures for shorter recovery and must be tested. Added regression tests for boundary, transport/FPS guards and FIFO clear/new chain. P1.3, P1.4, P1.5 candidates combined for device validation at user direction, independent commits for rollback; no physical PASS and no stable promotion. Same TEST20, compare all loss, queue age, IDR, max RX gap, FPS, audio/RTT and 30fps/USB smoke. Revert specific change if regression after approval.
+
+
+## 2026-12-09 — CUSTOM-RESOLUTION-FPS-PROFILES-001 — WAITING_FOR_TEST
+
+- Base beta 8d1e983e5d20bf91647f8778d5c94c59c2537686; CI 48234013693 success, P1.3–P1.5 device TEST20 pending. Separately requested settings-only task: reuse existing custom control registry for eight independent resolution/FPS pairs (720/1080/1440/native × 30/60). Stable enum-name/FPS preference keys; save raw requested values including AUTO, restore on selection, preserve standard presets and shared connection/audio enable/fit/diagnostic/app options. Reset only controls of current pair, not resolution/FPS; existing resolution-specific 6/10/14 Mbps defaults and FPS-dependent automatic policies retained, no new untested performance defaults. One-time migration: current custom pair or last remembered custom pair receives legacy shared settings, other pairs start from defaults. Keep old keys as compatibility mirrors/fallback migration inputs. No streaming/service/transport/receiver code changes, queues or protocol changes. Unit regression for all eight keys, reset isolation, axis exclusions, old FPS normalization. Actual APK/UI restart, profile switch/reset/preset, migration and CI checks pending. Verify 720p30 and 1080p60 different bitrate/pacer, return after process restart, reset one pair, confirm other pair and fixed presets unchanged. Rollback by reverting this single commit; stable channel unchanged.
+
+
+## 2026-12-09 — AUTO-DELTA-ONLY-001 — WAITING_FOR_TEST
+
+- Base beta b3ab6ff354e691b382e383e89dee431ff71741e9; CI 48235678679 success. TEST20 beta.266 combined P1.3–P1.5 result: Surface mean 59.79 FPS, sender drops 301 versus 508, large delta failures 13 versus 25; AUTO stages 5/6 no large-delta failures, manual large stages 3/4 worse in this run. User requests removal of both manual P-frame pacing controls from all custom profiles. Remove UI bindings and START overrides; NativeVideo.open uses its existing AUTO defaults (0/0). Old shared/scoped manual values are ignored, not migrated into any active control; no unrelated profile data erased. Keep diagnostic-only LiveStreamTestPlan and native setDeltaPacing (used by TEST20); existing rate/reference tests remain. No change to native pacing algorithms, queue limits, deadlines, bitrate, packet count, or USB transport. Profile key test now uses an active audio setting instead of removed delta slider. New CI, UI upgrade with old manual values, regular AUTO log and TEST20 stage checks pending; revert specific commit if needed. No stable promotion.
+
+
+## 2026-12-09 — USB-PACER-AUTO15-001 — WAITING_FOR_TEST
+
+- Base fcd2daf9190dabeb6f1b8cab3108ebe08e096b32; user requests ADB USB automatic Frame Pacer wait 15ms instead of 17ms. Extend existing FramePacer.resolveWaitMs with USB session flag; actual receiver uses sessionUsb, sender AUTO slider uses isUsb, report identifies USB 14/15ms policy. Replace only 17ms default in USB; keep existing 14ms special 60fps low-latency non-balanced policy, manual 1–30ms overrides and all Wi-Fi/TCP-over-LAN defaults. No protocol change, no extra buffers/workers, no pacing algorithm/deadline modification. Same requested AUTO value 0 transmitted, no profile overwrite. Regression matrix tests USB/LAN × cadence × direct/balanced × valid/invalid caps. CI and ADB USB playback log with pacerCapMs=15 plus unchanged Wi-Fi pacerCapMs=17 pending. Previous receiver versions retain their old defaults; update unified APK on both devices. Revert this specific commit if regression; stable channel unchanged.
+
+
+## 2026-12-09 — AUTO-ENCODER-RATES-ONLY-001 — WAITING_FOR_TEST
+
+- Base beta 73884de0d5453d73bcd436dd367f3eb6f09d36a2; CI 48240071908 completed success. User requests removal of Encoder FPS CAP and Operating Rate controls. Remove their UI bindings, preference migration to manual rate and START extras; remove manual override branches from encoder configuration, retain existing negotiated VideoMode CAP/source operating-rate policy and capability fallback, keep report fields as 0 for compatibility. No new defaults, no new code paths. Previously saved overrides are ignored in every profile, other settings retained. Update profile-isolation test to an active setting. Existing pure rate helpers retained pending full dependency cleanup; not used by normal stream. Verify upgraded profiles, 1080p60 baseline CAP70/rate90 on tested configuration, 30fps/source-specific cases, ADB USB and Wi-Fi, CI. Stable unchanged; revert specific commit if needed.
+
+
+## 2026-12-09 — P0-BURST-KEY-PREFIX-001 / P1-CONFIRMED-EPISODE-REVIEW — WAITING_FOR_TEST
+
+- Base 3b3f3f782538b7b089ee4cb1e378ea7719788d6e; user approved P0 large-P series and P1 repeated recovery review together with automatic encoder controls. Full beta.267 TEST20 on TCL Realtek: at reportTms 405164 large IDR 496931 B, queue 56205us, send70486us, next P172050 B age119398us/remaining601us failed; t485183 IDR570947 B, queue52117us, send113074us, next P274704 B age150819us dropped. These examples occurred during diagnostic manual large pacing, which is no longer available to regular users; automatic t965100 large P406930 B starts a burst, t965332 P191180 B age103779us/budget16220us fails without intervening key. P0 targeted candidate: reuse P1.5 stale-prefix replacement at one source period (16.67ms) instead of two only when a ready large key (>=64KiB) arrives during existing recovery window in native fast configured60fps. Existing pending/in-flight key guard remains first; reset complete queued prefix only at independent key, preserve successors, no new queue/worker/window/rate or protocol changes. Cannot interrupt in-flight AU; may trade queued frames for earlier key, could increase discontinuities. Actual head age at key admission not recorded; benefit is a hypothesis, not proof; pure P-only series remains unresolved. Test boundaries and transport/FPS guards. P1 review: 5 remote requests for 5 distinct episodes, 45 confirmations, no request for same episode after confirmation; t665306 episode31 confirmed, t665326 new P failure, t665407 episode32 requested; legitimate recovery. Add regression for exact episode sequence; no new cooldown or suppression, existing local recovery unchanged. Both candidates require CI and same-device TEST20; compare AUTO stages independently, sender drops, queue age, key send time, recovery episode counts, RX gaps, audio, RTT and smoke 30fps/USB. No stable promotion; revert P0 commit if regression after approval.
+
+
+## BETA268-P0-P1 — WAITING_FOR_TEST (09.12.2026)
+
+- Согласованный пакет P0/P1.1–P1.4 в beta: исправление последовательных IDR, дедлайн и pacing больших AU, проверка качества TEST20. См. BETA268-P0-P1 в changelog. Не считать завершение теста PASS; CI и физическая приёмка отдельно. Стабильный канал не изменять.
+
+
+## LARGE-DELTA-DRAIN-001 — WAITING_FOR_TEST (09.12.2026)
+
+- User-approved local UDP60 correction after beta.269 gaming log: bounded drain of original LargeDeltaWindow FIFO prefix after timer expiry, without renewing timer or increasing physical capacity/per-AU deadlines. See changelog. CI and matched gaming validation required; do not promote stable or start unrelated optimization on this evidence alone.
+
+
+## LARGE-DELTA-DRAIN-001 — FAIL / REVERT (09.12.2026)
+
+- User approved rollback of beta.270 admission extension to exact beta.269 source/test blobs; see LARGE-DELTA-DRAIN-001-REVERT. Preserve previous improvements. New beta build pending verification. Use beta.269 as preferred Wi-Fi gaming reference; no additional tuning or stable-channel promotion without explicit approval and relevant evidence.
+
+
+## LARGE-DELTA-WINDOW-WAKE-002 — WAITING_FOR_TEST (09.12.2026)
+
+- User approved only optimization inside existing 180ms LargeDeltaWindow. Reuse bounded wake compensation for backlogged clean AUTO ordinary P during original window; native rate/pressure guards and all admission/deadline limits preserved. See changelog for log evidence and uncertainty. Compare local recoveries per minute, queue age, pressure, losses and FPS with beta.269/271 before further work. New CI and hardware check pending; do not promote stable.
+
+## LARGE-DELTA-WINDOW-EARLY-WAKE-003 — WAITING_FOR_TEST (09.12.2026)
+
+- User-approved P0 continuation of LARGE-DELTA-WINDOW-WAKE-002 after beta.272 gaming log. Remove only the one-source-period queue-age prerequisite for the existing wake correction of ordinary clean AUTO P frames inside the immutable original 180ms window. No post-expiry admission/drain extension; all native guards, actual-wait requirement, rate ceilings, per-AU deadlines, FIFO capacity and recovery policy unchanged. No new worker, allocation or protocol. Hypothesis: avoid accumulating scheduling debt before the queue reaches one frame period. Per-batch overshoot and improvement not yet proven. Compare beta.269/272 and candidate with matched gaming/TEST20, local resets per minute, queue age, sender drops, receiver losses, RTT, audio and CPU; 30fps/USB smoke. CI and physical acceptance pending; stable channel unchanged. See changelog.
+
+## LARGE-DELTA-WINDOW-EARLY-WAKE-003-REVERT — WAITING_FOR_TEST (09.12.2026)
+
+- User approved exact rollback of beta.273 early-wake threshold and associated regression test to beta.272 blobs, preserving all other code and history. TEST20 beta.273 completed, quality FAIL; CI passed. Different workloads prevent attributing failure to this single change. No further encoder modifications until rollback CI and matched device test; P1 read-only encoder analysis is explicitly approved. No stable promotion.
+
+## BENCHMARK-UI-REMOVE-001 — WAITING_FOR_TEST (09.12.2026)
+
+- По запросу пользователя убрать запуск встроенного бенчмарка из настроек диагностики, удалить старое preference и ветку запуска из MainActivity. Обычная трансляция и сохранение логов неизменны. Внутренние диагностические классы и отдельный codec-probe не удаляются этой локальной UI-правкой. CI и проверка запуска pending. Отдельная задача AUTO-FPS после проверки; stable не изменять.
+
+
+## AUTO-FPS-30-60-001 — WAITING_FOR_TEST (09.12.2026)
+
+- User-approved separate preset first in list: 1080p CBR10, existing FIT, auto presentation 30/60 using existing FramePacer and optional compatible START field. Preserve encoder60 ceiling and all fixed presets/transport limits. CI, launch after benchmark removal, physical matched game 60→30→60, 40→30, logs and fixed profile Wi-Fi/USB smoke needed; no guarantee this fixes sender stalls. No stable promotion or next optimization until acceptance. See changelog.
+
+
+## AUTO-FPS-30-60-001 — FAIL / REVERT (09.12.2026)
+
+- User approved removing Auto completely. Restore pre-Auto fixed modes, clear obsolete selection preference at save; preserve benchmark removal and custom profiles. CI and matched device validation pending. See AUTO-FPS-30-60-001-REVERT in changelog.
+
+## FIXED-1080P30 — baseline pending (09.12.2026)
+
+- Scope: existing custom 1080p / 30 FPS / CBR 10 Mbps with FIT as before, default tuning, Wi-Fi first. Accepted fixed 1080p60 behavior frozen; do not alter 60 path. Collect actual negotiated30 log after rollback CI and smoke, compare to prior Auto output only with the different pipeline explicitly noted. Then evaluate P0 unwanted output skips; P1 encoder source/output cadence; P2 FramePacer 33.33ms; P3 VSync; P4 normal P and P5 large P/IDR only if evidence; P6 latency and acceptance. One change at a time, no new queues/threads, no pacing-rate increase or 180ms-window expansion; no subsequent step until current test accepted. Other resolution/FPS profiles and stable channel untouched.
+
+
+## 2026-12-09 — FIXED-FPS-BUDGET-PROFILES-001 — WAITING_FOR_TEST
+
+- User approved separation of fixed 30/60 FPS internal tuning before any 1080p30 optimization. Base beta.277 `1192bb8310fc78a8272aa6e2a7f66c5b20b28cce`, CI [48276729158](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48276729158) success. Baseline 30fps log 2026-12-09_13-16-52-255: 263 samples, Surface 29.59fps overall, capture-to-Surface estimate 54.8ms, RTT 6.81ms, zero reported frame loss/sender drops/queue overflow, max interval TX queue 94.92ms, TX duration 106.59ms. Physical display timing unavailable (Realtek callback coverage insufficient).
+- Existing custom preference profiles already cover 8 resolution/FPS pairs; preserve them, no UI changes. Extend existing PipelineBudget with independent immutable budget entries for negotiated short-edge 720/1080/1440/other x 30/60, selected once via forStream on both sender and receiver only for non-USB native UDP. Keep original formulas/defaults, queue limits, deadlines, guard logic, native pacing rates, 180ms window and 8 slots, and original budget selection for TCP, ADB USB, native_smooth and legacy. Other geometry is a negotiated-size fallback, not an independent requested Native UI preset if its dimensions match an explicit size. No wire or JNI change.
+- First isolation step only: native pacing, FramePacer algorithm and encoder policy untouched; complete isolation of those parameters is a separate step, gated by acceptance of this behavior-preserving refactor. Existing shared invariants remain shared. Matrix regression checks historical values and native/TCP budgets and pacing for all size/FPS/transport/USB/cap combinations. New CI, matched fixed30/fixed60 logs and USB smoke pending. Do not tune any numerical parameter or promote stable until baseline is accepted; revert this commit if regression after approval.
+
+
+## 2026-12-09 — FIXED-FPS-BUDGET-PROFILES-001-REVERT — WAITING_FOR_TEST
+
+- User explicitly requests abandoning the additional internal budget profile isolation and restoring beta.277 behavior, then optimizing fixed 30fps locally in the existing mechanisms. Base beta.278 cff61a09b8ecb2aa11178c05acbdd51a8a28ba9d; CI [48281861065](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48281861065) completed success (native transport/FEC, Opus, Kotlin tests, unified APK). Device acceptance not passed: Wi-Fi30 log 13-35-10-662 reported drops and recovery; Wi-Fi60 log 13-38-19-867 reported decoder overload/recovery; USB60 log 13-40-52-547 short smoke showed no video loss or queue overflow. These are not matched A/B workloads; a causal regression from the refactor is not established. Rollback is user-directed, not proof of cause.
+- Restore exact four Kotlin source/test blobs from beta.277 1192bb8310fc78a8272aa6e2a7f66c5b20b28cce: PipelineBudget.kt, PipelineModernizationTest.kt, StreamService.kt, Playback.kt. Preserve all earlier features, eight existing custom preference profiles, native transport, dependencies, UI, codec, audio, fixed60 policies, USB, 180ms window and queue sizes. Preserve history and existing documentation; no force push, no stable promotion. No 30fps tuning in rollback commit.
+- Next: verify rollback CI and matched device logs, then optimize only the negotiated 1080p30 / 10 Mbps / native UDP Wi-Fi path using existing mechanisms and explicit FPS/transport/geometry guards where necessary. No parallel pipeline, no new internal profile framework; keep CAP30/Operating Rate45 initially, no rate/queue/window increase. Check fixed60 and USB regressions after each common-code change. One logical step per commit; physical acceptance before next tuning step. Glass-to-glass NOT_MEASURED.
+
+
+## 2026-12-09 — FIXED-FPS-TWO-POLICIES-001 — WAITING_FOR_TEST
+
+- User explicitly approved separation by negotiated 30/60 FPS only, superseding the rejection of size/FPS internal profiles; base beta.279 `f753cdc322d3fe531275bc91eac984d53c2297ed`, CI run 48284668870 success. Device acceptance of rollback not available. Behavior-preserving structural change, not a 30 FPS optimization or proof of hardware equivalence.
+- Two immutable Kotlin entries, independent of resolution: encoder cap/operating rate/QP, queue/time budgets, FramePacer tuning/defaults, decoder input limits and UDP IDR retry timing. Native engine selects UDP pacing/initial recovery timing from negotiated FPS via bundled JNI; Wire v6 and measured cadence unchanged. Shared hard safety bounds, vendor capability checks, parity, packetization, reliable TCP algorithms, audio, UI, stored custom preferences and stable channel unchanged. No new worker, queue or timer. No value/capacity increase. Existing algorithms not duplicated; changing shared algorithms or bounds still requires both modes to be tested.
+- Added baseline matrix tests for FPS/queue/pacing/codec policies and both native entries. CI and matched Wi-Fi 1080p30/10, 1080p60/10, USB 60/30 and 720p30 smoke pending. Glass-to-glass NOT_MEASURED. No numerical tuning or stable promotion before hardware acceptance. Rollback: revert this commit, no history rewrite.
+
+
+## 2026-12-09 — FIXED-FPS-TWO-POLICIES-001-REVERT — WAITING_FOR_TEST
+
+- beta.280 `0820a3f4875235cff166d16cb052578e9a5682bb` CI run 48329577996 success, device acceptance FAIL (user reports freezes in Wi-Fi 1080p60 AVC 10 Mbps FIT-ON; log 2026-12-09_20-09-35-224). Example: LargeDeltaWindow 745071 bytes at sender t18.486s, TX 64.84ms and queue 61.87ms, TV release-call P99 137.97ms; separate source PTS gap 257.27ms with no RX loss. Realtek callback coverage insufficient for panel timing. No matched beta.279 device A/B; regression cause not proven.
+- Checked beta.279 `f753cdc322d3fe531275bc91eac984d53c2297ed` against beta.280: exactly one structural commit, nominal 30/60 policies unchanged. Operating rate 90 requested / 60 configured on Qualcomm AVC 1080p60 120Hz is the pre-existing W05-SOURCE-RATE-001 path in both versions, not a new numerical change. Do not force 90 based on this log alone.
+- User-approved restoration of previous behavior: restore the entire beta.279 code/test tree exactly, retain accumulated documentation/history and append this record. Remove only the new two-policy refactor and its tests; restore original JNI and native code, no additional tuning, queue/pacing/window increases, UI, dependency, USB algorithm, or stable-channel changes. No force push. CI for rollback and matched Wi-Fi 1080p60/10, 1080p30/10, USB smoke, device timing acceptance pending. Glass-to-glass NOT_MEASURED. Stop further tuning until rollback verified.
+
+
+## 2026-12-09 — FIXED-FPS-TWO-POLICIES-001-RESTORE — WAITING_FOR_TEST
+
+- User explicitly approves restoring the exact beta.280 fixed-30/60 policy separation following the beta.281 60Hz comparison. Base beta.281 `2e6079c6dfc4b0b980b87c0ecae4ef4092f2c7a6`, CI [48360805104](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48360805104) completed success. Wi-Fi 1080p60 AVC CBR10 FIT-ON, Xiaomi 2510DPC44G Android17 / TCL Android12, log 2026-12-09_20-39-07-094: 232.57s, 230 samples with no missing reports; 59.51 Surface FPS, 43.82ms estimated capture-to-Surface, RTT6.53ms, six sender drops, zero RX frame loss/send errors/decoder queue overflow, one local queue reset at sender 22.506s, normal TV stop. User reports minimizing game at end (orientation resize at 231.519s). Physical display cadence/glass-to-glass NOT_MEASURED. Earlier beta.281 120Hz log had CAP60/rate60 rather than CAP70/rate90 at 60Hz. Different workloads and short duration limit causal inference; 120Hz and reconnect issues remain unverified. This is approval to retest the refactor, not universal hardware PASS.
+- Verified current beta is exactly one rollback commit after beta.280 `0820a3f4875235cff166d16cb052578e9a5682bb`. Restore all beta.280 source/test blobs byte-for-byte, preserve latest changelog and roadmap with this appended record, keep all dependencies, UI, wire protocol, shared algorithms, numerical tuning, queue sizes, 180ms window and workers unchanged. No new code beyond reapplying the previously tested refactor; no stable promotion or history rewrite. Original beta.280 CI 48329577996 success. New CI pending.
+- Gate: install the new beta on both endpoints; repeat Wi-Fi 1080p60 AVC10 at fixed system 60Hz, same game/settings, compare with beta.281 including startup/stop/reconnect and local recovery. Also validate Wi-Fi 1080p30/10, USB 60/30 and 720p30 smoke before tuning. No 30fps optimization until 60fps regression gate and applicable checks pass. Rollback by reverting this restoration commit if regression, preserving history.
+
+
+## 2026-12-10 — ABOUT-UPDATE-UI-001 — WAITING_FOR_TEST
+
+- Base beta `295750abb74cbc3744e67e40f83f06a4af0efe6b`, CI 48365491570 completed success. User requests SCM-style About dialog and inline update capsule, preserving UDP-RDP colors. Shared existing Updater now owns one dialog for sender/receiver; remove separate update shortcuts, retain beta switch, version, contacts, existing release selection, APK size/package/version/signature checks and permission flow. Use SCM enter/exit animation timings, existing green/gray palette, optional API31+ system blur, scrollable content and DPAD focus. Preserve cancellation; no new dependencies or permanent workers; no streaming, codec, Wi-Fi, ADB USB, 30/60 or stable-channel changes.
+- New CI and device UI/update tests pending; verify open/close/back, landscape, TV DPAD, beta switch, no-update, download/cancel/reopen/install and permission flow, Wi-Fi/USB smoke. Revert ABOUT-UPDATE-UI-001 if regression. Previous transport acceptance remains open.
+
+
+## 2026-12-10 — ABOUT-UPDATE-UI-001-FIX1 — WAITING_FOR_TEST
+
+- Base `2f400b28ab8507761d33441126b8a9ec9f757466`: CI [48499246188](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48499246188) FAIL at :common:compileReleaseKotlin, Updater.kt:133 unresolved ScrollView.LayoutParams. Native FEC/transport, Opus and retention tests passed; unified APK and Kotlin tests not confirmed.
+- Fix only the layout parameter type to FrameLayout.LayoutParams (ScrollView inherits FrameLayout). No behavior, palette, animation, updater policy, streaming or dependency changes. Repeat existing CI and device checks; new CI pending. No stable promotion.
+
+
+## 2026-12-10 — ABOUT-COMPACT-002 — WAITING_FOR_TEST
+
+- Base beta `47a27fab03fc11ff7f3a210c8016d90530ff469e`, CI [48500098941](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48500098941) completed success; user screenshot beta.284 confirms dialog renders on phone. User requests compact About: remove author, description, beta explanation and Close button; retain outside tap and Back dismissal. Use three monochrome vector shortcuts in one row (4PDA stylized 4, GitHub, Telegram), reuse Ui.iconButton including accessibility descriptions and TV focus state; focus update capsule initially. Slightly reduce icon size and spacing; existing green/gray colors, window animation, blur, beta selection, update and cancellation logic unchanged. No dependencies or transport edits.
+- New CI pending; verify phone and TV compact layout, landscape scroll, DPAD navigation, all three links and Back/outside dismissal; prior updater/transport device checks remain open. No stable promotion.
+
+
+## 2026-12-10 — ABOUT-NO-CANCEL-003 — WAITING_FOR_TEST
+
+- Base beta `6df210fa2ae97d159b3ddbcf4fe7954a02fdb5a7`, CI [48511536063](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48511536063) completed success. User requests removing the visible Cancel download button. Delete its view, refresh/dismiss bindings and now-unused local button factory; preserve progress capsule and dialog size, outside tap/Back dismissal and existing download/install policy. While the Activity remains alive, dismissing About does not cancel download; reopening restores current progress. Retain existing lifecycle cancellation in destroy(), APK validation and partial-file cleanup. No dependencies, palette, animation, transport, or stable-channel changes.
+- New CI pending; device test: start download, confirm no extra button or resize, dismiss/reopen About, verify progress and explicit Install state, plus existing error and lifecycle cleanup checks. Previous device acceptance remains open.
+
+## 2026-12-10 — USB-PACER-DEFAULT-012 — WAITING_FOR_TEST
+
+- User-approved local default change after beta.285 USB 1080p60 AVC CBR10 FIT-ON session on Xiaomi 2510DPC44G / TCL Android12, log 2026-12-10_20-37-24-618: 2963.84s, manual cap 12ms, 56.22 Surface FPS and 56.21 sender FPS, estimated capture-to-Surface 29.87ms, RTT 2.89ms, zero reported frame loss, sender drops, queue overflow or send errors, normal TV stop. This is evidence for the manual 12ms setting, not acceptance of every profile; physical glass-to-glass NOT_MEASURED.
+- Base beta `80c11d79f1f4721e85ca64f2ff084cb998898855`; CI [48517017633](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48517017633) failed during Android native configuration because the Opus 1.5.2 archive download failed; host native/Opus/retention steps succeeded. No dependency or CI changes here.
+- Set existing auto USB cap to 12ms in both FPS policies and fallback; USB takes precedence over gaming 60fps default. Explicit valid 1–30ms overrides still win. Wi-Fi default 17ms and gaming 60fps 14ms unchanged. Update FramePacerTest and FixedFpsPolicyTest assertions; no changes to pacing algorithm, wire, queue capacity, workers, UI, stable branch or audio. New CI pending.
+- Acceptance: same APK on both devices, reset manual Frame Pacer to Auto (0), confirm pacerCapMs=12 over USB at 60/30 FPS and unchanged Wi-Fi caps; repeat matched game, stop/reconnect, compare logs. 30fps and other hardware acceptance remains open. Revert this single commit if regression. No stable promotion.
+
+
+## 2026-12-14 — P0-ENCODER-PROFILE-CONTROLS-001 — WAITING_FOR_TEST
+
+- User requests restoring Encoder FPS CAP and Operating Rate for experiments, isolated by the existing eight custom resolution/FPS profiles. Base beta.287 `01ffe5ba5fcd50ea0a6b5791c7ea2320d71b8417`, CI [48617416973](https://github.com/josywtf-gif/UDP-RDP/actions/runs/48617416973) success. Matched APK and initial 60 Hz log 08-10-36-753: 100.02s, 48.19 Surface FPS, 103.39ms mean estimated capture-to-Surface, three source recovery attempts, max interval estimate 646.52ms. Cause not proven.
+- Restore previous START overrides and capability/fallback integration; reuse existing tuningSlider and scoped profile persistence/reset, new versioned setting IDs ignore old removed overrides. Fixed numeric custom defaults from FixedFpsPolicy: 30 FPS CAP31/rate45, 60 FPS CAP70/rate90, range negotiated FPS to 120 with one-unit step; standard presets retain existing AUTO path. Custom fixed defaults deliberately replace source-refresh-specific AUTO values (e.g. Qualcomm at 120 Hz) and capability rejection can still fall back. Report requested and effective values. No queue, pacing, SourceRecovery, transport, dependency or stable-channel changes.
+- Regression tests cover defaults, valid ranges, independent keys/reset and preset exclusion. New CI and hardware tests pending. Verify each custom pair, per-setting and whole-profile reset, restart persistence, standard preset AUTO, and logs with manual CAP60/rate90 then rate60 only if appropriate. USB and 30 FPS smoke before acceptance; no P1 tuning yet. Revert this specific commit if regression; physical glass-to-glass NOT_MEASURED.
+
+
+## 2026-12-14 — BITRATE-PROFILE-DEFAULTS-001 — WAITING_FOR_TEST
+
+- User-approved local default change; base beta `2c63e08ed3576f510408d49ec450c9a0eb95d3d4`, CI run 49303949002 completed success. Existing per-resolution/FPS custom preference keys retained. Defaults in Mbps: HD 4/6, FHD 7/10, QHD and native 12/18 (30/60 FPS). Native follows the existing QHD fallback policy; standard Speed and Balance remain 6/10, Quality becomes 12. New version of existing preset migration upgrades only matching non-custom legacy presets, including native30 at 14; stored custom values are never overwritten. New/reset custom profiles use the FPS-aware policy, not automatic adaptation.
+- Reuse StreamQualityPreset and existing slider/reset/profile mechanisms; no encoder CAP/rate, codec, transport, pacing, queues, workers, dependencies or stable-channel changes. Update preset tests and README. New CI, APK and device/log comparison pending; verify all eight profile defaults, isolated resets and persistence, old standard Quality migration, unchanged custom overrides, Wi-Fi/USB smoke and QHD60 stability. No claim of performance improvement or physical acceptance. Rollback by reverting BITRATE-PROFILE-DEFAULTS-001. Previous transport and UI acceptance remains open.
+
+## 2026-12-15 — USB60-INPUT-CONFIRM-P0 — WAITING_FOR_TEST
+
+- Explicitly authorized local P0 after beta.290 log: reuse decoder recovery gate to confirm USB60 only after successful current-epoch key submission, not RX queue admission. Preserve UDP acknowledgements, USB30, legacy, existing request timing, queues, codec, pacing, bitrate, and diagnostics. See changelog for baseline and limits.
+- CI and identical-device USB60 A/B test pending; check visible corruption/recovery, FPS, overload/flush/IDR and latency, USB30 and Wi-Fi60 smoke. This change does not establish the cause of all visual corruption. Revert the single P0 commit if regression; P1/P2 blocked on acceptance.
+
+## 2026-12-15 — USB-VIDEO-EOF-001 — WAITING_FOR_TEST
+
+- User-authorized USB correctness fix, not tuning: preserve buffered video bytes after peer CLSE until input EOF, reject obsolete channel writes, serialize local socket publication with existing disconnect lock. Keep all existing settings, buffers, diagnostics, Wi-Fi, audio/control and protocol unchanged. See changelog; base P0 CI PASS, hardware acceptance pending.
+- Regression tests and new CI pending; repeat USB60/30 game, stop/reconnect, Wi-Fi smoke, compare existing logs. No claim that EOF handling caused the prior visual corruption. Single-commit revert if regression; no P1/P2 optimization yet.
+
+## 2026-12-15 — CLEAN-TEST20-001 — WAITING_FOR_TEST
+
+- First bounded cleanup after initial project-wide audit: remove orphaned, unexported TEST20 Activity and unreachable test-only code in production sender/report/plan; retain standard session logs and isolated codec-probe scene/tools. Net 340 source/test lines removed. Base beta.292 CI PASS; hardware acceptance still open. Adapter comparison 80/82 unchanged; two pre-existing obsolete UI anchors block separate probe generation. See changelog.
+- New release CI and normal Wi-Fi/USB smoke pending. Follow-up separately: repair existing probe UI anchors; TCP partial AU age enforcement; updater permission return; lifecycle ownership; prove legacy/diagnostic-only code reachability before removal. No transport/codec/pacing tuning until accepted. Single-commit revert if regression.
+
+## 2026-12-15 — TCP-PARTIAL-DEADLINE-P1 — WAITING_FOR_TEST
+
+- Base beta.293 CI PASS; user-authorized correctness follow-up. Enforce the existing 150 ms partial TCP AU deadline even when late bytes are readable, using the existing reset/loss feedback. USB and optional Wi-Fi TCP only, 30/60 FPS; no UDP, encoder, pacing, queue, protocol or UI changes. Eight regression scenarios plus recovery on a fresh socket; see changelog.
+- Candidate CI and device comparison pending. Prior USB fixes and cleanup still require hardware acceptance; no subsequent media tuning before PASS. Single-commit revert if regression.
+
+
+## 2026-12-15 — LTR-PROBE-001 — WAITING_FOR_TEST
+
+- Target LTR-first for compatible codecs, remove routine IDRs only after proving correct recovery and no quality degradation; IDR mandatory at startup, flush/recreation, reconnect, configuration change or absent/invalid reference. First isolated probe: actual mark/use metadata, intact vs omitted-frame pixel comparison, smartphone/TV decode. Then generation-scoped acknowledged reference identity, integrate existing recovery and feedback, preserve fallback; no incompatible protocol change without approval. Both Wi-Fi and USB, no extra software queues/workers. Prior beta.294 device gate remains open; no production LTR enabled yet.
+
+
+## 2026-12-15 — LTR-PROBE-001-PHONE — FAIL (recovery)
+
+- Qualcomm LTR parameter acceptance and reference syntax observed, but gap-decoded pixel hashes did not match intact samples. Do not enable LTR or remove routine IDRs. User prefers normal APK testing; no additional standalone probe task requested. See changelog.
+
+## 2026-12-15 — RECOVERY-OUTPUT-CONFIRM-001 — WAITING_FOR_TEST
+
+- Direct normal APK correctness prerequisite: match existing recovery key identity to actual decoder output before UDP recovery acknowledgement, preserving watchdog input-progress and all existing transport, codec and FPS policies. IDR remains active; no LTR runtime activation. CI, Wi-Fi60/30 and USB60/30 matched gameplay, recovery and stop/reconnect comparison pending. No new protocol, settings or diagnostics. Revert this specific commit if regression; later LTR work requires verified recovery and agreed compatible feedback design.
+
+
+## 2026-12-15 — LOOPBACK-LOCAL-001 — WAITING_FOR_TEST
+
+- User-approved separate normal-APK local video mode: 127.0.0.1:50007, existing RTP/RS-FEC and Playback, headless PRIVATE ImageReader, direct recovery feedback, shared-clock estimate, ordinary LOOPBACK report. Manual one-shot P-AU loss from notification after FEC; no packet impairment, audio echo, remote control protocol or physical-TV simulation. No LTR activation. UI third connection card, existing Wi-Fi/USB profiles unchanged.
+- Accept only after candidate CI and smartphone 1080p60 CBR10 game in background, clean start/stop/restart and rotation, deliberate P-loss recovery with normal log and receiver output progress, 30 FPS smoke, unchanged Wi-Fi/USB smoke on real devices. Compare combined load separately. Preserve prior recovery gate; revert LOOPBACK-LOCAL-001 if regression. LTR and browser are separate future decisions.
+
+
+## 2026-12-15 — LTR-LOCAL-001 — WAITING_FOR_TEST
+
+- Local-only AVC Qualcomm LTR-first experiment in regular APK (manual P-AU loss after FEC), based on beta.297 local hardware functional log and CI success; previous physical USB/Wi-Fi gates remain open. One slot, confirmed decoded IDR/LTR mark, strict explicit reference syntax and bounded 120ms attempt, then unchanged IDR fallback. Alternate use value 1 is experimental. Keep periodic IDR, HEVC, real gaps and external transports unchanged. No wire change. Compare normal LOOPBACK logs with 78/275ms IDR baseline, require actual LTR reference and matching output, no false success on fallback; pixel integrity and real devices remain mandatory before expanding. Candidate CI pending, single-commit revert if regression.
+
+
+## 2026-12-15 — LTR-LOCAL-001-PHONE / LTR-REMOTE-001 — PARTIAL PASS / BLOCKED
+
+- beta.298 `4115182b363ff2f09a530c33a53d2081d0922ce8`, CI 49550359611 PASS. Two manual post-FEC P-AU omissions recovered with explicit sole L0 slot zero and matching decoder output in 51/47ms, versus beta.297 IDR 78/275ms; no fallback in those two events. Local output evidence only, pixelIntegrity=NOT_MEASURED, prior pixel comparison FAIL. See changelog. No real network, TV panel or USB evidence.
+- Remote integration cannot be a flag flip: current experiment shares one state object and inspects the intentionally dropped AU, unavailable in actual network loss. First close the pixel-integrity gate with a matched intact/gap decode of the same AVC stream and use value 1. Then reuse existing recovery/control architecture with explicit negotiated capability, acknowledged anchor and generation/episode identity, conservative missing-AU handling and unchanged IDR fallback. No new transport, parallel recovery path, queues, workers, tuning or periodic IDR removal. Wi-Fi first; USB only after Wi-Fi acceptance, reconnect/flush always IDR. Older peers remain IDR-only. Production behavior and stable channel unchanged; no claim of completed remote integration.
+
+## 2026-12-15 — LTR-REMOTE-001 — WAITING_FOR_TEST
+
+- Explicit user authorization for an experimental external Wi-Fi/ADB USB candidate now; prior pixel gate remains open, not PASS. Reuse local one-slot AVC proof, opt-in capability/START and generation/decoder-epoch scoped request and ACK. Scope 1080p60 Qualcomm AVC only; exact one-AU in-stream gap or one-shot receiver-side omission, 120ms fallback, keep routine IDR and reconnect/flush IDR. CI and TV tests pending. No stable publication. Compare visible pixels and existing logs, Wi-Fi then ADB USB; revert on regression.
+
+
+## 2026-12-15 — START-TRACE-001 — WAITING_FOR_TEST
+
+- beta.299 Samsung S20+ startup FAIL (Wi-Fi and user-reported USB); 720p IDR-only also fails. No proven root cause. One bounded observation step on existing START/videoDiag, no admission/pacing/codec changes. See changelog. CI, both APKs, Wi-Fi 720p60 AVC audio off then 1080p60 and USB, ordinary TXT to locate first missing stage, TV smoke. No next optimization before startup evidence. USB LTR ACK relay issue separately tracked.
+
+
+## 2026-12-15 — LAN-ROUTE-THREAD-001 — WAITING_FOR_TEST
+
+- START-TRACE-001 diagnostic PASS on beta.300, CI PASS. Samsung Wi-Fi startup rejected specifically by UI LAN route recheck. Move peer-route validation and periodic watchdog to existing network worker, retain full route proof and current-socket guard; no policy bypass or USB/media changes. Cause at rejecting branch proven, underlying Android exception hypothesized. Candidate CI and Samsung/TV smoke pending; separate USB issue remains open. See changelog.
+
+
+## 2026-12-15 — LTR-USB-ACK-001 — WAITING_FOR_TEST
+
+- User-approved staged LTR-first migration. beta.301 CI PASS, Samsung START admission now works; TV/USB and network LTR still unverified. Correct confirmed USB control relay omission of ltrAck, only existing sender endpoint, no peer redirection. Preserve other control behavior, Wi-Fi, media and periodic IDR. Two regression tests, CI and TV smoke/controlled omission pending. Follow-up gates: real LTR recovery and pixel integrity, confirmed renewable anchor, conditional removal of routine IDR for supported profiles. See changelog. Stable unchanged.
+
+
+## 2026-12-15 — GOP-ON-DEMAND-001 — WAITING_FOR_TEST
+
+- beta.302 USB ACK CI PASS, hardware gate still open. Explicit user-approved opt-in infinite GOP experiment via existing custom interval setting for Wi-Fi and ADB USB, -1f, 10s session fallback on configuration failure or existing startup no-picture retry. Existing recovery, periodic defaults, one-slot LTR restrictions and stable channel unchanged. No renewable-anchor claim. CI and matched TV tests (10s vs on-demand) pending. See changelog; no default migration until accepted.
+
+
+## 2026-12-15 — REMOVE-LOCAL-LOOPBACK-001 — WAITING_FOR_TEST
+
+- User-approved removal of in-app Loopback and forced P-AU omission, preserving network LTR as LtrRecovery and USB local bridge. beta.303 CI PASS, real TV hardware gate still open; use normal gameplay/natural loss for acceptance instead of manual injection. Existing profile defaults and protocol unchanged. Separate developer probes retained. CI and TV smoke pending. Legacy transport cleanup and LTR improvements remain separate steps.
+
+## 2026-12-15 — LTR-TV-OK-001 — WAITING_FOR_TEST
+
+- User-approved TV-remote local one-shot P-AU omission in negotiated LTR beta stream, after beta.304 normal USB test; OK/Enter, confirmed anchor, two-second arm expiry, no Loopback or sender control changes. Reuse existing real exact-hole recovery and bounded IDR fallback. Synthetic marker in normal report. CI and TV pixel/visible recovery verification pending, Wi-Fi first then USB smoke, new GOP for independent repetitions. Base unified CI PASS; separate diagnostic adapter failure remains unrelated. Stable untouched. See changelog.
+
+## 2026-12-15 — LTR-RENEW-001 — WAITING_FOR_TEST
+
+- beta.305 unified CI PASS; controlled Wi-Fi recovery 2/2 (81/68 ms) and user reports no visible disruption; pixel integrity not instrumentally measured. USB physical test explicitly deferred, not PASS. User authorizes Wi-Fi on-demand renewal after each recovery: existing slot zero, one MARK after USE evidence and 500ms minimum, exact parsed P mark and decoder output before rearm, existing IDR fallback. No periodic renewal before first loss, no USB transport/policy, queues, timing, protocol or stable changes. New CI and repeated same-GOP TV tests pending. See changelog.
+
+
+## 2026-12-15 — LTR-REAL-GAP-001 — WAITING_FOR_TEST
+
+- User-approved final removal of runtime synthetic loss and fix for isolated native loss reported without successor. beta.306 CI PASS, 15 controlled recoveries/renewals, six real expirations, minor stutters reported; exact branch for individual losses unobserved. Reuse existing recovery with bounded 25ms successor wait inside unchanged 120ms total deadline; no buffering/new workers, sender/USB policy unchanged. Real-gap regression tests, CI and future normal gameplay acceptance pending; no forced omission or pre-change retest. See changelog. Local send failure/large P-frame handling remains separate.
+
+
+## 2026-12-15 — LTR-RENEW-USB-001 — WAITING_FOR_TEST
+
+- Explicit user extension of renewable LTR to ADB TCP, base beta.307 CI in progress at inspection, hardware gate open. Same existing single-slot renewal on on-demand GOP, shared transport policy; no RTP waiting/FEC added to TCP, EOF/reset immediate IDR unchanged. No synthetic loss. Regression tests and candidate CI pending; normal Wi-Fi/USB hardware acceptance remains open. See changelog. Stable untouched.
+
+
+## 2026-12-15 — P3-LARGE-P-PREFLIGHT-001 — WAITING_FOR_TEST
+
+- Явно согласованный локальный шаг до общей аппаратной приёмки. beta.306: 786038 B P AU, age30671us, budget89328us, failed elapsed82685us; 3 parity, native large max80Mbps, socket partial/blocked in same interval, 536 missing shards. Existing largeDeltaFits excludes gentle path; even optimistic paced wire service cannot fit. Reuse check on budgeted large P in native 60 FPS (adaptive/pressure, fast cadence), preserve explicit smooth/slow/30/USB, all existing caps/deadlines/queues, key and recovery behavior. No encoder size limit or proof of eliminating all large frames. See changelog. CI and normal Wi-Fi/USB comparison pending; no P4 changes.
+
+
+## 2026-12-15 — P2-FEC-SINGLE-EXPIRY-001 — WAITING_FOR_TEST
+
+- beta.310 CI PASS; пользователь сообщает микрофризы. Реальные Wi-Fi LTR recovery 3/3 попытки (88/55/91ms после запроса), 3 IDR при отсутствии successor в 25ms, 6 частичных expiry, 1533 FEC repairs; после 35s 267 окон, Surface59.62, оценка46.84ms, sender drop/send error/decoder overflow=0. В этом логе нет LargeDeltaWindow, P3 preflight не был задействован; P3 остаётся открыт. Нельзя считать все микрофризы устранёнными. P2: переиспользовать существующий 10s FEC hold при одиночном подтверждённом expiry с missingShards>0 только negotiated LTR native 60fps, сохранить receiver/local pressure gates и FEC2 при насыщении. Без новых слоёв/очередей/таймаутов/смены битрейта; P4–P7 не трогаем. Сравнение обычной игровой сессии, реальные потери и ADB USB остаются обязательными.
+
+
+## 2026-12-15 — P3-LTR-NAL-SCAN-001 — WAITING_FOR_TEST
+
+- Пользователь требует точечную правку P-кадров без дополнительных диагностик. beta.311 CI PASS, пользователь сообщает улучшение; P2 Wi-Fi natural LTR/FEC положительное наблюдение, USB gate открыт. P3: повтор 786045 B P AU, drain-to-queue interval max37171us, copy max608us, send age37260us, deadline82739us, failed elapsed82797us. Существующий fast preflight допускает теоретически выполнимую передачу при120Mbps; фактическое давление/планирование оставляют риск. Полный побайтовый поиск Annex-B в AvcLtrHeaders — подтверждённая избыточная работа до FIFO и на приёмнике, но не измеренная доля 37ms. Ускорить точный поиск пропуском четырёх байтов без нулей; не пропускать возможные префиксы/срезы. Host scanner differential 20000 PASS; synthetic direct-buffer search ~6x на JVM, не Android. Без новых диагностик, очередей, таймаутов, настройки качества или изменения правил LTR/FEC/IDR. P3 не закрыт; генерация огромных AU остаётся свойством кодера, неподтверждённые vendor hints не включаем. CI и обычная игра Wi-Fi/USB pending, P4 не начинать.
+
+
+## 2026-12-15 — P3-LARGE-P-DEADLINE-DRAIN-001 — WAITING_FOR_TEST
+
+- Явно согласованная локальная доработка P3 на базе beta.312 CI PASS: 779100 B AU, 90ms timeout; следующее событие 159740 B после 98.604ms в FIFO и 21.395ms остатка. Существующий fast AUTO ceiling учитывает фактический остаток, не превышает 120Mbps; только уже накопленные обычные P в исходном LargeDeltaWindow на чистом 60fps AUTO целятся в полслота, без увеличения очереди. При реальном socket pressure, если hold перекрывает оставшийся deadline, повторно проверить выполнимость для ещё не отправленных wire bytes с существующим pressure rate и pacing debt. Невыполнимый AU завершает существующее recovery, не произвольный пропуск опор. Остальные режимы, кодер, FEC, IDR/LTR, звук, TCP и диагностика неизменны. CI и физическая приёмка pending; дополнительных искусственных потерь/диагностик не вводить. P4 не начинать. См. changelog.
+
+
+## 2026-12-15 — P3-P-QP-FLOOR-001 — WAITING_FOR_TEST
+
+- Пользователь явно разрешил продолжить P3 на стороне кодера, beta.313 CI PASS, аппаратная приёмка открыта. beta.312: QP guard включён, стандартный qp-bounds не применён, 779100 B P AU. Использовать существующий минимум QP24 отдельно для P только в измеренном Qualcomm AVC 1920x1080@60 native Wi-Fi CBR10, QP guard ON: стандартный ключ либо подтверждённый кодером integer vendor P-min, без дублирования. При отказе configure/start или штатном no-picture retry отключить только новый hint. Не восстанавливать ручной QP или vendor I-min, не менять качество целевым битрейтом, CAP/rate, GOP/LTR, очереди, USB и 30fps. Это кандидат на снижение всплесков, не жёсткий предел размера; поддержка/фактический результат на устройстве ещё не подтверждены. CI и обычная игра pending; P4 не начинать. См. changelog.
+
+
+## 2026-12-15 — P3-ADAPTIVE-BITRATE-001 — WAITING_FOR_TEST
+
+- Явно согласованный универсальный адаптивный битрейт native Wi-Fi вместо неподтверждённого P-only QP beta.314. Единая формула для любого выбранного потолка: нижняя граница на 2 Мбит/с меньше, с учётом минимума 2 Мбит/с и возможностей кодера. Стандартные Wi-Fi потолки 7/10/14, старые USB/TCP значения и ручные настройки сохраняются. Существующий LinkPressure/AdaptiveLink, 2s давления, -0.5 Мбит/с раз в 1s; +0.25 Мбит/с раз в 3s после 10s стабильности и свежего ACK. MediaCodec runtime, без рестарта/IDR, не замедлять отправку готовых AU. Без новых очередей, потоков, диагностических механизмов. CI и обычная игра pending; предыдущий аппаратный шлюз открыт, P4 не начинать. См. changelog.
+
+
+## 2026-12-15 — P4-LTR-LOCAL-UDP-001 — WAITING_FOR_TEST
+
+- Пользователь явно разрешил аппаратный контроль всплесков и локальное восстановление LTR. beta.315 CI PASS, аппаратный шлюз P3 открыт. Аппаратный VBV/лимит размера закодированного AU — BLOCKED до подтверждения точного доступного MediaCodec параметра и диапазона; не подменять QP/входным буфером/CBR-FD. Адаптивный битрейт остаётся. P4 локальный подэтап: только уже пронумерованный одиночный неуспешный P при negotiated renewable LTR native Wi-Fi, с готовым свежим successor и без pending IDR/давления. Не сбрасывать epoch преждевременно; RX использует существующий gap и подтверждение опоры/битстрима/выхода. Один локальный пропуск на опору, повтор/отказ/тайм-аут/переполнение -> штатный IDR; до-wire drops и USB/TCP остаются прежними. Без новых диагностик, очередей, таймеров, протокола. CI/обычная игра pending, P4 не закрыт. См. changelog.
+
+
+## 2026-12-15 — CI-BUILD-CACHE-001 — WAITING_FOR_CI
+
+- Отдельная задача пользователя по ускорению CI, не новый этап P0–P7. beta.315 ~241s, Gradle 155s, SDK 26s, host Opus 27s; beta cache-read-only подтверждён логом. Включить запись Gradle cache и task build cache/parallel, ограниченный ccache для CMake host/Android без смены инструментов и ABI. Не отключать обязательные проверки или подпись, не менять код трансляции. Сравнить первую холодную и последующую тёплую сборки, время публикации, попадания в кэш и результаты CI. Предыдущий аппаратный шлюз открыт, следующий этап оптимизации стрима не начинать.
+
+
+## 2026-12-15 — P3-ORDINARY-BACKLOG-DRAIN-001 — ROLLED_BACK (см. STABILITY-ROLLBACK-317-001)
+
+- Контрольная beta.317 CI PASS, 618.49с Wi-Fi 1080p60 CBR10, без заметных фризов по пользователю, сетевых потерь/ошибок 0; один локальный reset t30.244с после задержки PTS→callback 101.684мс. LTR local send failure и снижение битрейта не проверены реальными событиями. По явному разрешению пользователя — точечное повторное использование существующего fast drain для обычных P при очереди и возрасте от полуслота до прежнего sendQueueNs, без расширения очереди/дедлайна. Native AUTO чистый fast cadence, 30fps/USB/TCP/ручной pacing неизменны. Не менять кодер вслепую. CI/игра pending; P4 pre-wire recovery отдельно, не начинать до проверки.
+
+
+## 2026-12-15 — P4-ALL-PROFILES-LTR-001 — ROLLED_BACK (см. STABILITY-ROLLBACK-317-001)
+
+- Явное согласование пользователя: общие механизмы LTR и разгрузки очереди на все разрешения/30 и 60 FPS. Снять ограничение AVC 1080p60/имени кодера, сохранить negotiation, noB, hardware, API31+, 4 integer vendor keys и проверку битстрима/опоры. IDR fallback для HEVC/неподдерживаемого кодера, отказа конфигурации, неподтверждённой опоры. Сохранять выбранный GOP; renewal на основных транспортах. Общая разгрузка очереди с собственными временными бюджетами 30/60, выше 16 Мбит/с в действующих hard caps, без изменения обычного pacing, давления, ручных настроек и TCP. Не переносить вслепую 60fps CAP/rate или быстрые large-AU лимиты на медленную каденцию. Адаптивный битрейт уже общий Wi-Fi. CI/физическая приёмка всех профилей pending; beta.317 контрольная. См. changelog.
+
+
+## 2026-12-16 — P3-PRESSURE-BITRATE-RECOVERY-001 — ROLLED_BACK (см. STABILITY-ROLLBACK-317-001)
+
+- beta.319 CI PASS, игровая приёмка FAIL (пользователь: картинка рвалась в конце), beta.317 контрольная. Реальный лог: 785185 B P, отказ отправки и LTR timeout, затем локальные resets; отдельно 153–163с массовые сетевые разрывы видео/аудио/control при TX около60fps. Congested 155.388–161.182, receiver recovery 157.535–159.840, rateChanges=0. Первый согласованный шаг: не блокировать снижение битрейта при восстановлении приёмника/временном stale ACK, пока активное поколение подтверждено и источник запущен. Рост только по прежним условиям свежего ACK/чистой сети; диапазон и темп не меняются. Один существующий session note при отказе runtime API. CI/игровая проверка pending, не считать уменьшение битрейта гарантией восстановления радио. Следующие отдельные задачи: устранить удержание непригодного LTR backlog при реальном давлении, затем равномерная разгрузка обычных P после source burst без расширения очереди/форсирования скорости. P0–P7 не закрывать, стабильный канал не трогать.
+
+
+## 2026-12-16 — P3-FRAME-SIZE-FEEDBACK-001 — ROLLED_BACK (см. STABILITY-ROLLBACK-317-001)
+
+- Явно согласовано: универсальная обратная связь по размеру P-кадров для Snapdragon 8 Gen 2 и новее без неподтверждённых vendor keys. В существующем LinkPressure.Bitrate, Wi-Fi 30/60 всех разрешений, два крупных P за500мс (>=max128КиБ/6 бюджетов кадра) или один экстремальный (>=max256КиБ/12 бюджетов) дают один существующий шаг -0.5Мбит/с, не чаще1с; нижняя граница/медленный возврат прежние. IDR исключены, бюджет от потолка, не текущей цели, без дополнительной очереди/потока/параметра или изменения USB/TCP. Не аппаратный VBV, первый всплеск и эффект runtime API не гарантируются. Проверить CI и обычную игру, размеры P/очередь/битрейт/качество/задержку, отдельно 30/60 и разные Snapdragon; предыдущий аппаратный шлюз открыт. beta.317 контрольная. См. changelog.
+
+
+## 2026-12-16 — P3-P0-TX-FRAME-FEEDBACK-001 — ROLLED_BACK (см. STABILITY-ROLLBACK-317-001)
+
+- Пользователь согласовал P0+P1. P0: в существующую LinkPressure.Bitrate передавать подтверждённую нагрузку того же P-кадра (размер, ожидание FIFO, время native send), полуслот отправки и полный слот общей нагрузки либо возраста очереди по критериям changelog. Один atomic latest-event, общий шаг -0.5Мбит/с, прежние диапазон, cooldown и возврат. Wi-Fi 30/60 всех разрешений, USB/TCP без изменений. beta.321 CI PASS, физический тест открыт; P1 отдельный шаг после проверки P0, не наращивать буферы/скорости вслепую. Проверить обычную динамичную игру, размеры P, возраст очереди, send errors, FPS, bitrate, recovery и качество. CI pending.
+
+
+## 2026-12-16 — CI-BUILD-CACHE-002 — WAITING_FOR_CI
+
+- Ускорение CI по запросу пользователя: точный кэш NDK/CMake, установка только отсутствующих компонентов, CI Gradle heap4ГиБ при RAM>=12ГиБ, иначе2ГиБ, Kotlin daemon2ГиБ, ccache для host C++ (раздельные compile/link, ключ v2 с восстановлением v1) с обязательным запуском тестов и обнулением статистики. beta.322 CI PASS. Все ABI/тесты/подпись/публикация сохраняются. beta.321 222с, SDK20.45с, Gradle144с. Проверить холодный/тёплый кэш и CI; большой SDK кэш может не дать выигрыша. Код приложения и P0/P1 без изменений.
+
+## 2026-12-16 — LTR-PROFILE-ADMISSION-002 — WAITING_FOR_TEST
+
+- Явно согласованное исключение пользователя после теста beta.324: распространить LTR на все качества, FPS и пользовательские AVC-профили. Контрольная beta.324 `bf3732f0783f6875696982713c33cbd7eec84a1c`, CI run 324 SUCCESS; Wi-Fi лог 1080p60 CBR10 около 11m42s, без LateProbe >=200ms, подтверждённое восстановление LTR и обновление опоры ~298s (pixelIntegrity=NOT_MEASURED). Остался отказ крупного P 778019 B ~21s с IDR fallback. Аппаратная приёмка всех профилей и ADB USB не завершена. Не объявлять общий PASS.
+- Изменяется только допуск существующего LTR: убрать фильтр разрешения/FPS и имени кодера, сохранить negotiated peer, AVC, noB, native/native_smooth/tcp, API31+, hardware codec, проверку четырёх integer vendor keys и подтверждение опоры по битстриму/декодеру. При отказе конфигурации LTR отключается на текущем кодере до новой сессии/смены кодера; при отсутствии первого кадра существующий однократный startup retry отключает LTR перед изменением GOP/API. Периодический GOP сохраняет прежнюю одноразовую политику на опору, on-demand — прежнее обновление. HEVC не расширять: AVC parser. Никаких изменений pacing/FEC/очередей/дедлайнов/битрейта, транспорта/receiver/UI/CI. Не возвращать beta.319 целиком.
+- Добавлен тест допуска (peer/AVC/noB/transport); существующие тесты recovery остаются. CI и аппаратные проверки pending. Проверить обе APK одной версии, Wi-Fi и ADB USB: 720p/1080p/1440p 30/60, пользовательское разрешение, AVC/HEVC fallback, периодический/on-demand GOP, 1080p60 контроль beta.324 (та же динамичная игра), естественное LTR восстановление, отсутствие новых фризов. Не добавлять искусственные потери. При регрессии revert только этого коммита LTR-PROFILE-ADMISSION-002. Стабильная ветка не меняется.
+
+
+## P3-FRAME-CONTROL-DISCOVERY-001 — WAITING_FOR_TEST (16.12.2026)
+
+- Явно согласованная изолированная проверка возможностей кодера после beta.325, без изменения рабочего тракта. Сначала read-only inventory Qualcomm AVC/HEVC в существующем Diagnostics, затем только при наличии документированного кандидата — отдельный A/B аппаратный тест размера AU. Не возвращать отменённые P-QP или frame-size feedback, не увеличивать очередь. Общие аппаратные шлюзы остаются открыты. Статус до CI и отчёта устройства WAITING_FOR_TEST.
+
+- CI 49726932684 FAIL at adapter generation, prior diagnostic tests PASS. Repair six stale anchors in existing prepare_sources.py; sequential replay of all 84 current anchors PASS; APK CI pending, no hardware verification.
+
+
+## P3-VBV-SWEEP-001 — WAITING_FOR_TEST
+- Discovery CI 49727256796 PASS; hardware report frame-control-1797399346399.txt confirms AVC/HEVC integer VBV key, no standard qp-bounds. User approved isolated six-stage sweep CBR10. Reuse source service/3D/metrics; no production change. Compare both baselines, non-key size tails, cadence, bitrate, age and thermal; firmware effect and quality not established. CI/device pending.
+
+
+## P3-VBV-SWEEP-002 — WAITING_FOR_TEST
+- Diagnostics-19 CI 49728274358 and production 49728274285 SUCCESS; report source-vbv10-1797399883521.txt completed 6/6, all values echoed in input format; no non-key AU >128 KiB, max 88549 B incl warmup, steady max 39203 B. Workload insufficient, efficacy NOT_DEMONSTRATED. User approved repeat with abrupt content transitions. Existing renderer, opt-in only VBV, same codec settings; compare both default and four variants, no production changes. CI/hardware pending.
+
+
+## P3-FRAME-SWEEP-003 — WAITING_FOR_TEST
+- Diagnostics-20 CI 49730180652/49730180709 PASS. Hardware source-vbv10-1797400692654.txt complete 6/6, reproducible non-key bursts 721526–723124B in every mode, VBV efficacy NOT_DEMONSTRATED. User approved replacing six-minute test by 40-minute multi-factor screening and clearing old reports. 18 individual candidates twice, four controls, no production settings. Candidate unsupported/rejected clearly skipped; other runtime errors stop. Scope report deletion to previous VBV/frame sweep files only, preserve unrelated/checkpoint/external reports. CI/device pending.
+
+
+## P3-FRAME-CAPS-RANGES-001 — WAITING_FOR_TEST (16.12.2026)
+- User-approved isolated follow-up to completed 40-slot source screening; no effective hard frame-size limit demonstrated. Existing button 6 already lists names/types on Qualcomm AVC/HEVC. Extend only this path with documented Qualcomm static range query, export existing TXT via button 5. No production settings, CAP/rate/LTR, transport, or additional workers. Accept P0 names/types from earlier hardware report; P1 remains open until returned JSON is inspected for actual limit/range candidates. CI and on-device result required; no A/B or production change until a documented candidate exists.
+
+
+## P3-FRAME-QP-RUNTIME-001 — WAITING_FOR_TEST (16.12.2026)
+- User-approved single focused follow-up, not a new sweep of unrelated mechanisms. Diagnostics-22 CI 49744210986 / production 49744210918 PASS; hardware frame-control-1797406392026.txt: four RANGE_QUERY_COMPLETE, AVC VBV delay static range 200..300 step100, frame-qp.value 1..51, qpEnable EMPTY, no exposed hard AU/CPB size limit. Discovery PASS as inventory only. Prior one-shot QP request does not establish repeated dynamic Surface effectiveness.
+- Replace button7 with six 60s slots DEFAULT/QP40-VALUE/QP40-ENABLE/QP40-ENABLE/QP40-VALUE/DEFAULT; same scene, AVC CBR10 1080p60 CAP70 OR90 LTR1 GOP -1. Reuse existing callback; repeat dynamic request before attachment and after complete output release, not synchronized to next Surface input. Read per-output average QP/picture type when encoding statistics advertised, same request for controls. Compare all-frame size including key frames, non-key peaks/counts, actual QP coverage, request cost, FPS, bitrate, age and cadence; smaller AU at lower quality alone not PASS. No production changes. CI/device pending, no claim of hard limit or precisely scheduled per-input QP. Revert this diagnostic commit if required.
+
+
+## P3-LARGE-P-TX30-001 — WAITING_FOR_TEST (16.12.2026)
+- Diagnostics-23 CI 49745701509 and production 49745701494 SUCCESS. Hardware six-stage report: largest non-key AU 720989..723294 B, actual QP1 in every stage, actual QP and size unchanged by repeated Frame QP requests. Reject this route. User explicitly cancels further encoder-parameter sweeps and approves 30-minute large-P Wi-Fi transport screening in Diagnostics; separate CI acceleration requested. No production optimization selected.
+- Reuse external linked Wi-Fi receiver and actual sender/receiver; fixed Qualcomm AVC 1920x1080 60fps CBR10 CAP70 OR90 LTR on-demand GOP, freeze adaptive target at 10 Mbps in diagnostics only. 30 x 60s identical cut scene, five balanced passes of AUTO/BATCH2/BATCH8/DEADLINE_RATE/STRICT_WAKE/FEC2_CLEAN, first 10s excluded in analysis; do not reconfigure at stage boundaries. Real Wi-Fi receiver required; no USB/ordinary P/IDR policy changes. Variants only diagnostic native compilation, large >=128KiB, clean fast path. Pressure guards, queue limits, deadlines, IDR/LTR recovery retained. Two parity only on clean frame admission, no change to negotiated wire format. Per-large-AU trace: source bytes/queue, actual mode, selected rate, remaining/debt, CRC/FEC computation, pacing wait, syscall time, batch, parity, accepted bytes, failures, queue after; existing RX/Surface/loss/recovery metrics. Compare size-matched bursts and subsequent cadence, do not treat socket submission as display or radio throughput. If no eligible samples, incomplete report, dropped events, or fixed profile mismatch, do not declare PASS. CI/device pending; revert specific diagnostic commit if required.
+- Diagnostic workflow: use Gradle build cache and parallelism, permit beta cache writes, combine host Java compilation, skip installed SDK packages. Preserve all ABIs, native/Java/Kotlin tests and signing; actual speedup pending measured CI.
+
+
+## P3-LARGE-P-TX30-LOOPBACK-002 — WAITING_FOR_TEST (16.12.2026)
+- Base `378de6f625dfc0c03b9cb5473a4b037c576957f0`; Diagnostics-24 CI 49749760751 and production CI 49749760745 SUCCESS. User explicitly requests smartphone-only P-frame test. Make same 30-minute schedule default on existing embedded receiver, skip full isolation preflight, retain external Wi-Fi mode and full loopback/USB modes separately. Fixed codec/profile, six transport modes, traces, queue limits and native code unchanged. No injected faults. Report distinguishes local loopback and Wi-Fi. Combined encode/decode load and headless PRIVATE sink; physical Wi-Fi, remote receiver and TV panel not measured. CI/device pending; no selected optimization until comparable logs. Revert this specific commit if needed.
+
+
+## P3-LARGE-P-SERIES-AUDIT-003 — BLOCKED (16.12.2026)
+- Base `3901b7608cbac5911e7680600177e01a14984aa7`: Diagnostics-25 CI 49751136421 and production CI 49751136407 SUCCESS. User approves the focused audit of series transmission and existing LTR, not another encoder sweep. Diagnostics-25 PFRAME30 smartphone report completed the 30-minute schedule; none of the six pacing/FEC variants resolved local queue resets. LOOPBACK is not physical Wi-Fi or panel evidence.
+- Reproducible baseline at reportTms 21208..21267: six non-key AUs of 702897, 172913, 215579, 215162, 229345, 176768 bytes emitted within 32 ms (1712664 bytes total). First AU wireBits=6960776, rate=120 Mbps, send=58.629ms, pacing wait=51.894ms, CRC=0.584ms, FEC accumulation=0.029ms, blocked/partial=0. LocalQueueReset at reportTms=21257, queued=8, oldest=48788us, while first send still in flight; local IDR accepted. At 120Mbps even payload alone needs 114.2ms for all six AUs, excluding headers, parity and subsequent frames. Existing per-AU preflight does not establish feasibility of the series. Earlier queue reset alone cannot preserve dependent frames; relaxing caps or increasing queue length is not justified.
+- Audit StreamService.kt: producer overflow invalidates send epoch; discarded queued AUs never received a wire ID (IDs assigned by TX worker). Existing LtrRecovery.nativeGap/beginGap, Playback.kt and LtrRecoveryTest only permit one missing AU with exact successor wire ID and AVC frame_num, matching output-confirmed anchor and existing 120ms timeout. Sender reserveLocalGap is for an already numbered failed send, not a local multi-AU reset. Cannot safely route producer overflow into this mechanism by replacing IDR with USE or by pretending a single loss. Keep existing fallback. No change to production code, protocol, bitrate, queue, LTR state, native pacing or USB. BATCH8 marginal improvement alone not adopted.
+- Next design, only after separate approval of scope: evaluate extending the existing negotiated LTR lifecycle for a locally discarded dependent series, with explicit receiver-side loss/anchor confirmation and verified sole-slot-zero repair before decoding; bound by existing recovery deadline, fallback IDR for any ambiguity. Requires tests of multi-AU AVC gap, stale anchor/epoch, concurrent in-flight AU, reference changes, timeout and actual pixel/decoder recovery. No new parallel recovery system. If this cannot be proven safe, retain current path. Documentation-only audit: diff and prior CI verified, no new APK or hardware PASS claimed.
+
+
+## P0-ORAB-001 — WAITING_FOR_TEST (16.12.2026)
+- Base `e07e6e9eed2c93e7030e0aaf180115319accfa4c`; Diagnostics-25 CI 49751136421 and production CI 49751136407 SUCCESS; audit base CI 49762983702 SUCCESS. User approves sequential P0 OR60/OR90, P1 negotiated multi-AU LTR, P2 queue drain feasibility. Only P0 now; P1/P2 await evidence and separate safety validation. Prior log: six heavy AUs PTS span 88.848ms vs enqueue span 32ms, first age 108.461ms, second 122.446ms; pre-callback age high; physical 60Hz, not evidence that OR90 caused burst.
+- Diagnostics-26 replaces default smartphone PFRAME30 with focused 6-slot OR90/60/60/90/90/60, 60s each after decoder-ready handshake, 10s warmup/50s measured. Existing scene, encoder restart/negotiation and embedded UDP receiver; startup/transition time excluded from slot. Strict fixed AVC Qualcomm 1920x1080 CBR10 60fps CAP70 LTR GOP=-1, OR only varies; native AUTO trace mode, no fault injection. Existing external Wi-Fi PFRAME30, full loopback and USB retained. Report ORAB, compare PTS vs output burst, pre-callback and drain age, large-AU size/count, queue resets, IDR, fps, thermal and bitrate. Reject unexpected generation transition or profile substitution. Not direct hardware encode timing, no physical Wi-Fi/display or quality evidence. No production transport/encoder/LTR changes; CI/device pending. Revert this specific diagnostic commit if needed.
+
+
+## P0-ORAB-001-FIX1 — WAITING_FOR_TEST (16.12.2026)
+- Base `3630fc39d82a8df02d8383c96e64c8771c16789a`; Diagnostics-26 CI 49767339142 failed at compileDebugKotlin: generated sender StreamService accessed package-private LinkedProbePlan.Stage.rate from another package. Keep Stage private in DiagnosticSuite and expose only Int operatingRate(index) for strict profile validation. No changes to test schedule, codec policy, transport, LTR, or production sources. Diagnostics-27 retains the six-stage OR90/60/60/90/90/60 test. New CI/device results pending. Revert this specific commit if required.
+
+
+## P1-LTRSERIES-TEST-001 — WAITING_FOR_TEST (16.12.2026)
+- Base `05084d6385159de5f9f480e4503c5cf5d758cc21`, Diagnostics-27 CI 49767881338 and production 49767881324 SUCCESS. User report ORAB completed 6/6 in 366.026s; both rates two measured queue resets per slot, OR60 does not resolve them, retain OR90. P0 completed as comparative diagnostic, no production tuning. User explicitly authorizes P1 in Diagnostics only.
+- Six matched one-minute slots IDR_BASE/LTR_SERIES/LTR_SERIES/IDR_BASE/IDR_BASE/LTR_SERIES; 10s warmup, 50s measured after decoder readiness. Fixed existing 1080p60 CBR10 AVC CAP70 OR90 LTR, AUTO UDP, same cut scene, no injected faults. Natural producer overflow only during large-delta window; preserve in-flight AU, discard unsent FIFO and rejected AU under epoch lock, reserve exact gap of 2..9 IDs on TX worker immediately before first fresh successor. No extra queue, thread or pacing changes. Existing one-slot sender reserve/receiver request/ACK and explicit sole L0 parser retained; optional exact multi-AU frame_num proof in existing LtrRecovery (default one unchanged). Same-process metadata binds generation, exact wire IDs, count and original reset time for this local experiment; not a new wire protocol or production implementation. RX may attempt only with matching metadata, decoded anchor and parser; 120ms deadline starts at local reset, not at discovery. Any rejected proof/expiry uses normal IDR path. No assumption of pixel correctness; headless sink reports decoder output, not pixel integrity or real radio. Add parser/state and schedule/metadata regression tests. Production sender/receiver adapters untouched, common default call unchanged. No P2. CI and device pending; revert specific commit if needed.
+
+
+## P1.1-P2-LTRFASTCAM-TEST-001 — WAITING_FOR_TEST (16.12.2026)
+
+- Base `d46e17b7b9bf98668507b7753ad0a9126e582a71`, Diagnostics-28 CI 49770933798 and production CI 49770933877 SUCCESS. User report LTRSERIES: six local nine-AU LTR recoveries without additional IDR; prior OR60, VBV, Peak, Frame QP and CAM0/1 did not eliminate source bursts. User explicitly requests both follow-ups only in diagnostics.
+- Diagnostics-29 replaces smartphone six-slot test with twelve 60s ready-relative slots (three balanced passes): LTR_BASE, LTR_FAST, LTR_FAST_CAM2, LTR_FAST_CAM3. All AVC CBR10 1080p60 CAP70 OR90, same scene, AUTO TX, LTR, same deadline. For FAST only, existing diagnostic local exact-series metadata additionally authorizes native RX to skip a completely absent range when token/previous/expected/successor/count match, successor complete and CRC verified. No partial AU bypass, real loss remains existing path. Existing parsed AVC successor and output-confirmed LTR anchor proof remain required. Native code under UDPRDP_DIAGNOSTIC only; no new wire flag, worker, queue or timing budget.
+- P2 candidates: existing Qualcomm content-adaptive-mode integer key, values 2/3 from prior device inventory (0..3). Compare against LTR_FAST, not LTR_BASE. Unsupported/rejected/not echoed explicitly not scored, rejected candidate retries same baseline. No hard AU cap or quality claim. Compare P>128KiB/>512KiB, max sizes, age, FPS, bitrate, drops, LTR latency, IDRs, thermal, and matched scene; pixel integrity, real Wi-Fi/TV not measured. Adapter anchor checks and plan/native tests added; CI/device pending. No production settings, stable branch, signature or external tests changed. Revert this specific commit if needed.
+
+ 
+## P1.1-LTRFAST-BETA-001 — WAITING_FOR_TEST (16.12.2026)
+- Base `067c7be970ce1a09b08377fce60ab38c5617212b`; Diagnostics-29 CI 49774045181 and production CI 49774045147 SUCCESS. Report completed 12/12; unmodified LTR_FAST 6/6 decoder-output recoveries, exact gap age 14–33 ms; BASE 5/6; CAM2/3 NOT_ECHOED and no proven size reduction. User explicitly requests promotion to beta before further diagnostic experiments.
+- Reuse the existing exact local-discard LTR parser, anchor, request/ACK, deadline and IDR fallback. Opt-in ltrExtended capability and START field (Wire version unchanged). Only negotiated native UDP carries the 2..9 exact local-discard count on its first fresh P AU, with consistent per-shard flags, stream token, contiguous predecessor, complete CRC-verified successor and exact AVC frame_num proof. No partial AU or additional real loss bypass; old peers never receive the extension. Sender checks the original local-reset age; RX uses its own clock and decoder deadline. No shared cross-device monotonic clock assumed.
+- Fix asymmetric old 1080p60 receiver admission; all supported AVC profiles on both sides when negotiated, including 720/1080/1440/native at 30/60, subject to codec capability/no-B and renewal policy. USB TCP retains existing recovery and no UDP skip, no TCP wire change. HEVC/unsupported vendor and ordinary real loss retain existing IDR policy. No changes to pacing, bitrate, queue size, threads, UI, stable channel or signature.
+- Keep historical Diagnostics-29 A/B capability isolated via generated adapter; reuse production queue code; adapter anchors validated. Add exact-range/profile/flags tests. Build and actual two-device Wi-Fi/USB, pixels and other profiles pending. Do not mark PASS or proceed to P2 changes before test gate. Revert this specific commit if required.
+
+
+## P1.2-LTR-EARLY-REPEAT-TAIL-TEST-001 — WAITING_FOR_TEST (16.12.2026)
+- Base `36d10359fda438303523d3b9b67654d7cccf499a`; production CI 49781353616 and Diagnostics-29 CI 49781353762 SUCCESS. Prior beta device acceptance remains pending; user explicitly requests isolated loopback comparisons, no production optimization. Replace obsolete CAM2/3 screening with 12 ready-relative 60s slots, three matched passes: LTR_FAST, LTR_EARLY, LTR_EARLY_REPEAT, LTR_FAST_TAIL30. 10s warmup/50s measured, unchanged scene, 1080p60 CBR10 CAP70 OR90, GOP=-1, native AUTO.
+- Generate diagnostic-only LTR classes from production parser/state sources with exact adapter anchors. Same-process generation/exact decoded-anchor PTS receipt; no new wire protocol. Early USE on encoder drain immediately after natural 2..9 AU local discard, outside sendEpoch lock; accept explicit sole L0 slot-zero AU only with exact gap/reset proof, no unsafe reference changes. First ordinary successor permits original request; accepted early command is not issued twice. Output confirmation remains mandatory; failure or expiry uses existing IDR. Same-slot repeat stage rearms both sides only after matching decoder output plus sender parsed USE, retains anchor instead of requesting the next MARK for those successful early recoveries. Other stages retain original 500ms renewal. No claim of sub-500ms repeat unless observed. Same-process receipt is not a real network ACK; loopback cannot measure real radio RTT or pixel correctness.
+- Independent FAST_TAIL30 stage snapshots actual existing AU FIFO at TX, not datagram batch. For clean native non-key 128..256KiB, tail>0 and original budget>30ms, pass 30ms through existing JNI budget; larger AUs, key/TCP/pressure and smaller budgets retain original limits. Existing native preflight, FEC and rate caps unchanged; measure cap activations and rejects, do not claim no loss.
+- Keep production sender/receiver/common/native sources, external tests, stable branch, queues, threads, bitrate policy and signature unchanged. Java plan/receipt/deadline regression assertions and exact generated adapter checks; build/device pending. Compare decoder-output success, early first-AU and tail attempts, same-anchor repeated output, IDR fallbacks, sizes/age, frame cadence, FPS, errors, thermal. If no eligible events, mark untested. Revert this specific diagnostic commit if required.
+
+## P-MIN24-BETA-001 — WAITING_FOR_TEST (16.12.2026)
+- Base `b5f31c4d1d0dee62ebd1c47515ec8fbd522d6591`; production CI 49785764784 SUCCESS. Existing linked diagnostic CI 49785765060 failed due to package-private LtrReceipt.mode; Diagnostics-32 isolated branch `0d7126a0b4341abb7f5be02fd88e9c489f2528db` CI 49809401429 SUCCESS. User explicitly approves the focused P-frame source optimization in all profiles, separately from pending LTR device acceptance.
+- Diagnostics-32 report source-p-min24-32-1797428514290.txt: 24/24 completed, 168/168 sampled cuts; mirrored six profiles AVC CBR/LTR1, 60Hz. Non-key AUs >=128 KiB 332 -> 0; 27304 measured P QP samples with floor, 0 below 24. Worst peaks in bytes control -> floor: 720p30 365329 -> 45483; 720p60 365218 -> 45501; 1080p30 662784 -> 75896; 1080p60 721016 -> 76361; 1440p30 1065243 -> 107506; 1440p60 1066224 -> 107656. Quality, network and full end-to-end delay NOT_MEASURED. Actual bitrate decreased (most at 1440p); cadence still needs practical validation.
+- Production uses the standard KEY_VIDEO_QP_P_MIN=24 on the observed canonical c2.qti.avc.encoder, API >=31, negotiated AVC CBR 30/60, all resolutions (including fit/native) and Wi-Fi/ADB USB via existing shared format. No dependency on qp-bounds advertisement; leave I-frame guard unchanged. Other codecs, VBR, older Android retain original policy. Configure/start failure or existing startup no-picture recovery drops only P floor first, remembers rejection for the current codec/session, and then preserves the original fallback order. Existing report logs requested/configured/rejected (configured means start accepted, not verified per-frame QP). No transport, bitrate target, queue, LTR, thread, UI, signing, or stable-channel changes.
+- Keep existing linked diagnostic A/B controls unmodified in generated sender by disabling this production floor there; source diagnostic branch retains independent configuration. Port the already built receiptMode accessor fix from Diagnostics-32 to restore baseline diagnostic compilation, with no change in receipt logic. Add eligibility regression tests. Production and diagnostic CI pending. Compare real gameplay same settings/profile before/after, Wi-Fi then USB, quality, FPS/age, queue resets, LTR/IDR, audio, thermal and reconnect; no hardware PASS until verified. Revert this specific commit if needed.
+
+## P-MIN24-GOP-DEFAULT-001 — WAITING_FOR_TEST (16.12.2026)
+- Base `6bd2fac95595e0c1b74060d356aa4149a1ccdf28`; production CI 49816479055 unified APK tests, signing and publication SUCCESS at last step inspection; diagnostic CI 49816479039 SUCCESS. Physical P-MIN24 acceptance pending. User explicitly requests matching tested GOP=-1 default in all profiles; only default selection change in the same validation step.
+- Existing key_interval_v4 spinner default/reset/effective preset uses shared DEFAULT_KEY_INTERVAL_SELECTION=8 (on demand); absent service extra uses same mapping. Existing index mapping 0..8, explicit custom per-profile preferences including periodic 10s, initial IDR, requested IDR, LTR and 10s compatibility fallback remain unchanged. No forced migration: persisted old default and explicit 10s are indistinguishable; old custom selections retain their values until manual selection/reset. Standard presets, new custom profiles and resets adopt on demand. No changes to transport, P_MIN24, queue, threads, protocol, bitrate, stable branch or signing. Existing diagnostic stage settings remain explicit. Test shared default/manual mapping/fallback; compare actual game logs requestedInterval=-1/configuredInterval=-1 and recovery on Wi-Fi/USB; CI/device pending. Revert this specific commit if needed.
+
+## WIFI-RX-PARTIAL-001 — WAITING_FOR_TEST (16.12.2026)
+
+- По согласованному плану для beta.343 устраняем преждевременный сброс почти собранного P-кадра при сетевой паузе. База `6f6ac61be2071c1a289b5f32715e124260d4bf74`. Приёмка P-MIN24, GOP и LTR на устройствах остаётся открытой.
+- Только обычный native UDP 60 FPS с расширенным LTR. Если после стандартного срока не хватает одного или двух фрагментов и следующих кадров ещё нет, оставить сборку до меньшего из действующего предела и 101 мс от первого пакета. Учесть продление в ожидании следующего кадра и в сроке LTR. Для потери с шестью недостающими фрагментами и готовым следующим кадром сохраняем исходное поведение.
+- Повторить на обоих устройствах с одним APK ту же игру 20–30 минут по Wi-Fi 1080p60 AVC CBR 10 Мбит/с FIT-ON, IDR по запросу, Opus. Сравнить с beta.343 число сбросов с поздними пакетами, IDR, подтверждение LTR, пропуски при восстановлении, интервалы Surface P99, задержку, FPS и звук. Проверить переподключение, видео, 30 FPS и ADB USB. При отсутствии сравнимых сетевых пауз оставить эффект неподтверждённым. При регрессии согласовать откат коммита WIFI-RX-PARTIAL-001.
+
+
 ## 2026-12-08 — STABLE-PROMOTION-251 — WAITING_FOR_TEST
 
 - User-approved promotion of beta.254 (b1cfb79cc76197333de179667270dec9d4f1883f) to releases, expected v1.0.251. Beta CI PASS; stable build/publication and installed-update smoke pending. No new runtime changes; P5.1.2 and USB hardware gates remain pending. See changelog.
 
 2026-12-08 — REPO-RENAME-HOTFIX-001 — WAITING_FOR_TEST. User-approved stable-only maintenance hotfix independent of beta runtime. Restore canonical GitHub update URL and independent versionCode handling; use existing channel-aware workflow and tests. CI for both branches and actual updater smoke test required; previous media gates unchanged.
+
+## 2026-12-17 — STABLE-PROMOTION-252 — WAITING_FOR_TEST
+
+- User-approved promotion of beta.355 (565cf77c2252b514273041b70f3a12f8583b5043) to releases, expected v1.0.252. Beta CI 49991166788 PASS; stable CI, APK update and hardware smoke checks pending. Runtime identical to beta; no new optimization or closure of existing hardware gates. See changelog.

@@ -21,9 +21,10 @@ import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 /** Real-time 3D city drive; identical time-based scene in every diagnostic slot. */
-final class GameStressView extends GLSurfaceView {
+public final class GameStressView extends GLSurfaceView {
     private final City city=new City();
-    GameStressView(Context context){this(context,false);}
+    public GameStressView(Context context){this(context,false);}
+    public void setDynamic(boolean enabled){city.dynamic=enabled;}
     GameStressView(Context context,boolean directEligible){
         super(context);
         setEGLContextClientVersion(2);
@@ -127,6 +128,7 @@ final class GameStressView extends GLSurfaceView {
         private final float[] projection=new float[16],view=new float[16],vp=new float[16];
         private int program,pos,normal,uv,center,scale,color,eye,time,matrix,alpha;
         private boolean ready;
+        volatile boolean dynamic=false;
         @Override public void onSurfaceCreated(GL10 unused,EGLConfig config){
             try{
                 if(!directSurface.equals(EGL14.EGL_NO_SURFACE)){detachDirect();directError="GL context recreated";}
@@ -211,9 +213,14 @@ final class GameStressView extends GLSurfaceView {
         private void renderFrame(){
             if(!ready)return;
             try{
-                float t=SourceGameClock.phaseMs(SystemClock.elapsedRealtime())/1000f;
+                float raw=SourceGameClock.phaseMs(SystemClock.elapsedRealtime())/1000f;
+                float cycle=raw%20f;
+                // Same heavy mesh/lighting; repeat static -> normal -> fast motion
+                // with a deterministic camera cut, not extra GPU geometry.
+                float t=dynamic?(raw-cycle)*1.755f+(cycle<3f?0f:cycle<10f?(cycle-3f)*1.3f:9.1f+(cycle-10f)*2.6f):raw;
                 float ex=3.0f*(float)Math.sin(t*0.53),ey=3.1f+0.65f*(float)Math.sin(t*1.7);
-                Matrix.setLookAtM(view,0,ex,ey,4,ex+9f*(float)Math.sin(t*0.9),1.6f,-19,0,1,0);
+                float cut=dynamic&&cycle>=10f&&cycle<12f?22f:0f;
+                Matrix.setLookAtM(view,0,ex,ey,4,ex+9f*(float)Math.sin(t*0.9)+cut,1.6f,-19,0,1,0);
                 Matrix.multiplyMM(vp,0,projection,0,view,0);
                 drawCalls=triangles=0;
                 GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT|GLES20.GL_DEPTH_BUFFER_BIT);

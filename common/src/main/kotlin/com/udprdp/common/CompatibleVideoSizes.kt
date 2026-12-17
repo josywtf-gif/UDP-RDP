@@ -18,9 +18,20 @@ object CompatibleVideoSizes {
         val longLimits=listOf(2160,2048,1920).map {
             (it.toLong()*sourceShort/sourceLong).toInt().coerceIn(floor,top)
         }
-        return (listOf(100,98,95,90,85,80,75,70).map {
+        val tiers=(listOf(100,98,95,90,85,80,75,70).map {
             maxOf(floor,top*it/100)
         }+longLimits+floor).distinct().sortedDescending()
+        // Portrait and ultrawide sources may exceed a TV's long-edge limit
+        // even at a 720px short edge. Reserve bounded startup offers for them.
+        if(height<=width && sourceLong*9L<=sourceShort*16L)return tiers
+        val fallback=listOf(1440,1080,720).map {
+            (it.toLong()*sourceShort/sourceLong).toInt()
+        }.filter { it in 16 until floor }.distinct()
+        if(fallback.isEmpty())return tiers
+        // Keep the original top mode, common long-edge limits and 720 tier.
+        // At most 12 tiers * 2 codecs * 2 aligned sizes fit MAX_MODES.
+        val anchors=(listOf(top,floor)+longLimits+fallback).distinct()
+        return (anchors+tiers.filterNot { it in anchors }.take(12-anchors.size)).sortedDescending()
     }
 
     fun aligned(width:Int,height:Int,short:Int,widthAlignment:Int,heightAlignment:Int):List<StreamResolution.Dimensions> {

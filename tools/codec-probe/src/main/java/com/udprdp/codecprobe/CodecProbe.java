@@ -3,6 +3,7 @@ package com.udprdp.codecprobe;
 import android.media.*;
 import android.opengl.*;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.Surface;
 import java.io.File;
@@ -14,7 +15,13 @@ import java.util.function.Consumer;
 final class CodecProbe {
     static final int WIDTH=2344, HEIGHT=1080, FPS=60, BITRATE=12000000, FRAMES=180;
     static final String[] MIMES={"video/avc","video/hevc"};
-    static final String[] MODES={"baseline","layers","refresh"};
+    static final String[] MODES={"baseline","layers","refresh","ltr"};
+    private static final String LTR_COUNT="vendor.qti-ext-enc-ltr-count.num-ltr-frames";
+    private static final String LTR_MARK="vendor.qti-ext-enc-ltr.mark-frame";
+    private static final String LTR_USE="vendor.qti-ext-enc-ltr.use-frame";
+    private static final String LTR_RESPONSE="vendor.qti-ext-enc-info-ltr.ltr-use-mark";
+    private static final String LTR_COUNTER="vendor.qti-ext-enc-info-ltr.counter";
+    private static final class LtrUnsupported extends Exception { LtrUnsupported(String message){super(message);} }
     static String name(String mime,String mode) { return (mime.equals("video/avc")?"avc":"hevc")+"-"+mode+".mp4"; }
     static boolean sampleName(String name) {
         for(String mime:MIMES)for(String mode:MODES)if(name(mime,mode).equals(name))return true;
@@ -63,9 +70,13 @@ final class CodecProbe {
                 try {
                     encode(encoder,mime,mode,target,log);
                     completed=true;
-                    if(decoder!=null)decode(target,decoder,output,log);
+                    if(decoder!=null){
+                        decode(target,decoder,output,log);
+                        if(mode.equals("ltr") || mode.equals("baseline"))decodeGap(target,decoder,output,log);
+                    }
                     else log.accept("DECODE UNVERIFIED: no advertised exact hardware decoder");
                 } catch(InterruptedException e) {throw e;}
+                catch(LtrUnsupported e) {log.accept(mime+" "+mode+" UNSUPPORTED: "+e.getMessage());}
                 catch(Exception e) {log.accept(mime+" "+mode+" FAILED: "+e);}
                 finally {if(!completed)target.delete();}
             }
@@ -90,8 +101,25 @@ final class CodecProbe {
         long bytes=0, started=SystemClock.elapsedRealtime();
         int[] metadataLayers=new int[8];
         LayerEvidence evidence=new LayerEvidence();
+        final boolean ltr=mode.equals("ltr");
         try {
             codec=MediaCodec.createByCodecName(info.getName());
+            if(ltr) {
+                if(Build.VERSION.SDK_INT<31)throw new LtrUnsupported("vendor parameter API requires Android 12+");
+                List<String> supported=codec.getSupportedVendorParameters();
+                for(String key:Arrays.asList(LTR_COUNT,LTR_MARK,LTR_USE,LTR_RESPONSE)) {
+                    MediaCodec.ParameterDescriptor descriptor=supported.contains(key)?codec.getParameterDescriptor(key):null;
+                    if(descriptor==null||descriptor.getType()!=MediaFormat.TYPE_INTEGER)throw new LtrUnsupported("missing integer parameter "+key);
+                }
+                f.setInteger(LTR_COUNT,1);
+                List<String> observed=new ArrayList<>(Collections.singletonList(LTR_RESPONSE));
+                if(supported.contains(LTR_COUNTER)) {
+                    MediaCodec.ParameterDescriptor counter=codec.getParameterDescriptor(LTR_COUNTER);
+                    if(counter!=null&&counter.getType()==MediaFormat.TYPE_INTEGER)observed.add(LTR_COUNTER);
+                }
+                codec.subscribeToVendorParameters(observed);
+                log.accept("LTR configured request: slots=1; mark=30; use=90; slot=0; observed="+observed);
+            }
             codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);
             input=codec.createInputSurface();
             egl=new Egl(input);
@@ -106,6 +134,12 @@ final class CodecProbe {
                 notCancelled();
                 check(SystemClock.elapsedRealtime()-started<25000,"encode timeout");
                 if(submitted<FRAMES) {
+                    if(ltr && LtrProbePlan.command(submitted)!=null) {
+                        Bundle command=new Bundle();
+                        String key=LtrProbePlan.command(submitted)==LtrProbePlan.Command.MARK?LTR_MARK:LTR_USE;
+                        command.putInt(key,0);codec.setParameters(command);
+                        log.accept("LTR request "+key+" slot=0 inputIndex="+submitted+" ptsUs="+LtrProbePlan.ptsUs(submitted));
+                    }
                     egl.draw(submitted);
                     submitted++;
                     long wait=begin+submitted*1000000000L/FPS-System.nanoTime();
@@ -127,6 +161,7 @@ final class CodecProbe {
                             data.position(b.offset);data.limit(b.offset+b.size);
                             evidence.inspect(data,mime.equals("video/hevc"));
                             MediaFormat per=codec.getOutputFormat(ix);
+                            if(ltr)log.accept("LTR output index="+frames+" ptsUs="+b.presentationTimeUs+" key="+((b.flags&MediaCodec.BUFFER_FLAG_KEY_FRAME)!=0)+" response="+(per.containsKey(LTR_RESPONSE)?per.getInteger(LTR_RESPONSE):"absent")+" counter="+(per.containsKey(LTR_COUNTER)?per.getInteger(LTR_COUNTER):"absent"));
                             if(per.containsKey("temporal-layer-id")) {
                                 int id=per.getInteger("temporal-layer-id");
                                 if(id>=0&&id<metadataLayers.length)metadataLayers[id]++;
@@ -145,6 +180,7 @@ final class CodecProbe {
             log.accept("ENC "+mime+" "+mode+" COMPLETE frames="+frames+" bytes="+bytes+" elapsedMs="+(SystemClock.elapsedRealtime()-started)+" "+evidence+" metadataLayers="+Arrays.toString(metadataLayers));
             if(mode.equals("layers"))log.accept("TEMPORAL "+(evidence.twoLayers()?"BITSTREAM_LAYER_EVIDENCE":"UNVERIFIED")+"; dependency and TV decoding still required");
             if(mode.equals("refresh"))log.accept("INTRA_REFRESH UNVERIFIED: output key alone does not establish intra block cycling; inspect exported bitstream against baseline");
+            if(ltr)log.accept("LTR UNVERIFIED: verify exact marked/used AU and decoded pixels against the intact LTR sample.");
         } finally {
             if(mux!=null) {if(muxStarted)try{mux.stop();}catch(Exception ignored){} try{mux.release();}catch(Exception ignored){}}
             if(egl!=null)egl.close();
@@ -153,6 +189,12 @@ final class CodecProbe {
         }
     }
     static void decode(File file,MediaCodecInfo preferred,Surface output,Consumer<String> log) throws Exception {
+        decodeInternal(file,preferred,output,log,false);
+    }
+    static void decodeGap(File file,MediaCodecInfo preferred,Surface output,Consumer<String> log) throws Exception {
+        decodeInternal(file,preferred,output,log,true);
+    }
+    private static void decodeInternal(File file,MediaCodecInfo preferred,Surface output,Consumer<String> log,boolean gap) throws Exception {
         check(output.isValid(),"decoder output Surface unavailable");
         MediaExtractor extractor=new MediaExtractor();
         MediaCodec codec=null;
@@ -173,12 +215,14 @@ final class CodecProbe {
             log.accept("DECODE "+file.getName()+" "+info.getName()+" input="+f);
             codec.configure(f,output,null,0);codec.start();
             boolean inputEnd=false,outputEnd=false;
-            int sent=0,received=0;
+            int sent=0,received=0,skipped=0;
+            if(gap)log.accept("GAP DECODE "+file.getName()+": omit input indices 60..89; no decoder flush");
             long started=SystemClock.elapsedRealtime();
             MediaCodec.BufferInfo b=new MediaCodec.BufferInfo();
             while(!outputEnd) {
                 notCancelled();check(output.isValid(),"Surface lost");check(SystemClock.elapsedRealtime()-started<20000,"decode timeout");
                 if(!inputEnd) {
+                    while(gap && LtrProbePlan.omit(sent+skipped) && extractor.getSampleTime()>=0){extractor.advance();skipped++;}
                     int ix=codec.dequeueInputBuffer(1000);
                     if(ix>=0) {
                         ByteBuffer data=Objects.requireNonNull(codec.getInputBuffer(ix));data.clear();
@@ -196,8 +240,9 @@ final class CodecProbe {
                     codec.releaseOutputBuffer(ix,picture);
                 }
             }
-            check(sent==FRAMES&&received==sent,"decoded "+received+"/"+sent+" expected "+FRAMES);
-            log.accept("DECODE "+file.getName()+" COMPLETE "+received+"/"+sent+" (decoder output, not panel presentation)");
+            int expected=FRAMES-(gap?LtrProbePlan.GAP_COUNT:0);
+            check(sent==expected&&skipped==(gap?LtrProbePlan.GAP_COUNT:0)&&received==sent,"decoded "+received+"/"+sent+" expected "+expected+" skipped="+skipped);
+            log.accept((gap?"GAP DECODE ":"DECODE ")+file.getName()+" COMPLETE "+received+"/"+sent+" skipped="+skipped+" (decoder output count, not pixel integrity or panel presentation)");
         } finally {
             if(codec!=null){try{codec.stop();}catch(Exception ignored){}try{codec.release();}catch(Exception ignored){}}
             extractor.release();

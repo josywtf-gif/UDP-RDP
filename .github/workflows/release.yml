@@ -22,20 +22,87 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+          # The publication branches are not the repository's default branch.
+          # Save reusable Gradle task outputs here instead of only restoring main.
+          cache-read-only: false
+      - name: Prepare native compiler cache
+        id: native-cache
+        run: |
+          if ! command -v ccache >/dev/null 2>&1; then
+            sudo apt-get install -y --no-install-recommends ccache || {
+              echo "::warning::ccache unavailable; continuing with normal compilation"
+              exit 0
+            }
+          fi
+          echo "CCACHE_DIR=$HOME/.cache/udprdp-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=300M" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=$(command -v ccache)" >> "$GITHUB_ENV"
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+      - name: Restore native compiler cache
+        if: steps.native-cache.outputs.enabled == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/udprdp-ccache
+          key: udprdp-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-cache.outputs.image }}-${{ hashFiles('common/src/main/cpp/**', 'common/src/test/cpp/**', 'common/build.gradle.kts') }}
+          restore-keys: |
+            udprdp-ccache-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-cache.outputs.image }}-
+            udprdp-ccache-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.native-cache.outputs.image }}-
       - name: Resolve release channel and independent version
         id: version
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 tools/prune_releases.py version "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
-      - name: Install Android SDK
+      - name: Check preinstalled Android toolchain
+        id: android-tools
+        shell: bash
         run: |
+          echo "sdk=$ANDROID_HOME" >> "$GITHUB_OUTPUT"
+          echo "image=${ImageOS:-linux}" >> "$GITHUB_OUTPUT"
+          if [ ! -x "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] ||
+             [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ]; then
+            echo "restore=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Restore pinned Android toolchain
+        if: steps.android-tools.outputs.restore == 'true'
+        uses: actions/cache@v4
+        continue-on-error: true
+        with:
+          path: |
+            ${{ steps.android-tools.outputs.sdk }}/ndk/27.2.12479018
+            ${{ steps.android-tools.outputs.sdk }}/cmake/3.22.1
+          key: udprdp-android-tools-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.android-tools.outputs.image }}-ndk27.2.12479018-cmake3.22.1
+      - name: Install missing Android SDK components
+        shell: bash
+        run: |
+          packages=()
+          [ -s "$ANDROID_HOME/platforms/android-35/android.jar" ] || packages+=("platforms;android-35")
+          if [ ! -x "$ANDROID_HOME/build-tools/35.0.0/aapt" ] ||
+             [ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]; then
+            packages+=("build-tools;35.0.0")
+          fi
+          if [ ! -x "$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] ||
+             ! grep -Eq '^Pkg.Revision[[:space:]]*=[[:space:]]*27\.2\.12479018[[:space:]]*$' "$ANDROID_HOME/ndk/27.2.12479018/source.properties"; then
+            packages+=("ndk;27.2.12479018")
+          fi
+          if [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/cmake" ] ||
+             [ ! -x "$ANDROID_HOME/cmake/3.22.1/bin/ninja" ] ||
+             ! "$ANDROID_HOME/cmake/3.22.1/bin/cmake" --version | grep -Fxq 'cmake version 3.22.1'; then
+            packages+=("cmake;3.22.1")
+          fi
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "Pinned Android toolchain already available"
+            exit 0
+          fi
           SDKMANAGER="$(command -v sdkmanager || true)"
           if [ -z "$SDKMANAGER" ]; then
             SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -type f -path "*/bin/sdkmanager" | sort -V | tail -1)"
           fi
           test -x "$SDKMANAGER"
           for attempt in 1 2 3; do
-            if "$SDKMANAGER" "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"; then
+            if "$SDKMANAGER" "${packages[@]}"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -48,19 +115,38 @@ jobs:
 
       - name: Test native FEC and compile transport on host
         run: |
-          g++ -std=c++17 -O2 -Wall -Wextra common/src/test/cpp/fec_test.cpp -o /tmp/udprdp-fec-test
+          compiler=(g++)
+          if command -v ccache >/dev/null 2>&1 && [ -n "${CCACHE_DIR:-}" ]; then
+            ccache --zero-stats
+            compiler=(ccache g++)
+          fi
+          "${compiler[@]}" -std=c++17 -O2 -Wall -Wextra -c common/src/test/cpp/fec_test.cpp -o /tmp/udprdp-fec-test.o
+          g++ /tmp/udprdp-fec-test.o -o /tmp/udprdp-fec-test
           /tmp/udprdp-fec-test
-          g++ -std=c++17 -O2 -Wall -Wextra -Werror=return-type -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" common/src/test/cpp/transport_test.cpp -o /tmp/udprdp-transport-test
+          "${compiler[@]}" -std=c++17 -O2 -Wall -Wextra -Werror=return-type -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" -c common/src/test/cpp/transport_test.cpp -o /tmp/udprdp-transport-test.o
+          g++ -pthread /tmp/udprdp-transport-test.o -o /tmp/udprdp-transport-test
           /tmp/udprdp-transport-test
       - name: Test Opus 5 ms audio and loss concealment
         run: |
           cmake -S common/src/main/cpp -B /tmp/udprdp-opus-test -DUDPRDP_HOST_OPUS_TEST=ON -DCMAKE_BUILD_TYPE=Release
-          cmake --build /tmp/udprdp-opus-test --parallel 2
+          cmake --build /tmp/udprdp-opus-test --parallel "$(nproc)"
           ctest --test-dir /tmp/udprdp-opus-test --output-on-failure
       - name: Test release retention policy
         run: python3 -m unittest discover -s tools -p 'test_prune_releases.py'
       - name: Test protocol and build unified APK
-        run: gradle :common:testReleaseUnitTest :sender:assembleRelease --no-daemon -PversionCode="${{ steps.version.outputs.code }}" -PversionName="${{ steps.version.outputs.name }}"
+        shell: bash
+        run: |
+          memory_kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+          heap=2048
+          if [ "$memory_kib" -ge 12582912 ]; then heap=4096; fi
+          echo "Gradle heap: ${heap} MiB; runner memory: ${memory_kib} KiB"
+          gradle :common:testReleaseUnitTest :sender:assembleRelease --no-daemon --build-cache --parallel \
+            "-Dorg.gradle.jvmargs=-Xmx${heap}m -Dfile.encoding=UTF-8" \
+            -Pkotlin.daemon.jvmargs=-Xmx2048m \
+            -PversionCode="${{ steps.version.outputs.code }}" -PversionName="${{ steps.version.outputs.name }}"
+      - name: Native compiler cache statistics
+        if: steps.native-cache.outputs.enabled == 'true'
+        run: ccache --show-stats
       - name: Sign and verify unified release APK
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}

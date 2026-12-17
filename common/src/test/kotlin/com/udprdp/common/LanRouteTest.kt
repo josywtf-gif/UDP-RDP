@@ -5,6 +5,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LanRouteTest {
+    @Test fun newSessionRequiresRouteProofEvenOnReusedControlEndpoint() {
+        assertTrue(LanRoute.requiresPeerValidation(false,false))
+        assertTrue(LanRoute.requiresPeerValidation(false,true))
+        assertTrue(LanRoute.requiresPeerValidation(true,true))
+        assertFalse(LanRoute.requiresPeerValidation(true,false))
+    }
+
     @Test fun permitsCommonWifiEthernetAndHotspotInterfaces() {
         listOf("wlan0","wlan1","swlan0","ap0","softap0","sap0","wifi0","eth0","enp1s0")
             .forEach { assertTrue(it,LanRoute.isLanInterface(it)) }

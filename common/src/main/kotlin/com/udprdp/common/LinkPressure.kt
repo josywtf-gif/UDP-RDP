@@ -1,6 +1,6 @@
 package com.udprdp.common
 
-/** Control-worker only. Transport pressure may change pacing/FEC, never encoder bitrate. */
+/** Control-worker pressure detection; bitrate decisions reuse its existing published state. */
 class LinkPressure {
     private var pressureAt:Long?=null
     private var pressureVotes=0
@@ -19,4 +19,37 @@ class LinkPressure {
         recoveryLossAt=if(severe)now else null
     }
     fun congested(now:Long)=now<pressureUntil
+
+    /** Encoder-worker only. No new sampling thread or pressure detector.
+     * A single 1500ms pressure hold cannot trigger a decrease. No catch-up
+     * steps after a stall; require fresh consecutive observations. */
+    class Bitrate(private val range:IntRange) {
+        private var sampled=-1L
+        private var pressureSince=-1L
+        private var cleanSince=-1L
+        private var changed=-1L
+        fun next(now:Long,ready:Boolean,congested:Boolean,smooth:Boolean,current:Int):Int? {
+            if(sampled>=0 && now-sampled in 0L..249L)return null
+            if(!ready || sampled<0 || now-sampled !in 0L..750L) {
+                pressureSince=-1L;cleanSince=-1L
+            }
+            sampled=now
+            if(!ready)return null
+            val candidate=if(congested) {
+                cleanSince=-1L
+                if(pressureSince<0)pressureSince=now
+                if(now-pressureSince<2000L || (changed>=0 && now-changed<1000L))return null
+                maxOf(range.first,current-500_000)
+            } else {
+                pressureSince=-1L
+                if(smooth){cleanSince=-1L;return null}
+                if(cleanSince<0)cleanSince=now
+                if(now-cleanSince<10_000L || (changed>=0 && now-changed<3000L))return null
+                minOf(range.last,current+250_000)
+            }
+            if(candidate==current)return null
+            changed=now
+            return candidate
+        }
+    }
 }

@@ -204,25 +204,7 @@ class DiagnosticsActivity:com.udprdp.receiver.MainActivity() {
         root.addView(overlay,FrameLayout.LayoutParams(-2,-2,Gravity.TOP or Gravity.START).apply{setMargins(dp(10),dp(10),0,0)})
         window.decorView.systemUiVisibility=View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
     }
-    private fun startTone(){
-        val rate=48000;val pcm=ShortArray(rate)
-        for(i in 0 until 2880){val ramp=minOf(1.0,i/240.0,(2879-i)/240.0);pcm[i]=(sin(i*2.0*PI*880/rate)*ramp*3000).toInt().toShort()}
-        val track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_GAME).setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).setAllowedCapturePolicy(AudioAttributes.ALLOW_CAPTURE_BY_ALL).build())
-            .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-            .setTransferMode(AudioTrack.MODE_STATIC).setBufferSizeInBytes(pcm.size*2).build()
-        tone=track
-        // MODE_STATIC starts in STATE_NO_STATIC_DATA until PCM is written.
-        val before=track.state
-        check(before==AudioTrack.STATE_NO_STATIC_DATA||before==AudioTrack.STATE_INITIALIZED){"AudioTrack: создание, state=$before"}
-        val written=track.write(pcm,0,pcm.size)
-        check(written==pcm.size){"AudioTrack: запись PCM $written/${pcm.size}"}
-        val after=track.state
-        check(after==AudioTrack.STATE_INITIALIZED){"AudioTrack: после записи state=$after"}
-        val loop=track.setLoopPoints(0,pcm.size,-1)
-        check(loop==AudioTrack.SUCCESS){"AudioTrack: цикл, code=$loop"}
-        track.play()
-        check(track.playState==AudioTrack.PLAYSTATE_PLAYING){"AudioTrack: воспроизведение state=${track.playState}"}
-    }
+    private fun startTone(){tone=GameStressAudio.start()}
     private fun stopRun(){if(game!=null){DiagnosticSuite.status="Остановка…";stopService(Intent(this,StreamService::class.java))}}
     private fun closeScene(){
         if(useLoopback)stopEmbeddedReceiver()

@@ -248,28 +248,25 @@ internal class UsbReceiverBridge(context: Context, private val lost: () -> Unit)
             }
         }
         private fun video(s: AdbUsbHost.Stream) {
-            val b = ByteArray(64 * 1024)
-            val first = s.input.read(b)
-            if (first < 0 || !streaming) return
+            fun current() = wanted(UsbTunnel.VIDEO) && !disconnecting &&
+                host?.alive==true && channels[UsbTunnel.VIDEO]===s
+            val first = s.takeVideoChunk() ?: return
+            if (!current()) return
             // The sender only connects after the TV's decoder-ready ACK.
-            // If the decoder generation has already changed, drop this
-            // connection rather than carrying old frame bytes into a new one.
+            // Publish the socket under the existing host lock so disconnect
+            // cannot miss a local socket belonging to an obsolete channel.
             Socket().use { local ->
-                videoLocal=local
+                synchronized(hostLock) {
+                    if(!current())return
+                    videoLocal=local
+                }
                 try {
-                    if(!wanted(UsbTunnel.VIDEO))return
+                    if(!current())return
                     UsbTunnel.prepare(local)
                     local.connect(InetSocketAddress(UsbTunnel.loopback, Wire.VIDEO), 500)
-                    val out = local.getOutputStream()
-                    videoWriteTiming.begin()
-                    try { out.write(b, 0, first) } finally { videoWriteTiming.end() }
-                    while (s.alive && wanted(UsbTunnel.VIDEO)) {
-                        val n = s.input.read(b)
-                        if (n < 0) break
-                        videoWriteTiming.begin()
-                        try { out.write(b, 0, n) } finally { videoWriteTiming.end() }
-                    }
-                } finally { if(videoLocal===local)videoLocal=null }
+                    // A final WRTE may still be queued after peer CLSE.
+                    UsbTunnel.relayVideo(first,local.getOutputStream(),videoWriteTiming,::current,s::takeVideoChunk)
+                } finally { synchronized(hostLock) { if(videoLocal===local)videoLocal=null } }
             }
         }
         private fun disconnect(expected:AdbUsbHost?=null):Boolean {

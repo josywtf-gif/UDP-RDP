@@ -257,20 +257,34 @@ internal class AdbUsbHost(
             else false
         }
 
+        // The reader allocates a separate array for each WRTE. Return ownership
+        // to the single consumer, granting the next credit only on dequeue.
+        private fun takeChunk():ByteArray? {
+            while(alive || incoming.isNotEmpty()) {
+                val chunk=incoming.poll(250,TimeUnit.MILLISECONDS) ?: continue
+                if(alive) {
+                    val video=port==UsbTunnel.VIDEO
+                    val start=if(video)System.nanoTime() else 0L
+                    try { send(OKAY,local,remote) }
+                    finally { if(video)videoAckTiming.recordSince(start) }
+                }
+                if(chunk.isNotEmpty())return chunk
+            }
+            return null
+        }
+
+        fun takeVideoChunk():ByteArray? {
+            check(port==UsbTunnel.VIDEO)
+            return takeChunk()
+        }
+
         val input: InputStream = object : InputStream() {
             private var chunk = ByteArray(0)
             private var at = 0
             private fun ensureChunk():Boolean {
-                while(at==chunk.size) {
-                    if(!alive && incoming.isEmpty())return false
-                    chunk=incoming.poll(250,TimeUnit.MILLISECONDS) ?: continue
+                if(at==chunk.size) {
+                    chunk=takeChunk() ?: return false
                     at=0
-                    if(alive) {
-                        val video=port==UsbTunnel.VIDEO
-                        val start=if(video)System.nanoTime() else 0L
-                        try { send(OKAY,local,remote) }
-                        finally { if(video)videoAckTiming.recordSince(start) }
-                    }
                 }
                 return true
             }

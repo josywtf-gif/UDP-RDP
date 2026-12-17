@@ -42,14 +42,17 @@ class AmbientBackground:Drawable() {
         val w=bounds.width().toFloat().coerceAtLeast(1f)
         val h=bounds.height().toFloat().coerceAtLeast(1f)
         base.shader=LinearGradient(0f,0f,w,h,
-            intArrayOf(0xFF080B0A.toInt(),0xFF0C0F0E.toInt(),0xFF070908.toInt()),
+            if(Ui.isLight)intArrayOf(0xFFF2F6F3.toInt(),0xFFE8F0EB.toInt(),0xFFFAFCFA.toInt())
+            else intArrayOf(0xFF080B0A.toInt(),0xFF0C0F0E.toInt(),0xFF070908.toInt()),
             null,Shader.TileMode.CLAMP)
         val radius=maxOf(w,h)*0.82f
         green.shader=RadialGradient(0f,0f,radius,
-            intArrayOf(0x88103525.toInt(),0x441A2B23,Color.TRANSPARENT),
+            if(Ui.isLight)intArrayOf(0x665DAE83,0x2264B48D,Color.TRANSPARENT)
+            else intArrayOf(0x88103525.toInt(),0x441A2B23,Color.TRANSPARENT),
             floatArrayOf(0f,0.42f,1f),Shader.TileMode.CLAMP)
         graphite.shader=RadialGradient(0f,0f,radius*0.85f,
-            intArrayOf(0x66303634,0x28272D2B,Color.TRANSPARENT),
+            if(Ui.isLight)intArrayOf(0x66C7D9D0,0x22B7C9BF,Color.TRANSPARENT)
+            else intArrayOf(0x66303634,0x28272D2B,Color.TRANSPARENT),
             null,Shader.TileMode.CLAMP)
     }
 

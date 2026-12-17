@@ -2,8 +2,9 @@
 #include <cassert>
 #include <iostream>
 
-static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false){
+static void roundTrip(bool tcp,bool smooth=false,bool discontinuity=false,bool usbVideoTx=false){
     Engine rx,tx;
+    tx.usbVideoTx=usbVideoTx;
     rx.tcp=tx.tcp=tcp;rx.smooth=tx.smooth=smooth;rx.receiver=true;
     rx.token=tx.token=0xABC123;
     auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
@@ -529,15 +530,74 @@ static void largeDeltaBudgetRoundTrip(){
     assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
     tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
     assert(tx.init());
-    std::vector<uint8_t> large(360000,42),small(4096,17);std::vector<Frame> frames;
-    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<3)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
+    std::vector<uint8_t> large(360000,42),small(4096,17),queued(80000,43);std::vector<Frame> frames;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<4)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
     assert(tx.sendFrame(1,KEY,1000000,0,small.data(),small.size(),12000000,2,false));
     assert(tx.sendFrame(2,0,1016667,0,large.data(),large.size(),12000000,2,false,90000));
     assert(tx.sendFrame(3,0,1033334,0,small.data(),small.size(),12000000,2,false));
-    reader.join();assert(frames.size()==3&&frames[1].data==large&&frames[2].data==small&&rx.losses==0);
+    const auto window=std::chrono::duration_cast<std::chrono::nanoseconds>((Clock::now()+100ms).time_since_epoch()).count();
+    assert(tx.sendFrame(4,0,1050001,0,queued.data(),queued.size(),12000000,2,false,45000,window));
+    assert(tx.txNormalDeltaMaxMbps>=70&&tx.txNormalDeltaMaxMbps<=80);
+    reader.join();assert(frames.size()==4&&frames[1].data==large&&frames[2].data==small&&frames[3].data==queued&&rx.losses==0);
 }
-static void tcpFailureDiagnostics(){
-    Engine tx;tx.tcp=true;
+static void adaptiveLargeDeltaPreflight(){
+    // beta.306: 786038 bytes, 3 parity shards, 89328 us remaining budget.
+    // The existing gentle 80 Mbps ceiling cannot carry even the ideal wire
+    // payload. No partial AU should reach the socket before recovery.
+    Engine rx(60),tx(60);rx.receiver=true;rx.token=tx.token=123;
+    auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+    a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);rx.peerLen=sizeof(*a);
+    assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
+    assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+    tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+    assert(tx.init());
+    std::vector<uint8_t> impossible(786038,42),key(4096,17),viable(200000,31);
+    assert(!tx.sendFrame(1,0,1000000,0,impossible.data(),impossible.size(),10000000,3,true,89328));
+    assert(tx.txDatagrams==0&&tx.txCalls==0&&tx.txLargeDeltaMaxMbps==80);
+    // Keep the original discontinuity/IDR path and viable adaptive P delivery.
+    std::vector<Frame> frames;
+    std::thread reader([&]{auto stop=Clock::now()+2s;while(Clock::now()<stop&&frames.size()<2)if(auto f=rx.receiveUdp())frames.push_back(std::move(*f));});
+    assert(tx.sendFrame(2,KEY|DISCONTINUITY,1016667,0,key.data(),key.size(),10000000,3,true,90000));
+    assert(tx.sendFrame(3,0,1033334,0,viable.data(),viable.size(),10000000,3,true,90000));
+    reader.join();
+    assert(frames.size()==2&&frames[0].id==2&&frames[0].data==key&&frames[1].id==3&&frames[1].data==viable&&rx.losses==0);
+}
+static void tcpWriteBoundaries(bool usb){
+    // Record boundaries expose the number of writes without assuming TCP packetization.
+    int pair[2];assert(socketpair(AF_UNIX,SOCK_SEQPACKET,0,pair)==0);
+    Engine tx;tx.tcp=true;tx.fd=pair[0];tx.usbVideoTx=usb;
+    const uint8_t bytes[]={1,2,3,4};
+    assert(tx.sendFrame(1,0,123,0,bytes,sizeof(bytes),10000000));
+    uint8_t wire[36+sizeof(bytes)]{};
+    const auto first=recv(pair[1],wire,sizeof(wire),MSG_DONTWAIT);
+    assert(first==(usb?40:36));
+    if(!usb)assert(recv(pair[1],wire+36,sizeof(bytes),MSG_DONTWAIT)==4);
+    assert(u32(wire)==TCP_MAGIC && u32(wire+28)==sizeof(bytes));
+    assert(u32(wire+32)==crc32(bytes,sizeof(bytes)));
+    assert(std::equal(bytes,bytes+sizeof(bytes),wire+36));
+    assert(recv(pair[1],wire,sizeof(wire),MSG_DONTWAIT)<0&&errno==EAGAIN);
+    close(pair[1]);
+}
+static void usbShortWrite(){
+    int pair[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+    Engine tx;tx.tcp=true;tx.usbVideoTx=true;tx.fd=pair[0];
+    int small=4096;assert(setsockopt(tx.fd,SOL_SOCKET,SO_SNDBUF,&small,sizeof(small))==0);
+    std::vector<uint8_t> data(256*1024),wire(36+data.size());
+    for(size_t i=0;i<data.size();i++)data[i]=uint8_t(i*7+i/251);
+    std::thread reader([&]{
+        assert(recv(pair[1],wire.data(),wire.size(),MSG_WAITALL)==ssize_t(wire.size()));
+    });
+    uint8_t header[36]{};p32(header,TCP_MAGIC);
+    assert(tx.writeTcpFrame(header,data.data(),data.size(),Clock::now()+2s));
+    shutdown(tx.fd,SHUT_WR);
+    reader.join();
+    assert(std::equal(header,header+36,wire.begin()));
+    assert(std::equal(data.begin(),data.end(),wire.begin()+36));
+    assert(recv(pair[1],wire.data(),wire.size(),0)==0);
+    close(pair[1]);
+}
+static void tcpFailureDiagnostics(bool usb){
+    Engine tx;tx.tcp=true;tx.usbVideoTx=usb;
     const uint8_t bytes[]={1,2,3,4};
     assert(!tx.sendFrame(1,KEY,0,0,bytes,sizeof(bytes),12000000,3,false,1));
     assert(tx.tcpFailureStage==Engine::TCP_DEADLINE&&tx.tcpFailureErrno==ETIMEDOUT);
@@ -546,8 +606,9 @@ static void tcpFailureDiagnostics(){
     assert(!tx.sendFrame(2,KEY,0,0,bytes,sizeof(bytes),12000000));
     assert(tx.tcpFailureStage==Engine::TCP_HEADER&&tx.tcpFailureErrno==EPIPE);
     assert(tx.fd==-1);
-    assert(!tx.writeAll(bytes,sizeof(bytes),Clock::now()-1ms));
-    assert(tx.tcpFailureErrno==ETIMEDOUT);
+    uint8_t header[36]{};
+    assert(!tx.writeTcpFrame(header,bytes,sizeof(bytes),Clock::now()-1ms));
+    assert(tx.tcpFailureErrno==ETIMEDOUT&&tx.tcpBytesRemaining==36);
     assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
     tx.fd=pair[0];
     assert(tx.sendFrame(3,KEY,0,0,bytes,sizeof(bytes),12000000));
@@ -555,8 +616,48 @@ static void tcpFailureDiagnostics(){
     assert(tx.tcpBytesRemaining==-1&&tx.tcpWouldBlock==0&&tx.tcpOutq==-1);
     close(pair[1]);
 }
-static void tcpBackpressureSnapshot(){
+static void tcpPartialAssemblyDeadline(){
+    // Exercise both split header and split body using real stream sockets.
+    // Backdate the existing first-byte timestamp instead of sleeping.
+    for(size_t prefix:{size_t(12),size_t(38)})for(bool expired:{false,true})for(bool tailReady:{false,true}){
+        Engine rx;rx.tcp=true;rx.receiver=true;rx.token=123;
+        int pair[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+        rx.client=pair[0];
+        uint8_t bytes[40]{};
+        p32(bytes,TCP_MAGIC);p32(bytes+4,rx.token);p32(bytes+8,1);
+        p32(bytes+12,KEY);p64(bytes+16,1000);p32(bytes+24,0);p32(bytes+28,4);
+        bytes[36]=1;bytes[37]=2;bytes[38]=3;bytes[39]=4;
+        p32(bytes+32,crc32(bytes+36,4));
+        assert(send(pair[1],bytes,prefix,MSG_NOSIGNAL)==ssize_t(prefix));
+        assert(!rx.receiveTcp());
+        assert(rx.partial!=Clock::time_point{}&&rx.losses==0);
+        assert(rx.headRead==std::min(prefix,size_t(36))&&rx.bodyRead==(prefix>36?prefix-36:0));
+        if(expired)rx.partial=Clock::now()-200ms;
+        if(tailReady)assert(send(pair[1],bytes+prefix,sizeof(bytes)-prefix,MSG_NOSIGNAL)==ssize_t(sizeof(bytes)-prefix));
+        auto frame=rx.receiveTcp();
+        if(expired){
+            assert(!frame&&rx.client==-1&&rx.losses==1&&rx.packets==0);
+            assert(rx.headRead==0&&rx.bodyRead==0&&rx.partial==Clock::time_point{});
+            // A new connection can submit a fresh key without stale bytes.
+            close(pair[1]);assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+            rx.client=pair[0];p32(bytes+8,2);
+            assert(send(pair[1],bytes,sizeof(bytes),MSG_NOSIGNAL)==ssize_t(sizeof(bytes)));
+            auto fresh=rx.receiveTcp();
+            assert(fresh&&fresh->id==2&&fresh->data==std::vector<uint8_t>({1,2,3,4}));
+            assert(rx.losses==1&&rx.packets==1);
+        }else if(tailReady){
+            assert(frame&&frame->id==1&&frame->data==std::vector<uint8_t>({1,2,3,4}));
+            assert(rx.client>=0&&rx.losses==0&&rx.packets==1);
+        }else{
+            assert(!frame&&rx.client>=0&&rx.losses==0&&rx.packets==0);
+            assert(rx.partial!=Clock::time_point{});
+        }
+        close(pair[1]);
+    }
+}
+static void tcpBackpressureSnapshot(bool usb){
     Engine rx,tx;rx.tcp=tx.tcp=true;rx.receiver=true;rx.token=tx.token=123;
+    tx.usbVideoTx=usb;
     auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
     a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);a->sin_port=0;rx.peerLen=sizeof(*a);
     assert(rx.init());sockaddr_in local{};socklen_t len=sizeof(local);
@@ -574,10 +675,84 @@ static void tcpBackpressureSnapshot(){
     // Unsupported SIOCOUTQNSD may return -1; a supported count cannot be negative.
     assert(tx.tcpNotSent>=-1);
 }
+static void boundedLargeDeltaWakeCompensation(){
+    const auto origin=Clock::now();
+    for(int rate:{30000000,50000000,80000000,100000000})
+        for(int bytes:{40,1320,2640,5280})
+            for(int late=0;late<=2000;late+=10)for(bool compensate:{false,true}){
+                Engine tx;tx.nextPacketBurst=origin;tx.burstStarted=origin+std::chrono::microseconds(late);
+                tx.burstBytes=bytes;tx.burstPackets=4;tx.burstRate=rate;
+                const auto start=tx.burstStarted;
+                const auto duration=std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(int64_t(bytes)*8000000000LL/rate));
+                tx.finishBurst(compensate);
+                assert(tx.nextPacketBurst>=origin+duration);
+                assert(tx.nextPacketBurst>=start);
+                assert(tx.nextPacketBurst<=start+duration);
+                if(!compensate)assert(tx.nextPacketBurst==start+duration);
+                assert(tx.burstBytes==0&&tx.burstPackets==0&&tx.burstRate==0&&tx.burstStarted==Clock::time_point{});
+                const auto debt=tx.nextPacketBurst;tx.finishBurst(compensate);assert(tx.nextPacketBurst==debt);
+            }
+    auto simulate=[&](bool compensate){
+        Engine tx;tx.nextPacketBurst=origin;
+        for(int i=0;i<100;i++){
+            tx.burstStarted=tx.nextPacketBurst+80us;
+            tx.burstBytes=5280;tx.burstPackets=4;tx.burstRate=100000000;
+            tx.finishBurst(compensate);
+        }
+        return std::chrono::duration_cast<std::chrono::microseconds>(tx.nextPacketBurst-origin).count();
+    };
+    assert(simulate(false)==50240&&simulate(true)==42240);
+}
+static void ordinaryDeltaWindowWakeGuards(){
+    assert(normalWindowWake(false,false,80000,10000000,0,0,45000,16667));
+    assert(!normalWindowWake(true,false,80000,10000000,0,0,45000,16667));
+    assert(!normalWindowWake(false,true,80000,10000000,0,0,45000,16667));
+    assert(!normalWindowWake(false,false,LARGE_DELTA_BYTES,10000000,0,0,45000,16667));
+    assert(!normalWindowWake(false,false,80000,16000001,0,0,45000,16667));
+    assert(!normalWindowWake(false,false,80000,10000000,40,0,45000,16667));
+    assert(!normalWindowWake(false,false,80000,10000000,0,80,45000,16667));
+    assert(!normalWindowWake(false,false,80000,10000000,0,0,0,16667));
+    assert(!normalWindowWake(false,false,80000,10000000,0,0,45000,33333));
+    const auto origin=Clock::now()-2ms;
+    auto schedule=[&](Clock::time_point until){
+        Engine tx;tx.nextPacketBurst=origin;tx.burstStarted=origin+80us;
+        tx.burstBytes=5280;tx.burstPackets=4;tx.burstRate=100000000;
+        tx.finishBurst(true,until);
+        return tx.nextPacketBurst-origin;
+    };
+    assert(schedule(origin)==schedule(Clock::time_point::max())+80us);
+}
 int main(){
-    tcpFailureDiagnostics();tcpBackpressureSnapshot();
+    {Engine a(30),b(60);assert(&a.fpsTuning!=&b.fpsTuning);
+     assert(!a.fpsTuning.preflightGentleLarge&&b.fpsTuning.preflightGentleLarge);
+     for(auto* e:{&a,&b}){
+         assert(e->fpsTuning.keyTargetMs==18&&e->fpsTuning.deltaTargetMs==8);
+         assert(e->fpsTuning.slowEnterUs==27000&&e->fpsTuning.slowExitUs==23000);
+         assert(e->fpsTuning.gentleKeyMs==16&&e->fpsTuning.gentleDeltaMs==10);
+         assert(e->fpsTuning.keySpanMinUs==25000&&e->fpsTuning.keySpanMaxUs==50000);
+         assert(e->recoveryWait(false,true,Clock::now())==50ms);
+         assert(e->recoveryWait(false,false,Clock::now())==65ms);
+         assert(e->recoveryWait(true,false,Clock::now())==120ms);
+     }}
+    boundedLargeDeltaWakeCompensation();
+    ordinaryDeltaWindowWakeGuards();
+    // beta.268: reject only when the ideal pacing time cannot fit.
+    assert(largeDeltaFits(4000000,120000000,37856,0));
+    assert(!largeDeltaFits(4000000,80000000,37856,0));
+    assert(!largeDeltaFits(4000000,120000000,37856,10000));
+    assert(!largeDeltaFits(1500000,120000000,1000,1000));
+    {Engine e;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==40&&e.largeDeltaMbps==80);
+     e.setDeltaPacing(0,121);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
+     e.tcp=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
+     e.tcp=false;e.receiver=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);
+     e.receiver=false;e.smooth=true;e.setDeltaPacing(40,80);assert(e.normalDeltaMbps==0&&e.largeDeltaMbps==0);}
+    for(bool usb:{false,true}){
+        tcpWriteBoundaries(usb);tcpFailureDiagnostics(usb);tcpBackpressureSnapshot(usb);
+    }
+    usbShortWrite();roundTrip(true,false,true,true);tcpPartialAssemblyDeadline();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
+    adaptiveLargeDeltaPreflight();
     explicitSourceRoundTrip(false);explicitSourceRoundTrip(true);
     explicitDiscontinuityResumesWithoutWaitingForOldReferences();
     highCadenceBudgetReservesTimeForDecode();
@@ -588,6 +763,26 @@ int main(){
     reusedAssemblyClearsParityAndPadding();fourSuccessorsBoundRecovery();
     compactSingleShardParity();fastVerifiedKeyRecovery();highCadenceBacklogDeadline();
     partialProgressDoesNotExtendForever();adaptivePacingRoundTrip();
+    // WIFI-PACING-25-001: isolate ordinary 60-fps AUTO 10-Mbps pacing.
+    {const auto target=[](bool key,bool gentle,size_t n,int bitrate,int normal,int large,int64_t cadence,int fps){
+         return deltaPacingTargetMbps(key,gentle,n,bitrate,normal,large,cadence,nativeFpsTuning(fps).normal10MbpsTarget);
+     };
+     assert(target(false,false,20*1024,10000000,0,0,16667,60)==25);
+     assert(target(false,false,20*1024,10000000,0,0,16667,30)==0);
+     assert(target(false,false,20*1024,10000000,0,0,33333,60)==0);
+     assert(target(false,false,20*1024,10000000,0,0,21000,60)==0);
+     assert(target(false,false,20*1024,8000000,0,0,16667,60)==0);
+     assert(target(false,false,20*1024,12000000,0,0,16667,60)==0);
+     assert(target(false,false,20*1024,10000000,35,0,16667,60)==35);
+     assert(target(false,false,LARGE_DELTA_BYTES,10000000,0,0,16667,60)==50);
+     assert(target(true,false,20*1024,10000000,0,0,16667,60)==0);
+     assert(target(false,true,20*1024,10000000,0,0,16667,60)==0);
+     const int t=target(false,false,20*1024,10000000,0,0,16667,60);
+     const int floor=pacingFloorUs(false,false,20*1024,10000000,0,45000,16667);
+     assert(floor==14667);
+     assert(boundedPacingRate(40000000,200000,10000000,false,false,t,floor)==25000000);
+     assert(boundedPacingRate(80000000,600000,10000000,false,false,t,floor)==40908161);
+    }
     // Independent fast-path normal/large delta targets.
     assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES-1,10000000,0,0)==0);
     assert(deltaPacingTargetMbps(false,false,LARGE_DELTA_BYTES,10000000,0,0)==50);
@@ -606,15 +801,45 @@ int main(){
     assert(boundedPacingRate(40000000,200000,4000000,false,true)==12000000);
     assert(boundedPacingRate(160000000,3200000,4000000,true,true)<=36000000);
     // Large AUTO delta bursts: drain earlier within the existing hard limit.
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000)==24000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,27051)==22051);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,1000)==16000);
-    assert(largeDeltaFloorUs(true,false,LARGE_DELTA_BYTES,10000000,0,27051)==32000);
-    assert(largeDeltaFloorUs(false,true,LARGE_DELTA_BYTES,10000000,0,27051)==32000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES-1,10000000,0,27051)==32000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,55,27051)==32000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,25000000,0,27051)==32000);
-    assert(largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,0)==32000);
+    // P1: beta.258 failed with 294316 payload bytes and 36462us remaining.
+    const int64_t largeBits=3200000; // representative payload + RTP/RS overhead
+    const auto urgent=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,36462,16667);
+    assert(urgent==16667);
+    assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000)==80000000);
+    assert(boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,urgent)==120000000);
+    const auto early=autoLargeDeltaDeadlineUs(false,false,294316,10000000,0,90000,16667);
+    assert(early==16667);
+    const auto earlyRate=boundedPacingRate(120000000,largeBits,10000000,false,false,50,24000,early);
+    assert(earlyRate==120000000);
+    assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,24000,early)==62500000);
+    // P1.1: allow the existing rate floor before a burst consumes the FIFO budget.
+    assert(boundedPacingRate(120000000,2400000,10000000,false,false,50,24000,33334)==80000000);
+    assert(boundedPacingRate(120000000,2400000,10000000,false,false,50,24000,early)==100000000);
+    assert(autoLargeDeltaDeadlineUs(false,false,248180,10000000,0,23047,16667)==16667);
+    // beta.260: reduce early queue buildup; an already-late AU still cannot exceed the existing ceiling.
+    assert(autoLargeDeltaDeadlineUs(false,false,261230,10000000,0,19569,16667)==14569);
+    assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,
+        pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000,16667),early)==89998200);
+    for(bool key:{false,true})for(bool gentle:{false,true})
+        for(size_t bytes:{LARGE_DELTA_BYTES-1,LARGE_DELTA_BYTES})
+            for(int bitrate:{0,10000000,16000000,16000001})
+                for(int manual:{0,55})for(int budget:{0,5000,36462})
+                    for(int cadence:{13999,14000,16667,20000,20001,33333}){
+                        const auto d=autoLargeDeltaDeadlineUs(key,gentle,bytes,bitrate,manual,budget,cadence);
+                        const bool eligible=!key&&!gentle&&bytes>=LARGE_DELTA_BYTES&&bitrate>0&&bitrate<=16000000&&manual==0&&budget>5000&&cadence>=14000&&cadence<=20000;
+                        assert(d==(eligible?std::min(std::max(16000,cadence),budget-5000):0));
+                    }
+    assert(boundedPacingRate(120000000,largeBits,10000000,false,true,0,32000,urgent)==
+           boundedPacingRate(120000000,largeBits,10000000,false,true,0,32000));
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,90000,16667)==16667);
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,27051,16667)==16667);
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,1000,16667)==16000);
+    assert(pacingFloorUs(true,false,LARGE_DELTA_BYTES,10000000,0,27051,16667)==25000);
+    assert(pacingFloorUs(false,true,LARGE_DELTA_BYTES,10000000,0,27051,16667)==32000);
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES-1,10000000,0,27051,16667)==14667);
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,55,27051,16667)==32000);
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,25000000,0,27051,16667)==32000);
+    assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,10000000,0,0,16667)==32000);
     assert(boundedPacingRate(120000000,1500000,10000000,false,false,50,24000)==62500000);
     assert(boundedPacingRate(120000000,3000000,10000000,false,false,50,16000)==80000000);
     for(int bitrate : {6000000,10000000,14000000,16000000})
@@ -622,8 +847,62 @@ int main(){
             for(int bits : {1400000,1600000,2500000,3500000}){
                 const auto old=boundedPacingRate(120000000,bits,bitrate,false,false,50);
                 const auto now=boundedPacingRate(120000000,bits,bitrate,false,false,50,
-                    largeDeltaFloorUs(false,false,LARGE_DELTA_BYTES,bitrate,0,budget));
+                    pacingFloorUs(false,false,LARGE_DELTA_BYTES,bitrate,0,budget,16667));
                 assert(now>=old&&now<=80000000);
+            }
+    // Normal AUTO delta pacing at fast 60 Hz: only raise the existing
+    // rate floor when wire size needs it; all other paths retain their policy.
+    assert(pacingFloorUs(false,false,60*1024,10000000,0,45000,16667)==14667);
+    assert(pacingFloorUs(false,false,60*1024,10000000,0,45000,33333)==32000);
+    assert(pacingFloorUs(false,false,60*1024,10000000,0,45000,21000)==32000);
+    assert(pacingFloorUs(false,false,60*1024,10000000,0,45000,10000)==32000);
+    assert(pacingFloorUs(false,false,60*1024,10000000,35,45000,16667)==32000);
+    assert(pacingFloorUs(false,true,60*1024,10000000,0,45000,16667)==32000);
+    assert(pacingFloorUs(true,false,60*1024,10000000,0,45000,16667)==90000);
+    assert(pacingFloorUs(false,false,60*1024,25000000,0,45000,16667)==32000);
+    assert(pacingFloorUs(false,false,60*1024,10000000,0,0,16667)==32000);
+    assert(boundedPacingRate(40000000,200000,10000000,false,false,0,14667)==30000000);
+    assert(boundedPacingRate(80000000,600000,10000000,false,false,0,14667)==40908161);
+    for(int bitrate : {6000000,10000000,14000000,16000000})
+        for(int cadence : {14000,16667,18000,20000})
+            for(int bits : {100000,300000,600000,900000,1400000}){
+                const auto old=boundedPacingRate(120000000,bits,bitrate,false,false);
+                const auto now=boundedPacingRate(120000000,bits,bitrate,false,false,0,
+                    pacingFloorUs(false,false,60*1024,bitrate,0,45000,cadence));
+                assert(now>=old&&now<=80000000);
+                if(bits<=old*14/1000)assert(now==old);
+            }
+    for(int bitrate : {6000000,10000000,14000000,16000000})
+        for(int budget : {1000,16000,27051,30142,30841,90000})
+            for(int cadence : {10000,16667,33333})
+                assert(pacingFloorUs(false,false,LARGE_DELTA_BYTES,bitrate,0,budget,cadence)==
+                    (cadence==16667&&budget>5000?std::min(16667,budget-5000):std::clamp(budget-5000,16000,24000)));
+    // TEST20 beta.263: 341840 B, 3 parity shards, 31386us remaining.
+    const auto testDeadline=autoLargeDeltaDeadlineUs(false,false,341840,10000000,0,31386,16667);
+    const int64_t testBits=(341840LL+(268+27*3)*40+27*1280*3)*8;
+    const auto testRate=boundedPacingRate(120000000,testBits,10000000,false,false,50,
+        pacingFloorUs(false,false,341840,10000000,0,31386,16667),testDeadline);
+    assert(testRate==120000000 && testBits*1000000/testRate<31386);
+    assert(testBits*1000000/100000000>31386);
+    assert(pacingFloorUs(false,false,139039,10000000,0,13963,16667)==8963);
+    assert(boundedPacingRate(120000000,1400000,10000000,false,false,50,8963,8963)==120000000);
+    // Clean large IDR: use the existing bounded rate floor, not a new queue.
+    assert(pacingFloorUs(true,false,64*1024,10000000,0,120000,16667)==33334);
+    assert(pacingFloorUs(true,true,64*1024,10000000,0,120000,16667)==90000);
+    assert(pacingFloorUs(true,false,64*1024,10000000,0,120000,33333)==90000);
+    assert(pacingFloorUs(true,false,64*1024,25000000,0,120000,16667)==90000);
+    assert(pacingFloorUs(true,false,64*1024,10000000,0,0,16667)==90000);
+    assert(pacingFloorUs(true,false,64*1024-1,10000000,0,120000,16667)==90000);
+    for(int bitrate : {6000000,10000000,14000000,16000000})
+        for(int cadence : {14000,16667,18000,20000})
+            for(int bits : {600000,1500000,2500000,4000000}){
+                const auto old=boundedPacingRate(40000000,bits,bitrate,true,false);
+                const auto now=boundedPacingRate(40000000,bits,bitrate,true,false,0,
+                    pacingFloorUs(true,false,128*1024,bitrate,0,120000,cadence));
+                assert(now>=old&&now<=100000000);
+                assert(boundedPacingRate(40000000,bits,bitrate,true,true,0,
+                    pacingFloorUs(true,true,128*1024,bitrate,0,120000,cadence))==
+                    boundedPacingRate(40000000,bits,bitrate,true,true));
             }
     // Preserve ordinary preset behavior, but a 50 Mbps source plus parity
     // must not be paced below its sustainable wire rate by a software cap.

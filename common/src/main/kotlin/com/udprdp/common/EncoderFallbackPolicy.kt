@@ -6,6 +6,18 @@ package com.udprdp.common
 object EncoderFallbackPolicy {
     enum class Step { REDUCE_RATE_QP, SYNC, WITHOUT_VENDOR, REDUCE_FORMAT, FAIL }
 
+    // Append only: preserve persisted spinner indices. Default is on demand.
+    private val keyIntervals=listOf(.5f,1f,2f,5f,10f,20f,30f,60f,-1f)
+    const val DEFAULT_KEY_INTERVAL_SELECTION=8
+    fun keyIntervalForSelection(index:Int):Float=keyIntervals.getOrElse(index){10f}
+    fun keyInterval(requested:Float,rejected:Boolean):Float =
+        if(requested==-1f && rejected)10f else requested
+
+    // Diagnostics-32: the standard P-only floor was observed even without advertised qp-bounds.
+    // Do not assume the same behavior on another codec or in VBR.
+    fun pMin24Eligible(codec:String,mime:String,fps:Int,api:Int,cbr:Boolean):Boolean =
+        api>=31 && codec=="c2.qti.avc.encoder" && mime=="video/avc" && cbr && FixedFpsPolicy.forFps(fps)!=null
+
     fun preserveVendor(codec:String,mime:String,shortEdge:Int,fps:Int,hz:Float?):Boolean =
         codec=="c2.qti.avc.encoder" && mime=="video/avc" && shortEdge==1080 && fps==60 &&
             hz!=null && hz.isFinite() && kotlin.math.abs(hz-60f)<=1f

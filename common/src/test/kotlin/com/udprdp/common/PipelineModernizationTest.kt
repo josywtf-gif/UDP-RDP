@@ -56,6 +56,20 @@ class PipelineModernizationTest {
         assertEquals(0,b.nativeSendBudgetUs(false,true,120_000_000L,500000))
         assertEquals(45000,b.nativeSendBudgetUs(false,true,0,10000))
     }
+    @Test fun deltaWakeUsesOnlyOriginalLiveWindowAndBacklogged60Fps(){
+        val b=PipelineBudget(60)
+        val until=1_180_000_000L
+        val now=1_100_000_000L
+        assertEquals(until,b.deltaWakeDeadline(until,now,16_666_666L))
+        assertEquals(0L,b.deltaWakeDeadline(until,now,16_666_665L))
+        assertEquals(0L,b.deltaWakeDeadline(0L,now,40_000_000L))
+        assertEquals(0L,b.deltaWakeDeadline(until,until,40_000_000L))
+        assertEquals(0L,b.deltaWakeDeadline(until,until+1,40_000_000L))
+        assertEquals(0L,b.deltaWakeDeadline(until,until-180_000_001L,40_000_000L))
+        assertEquals(0L,PipelineBudget(30).deltaWakeDeadline(until,now,40_000_000L))
+        assertEquals(180_000_000L,b.recoveryWindowNs)
+        assertEquals(8,b.recoveryQueueCapacity)
+    }
     @Test fun queuedUdpRecoveryDoesNotChangeWhenAdmissionWindowExpires(){
         for(fps in listOf(30,60)) {
             val b=PipelineBudget(fps)
@@ -78,6 +92,38 @@ class PipelineModernizationTest {
             assertEquals(8,b.recoveryQueueCapacity)
             assertEquals(180_000_000L,b.recoveryWindowNs)
         }
+    }
+    @Test fun softRttHintDoesNotDelayLargeRecoveryKeyButCongestionStillWins(){
+        for(fps in listOf(30,60)) for(congested in listOf(false,true))
+            for(smooth in listOf(false,true)) for(recovery in listOf(false,true))
+                for(bytes in listOf(65535,65536,182971)) for(bitrate in listOf(0,10000000,16000000,16000001)){
+                    val expected=if(fps==60 && !congested && recovery && bytes>=65536 && bitrate in 1..16000000)
+                        false else congested || smooth
+                    assertEquals(expected,PipelineBudget(fps).adaptiveSendSmoothing(congested,smooth,recovery,bytes,bitrate))
+                }
+    }
+    @Test fun freshKeyReplacesOnlyStaleFastUdpPrefix(){
+        val b=PipelineBudget(60)
+        assertFalse(b.replaceStalePrefix(true,0L))
+        assertFalse(b.replaceStalePrefix(true,b.sendQueueNs))
+        assertTrue(b.replaceStalePrefix(true,b.sendQueueNs+1))
+        assertTrue(b.replaceStalePrefix(true,59_440_000L))
+        assertFalse(b.replaceStalePrefix(false,120_000_000L))
+        assertFalse(PipelineBudget(30).replaceStalePrefix(true,120_000_000L))
+        val slot=1_000_000_000L/60
+        assertFalse(b.replaceStalePrefix(true,slot,true))
+        assertTrue(b.replaceStalePrefix(true,slot+1,true))
+        assertFalse(b.replaceStalePrefix(true,slot+1,false))
+        assertFalse(b.replaceStalePrefix(false,slot+1,true))
+        assertFalse(PipelineBudget(30).replaceStalePrefix(true,120_000_000L,true))
+        val disposed=mutableListOf<Int>()
+        val queue=OrderedPreparationQueue<Int>(b.recoveryQueueCapacity){disposed.add(it)}
+        assertTrue(queue.offer(1));assertTrue(queue.offer(2))
+        assertEquals(2,queue.clear())
+        assertEquals(listOf(1,2),disposed)
+        assertTrue(queue.offer(3));assertTrue(queue.offer(4))
+        assertEquals(3,queue.poll(0,java.util.concurrent.TimeUnit.MILLISECONDS))
+        assertEquals(4,queue.poll(0,java.util.concurrent.TimeUnit.MILLISECONDS))
     }
     @Test fun largeKeyRecoveryHasFixedBudget(){
         val b=PipelineBudget(60)

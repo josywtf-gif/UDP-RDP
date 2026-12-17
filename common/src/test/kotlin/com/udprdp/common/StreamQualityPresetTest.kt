@@ -19,11 +19,18 @@ class StreamQualityPresetTest {
         assertEquals(30,StreamQualityPreset.normalizeFps(30))
         for(oldFps in listOf(60,90,120,0,240))assertEquals(60,StreamQualityPreset.normalizeFps(oldFps))
     }
-    @Test fun resetBitrateUsesSelectedResolution() {
-        assertEquals(6,StreamQualityPreset.forResolution(StreamResolution.HD).mbps)
-        assertEquals(10,StreamQualityPreset.forResolution(StreamResolution.FULL_HD).mbps)
-        assertEquals(14,StreamQualityPreset.forResolution(StreamResolution.QHD).mbps)
-        assertEquals(14,StreamQualityPreset.forResolution(StreamResolution.NATIVE).mbps)
+    @Test fun resetBitrateUsesSelectedResolutionAndFps() {
+        val expected=listOf(
+            StreamResolution.HD to (4 to 6),
+            StreamResolution.FULL_HD to (7 to 10),
+            StreamResolution.QHD to (12 to 18),
+            StreamResolution.NATIVE to (12 to 18))
+        for((resolution,rates) in expected) {
+            assertEquals(rates.first,StreamQualityPreset.defaultBitrate(resolution,30))
+            assertEquals(rates.second,StreamQualityPreset.defaultBitrate(resolution,60))
+        }
+        for(preset in StreamQualityPreset.entries)
+            assertEquals(preset.mbps,StreamQualityPreset.defaultBitrate(preset.resolution,preset.fps))
     }
     @Test fun migrateOnlyOldStandardBitrates() {
         for((preset,previous) in StreamQualityPreset.entries.zip(listOf(8,12,16))) {
@@ -36,13 +43,52 @@ class StreamQualityPresetTest {
             assertEquals(previous,StreamQualityPreset.migrateBitrate(r,1-f,previous,false))
         }
         assertEquals(16,StreamQualityPreset.migrateBitrate(StreamResolution.QHD.ordinal,0,16,false))
+        assertEquals(12,StreamQualityPreset.migrateBitrate(StreamResolution.NATIVE.ordinal,0,14,false))
+        assertEquals(14,StreamQualityPreset.migrateBitrate(StreamResolution.NATIVE.ordinal,0,14,true))
+        assertEquals(14,StreamQualityPreset.migrateBitrate(StreamResolution.NATIVE.ordinal,1,14,false))
+        assertEquals(14,StreamQualityPreset.migrateBitrate(StreamResolution.QHD.ordinal,0,14,false))
+    }
+    @Test fun wifiRangesAlwaysUseSelectedCeilingAndCodecFloor() {
+        val p=StreamQualityPreset
+        assertEquals(listOf(7,10,14),StreamQualityPreset.entries.map{it.wifiMbps})
+        for(upper in 2..50) {
+            assertEquals(maxOf(2,upper-2)*1_000_000..upper*1_000_000,p.wifiBitrateRange(upper*1_000_000))
+        }
+        assertEquals(15_000_000..17_000_000,p.wifiBitrateRange(17_000_000))
+        assertEquals(9_000_000..10_000_000,p.wifiBitrateRange(10_000_000,9_000_000))
+        assertEquals(10_000_000..10_000_000,p.wifiBitrateRange(10_000_000,10_000_000))
+    }
+    @Test fun bitratePressureIsSustainedAndRecoverySlow() {
+        val p=LinkPressure.Bitrate(8_000_000..10_000_000)
+        var current=10_000_000
+        fun tick(at:Long,pressure:Boolean,smooth:Boolean=pressure,ready:Boolean=true):Int? {
+            val next=p.next(at,ready,pressure,smooth,current)
+            if(next!=null)current=next
+            return next
+        }
+        for(at in 0L..1500L step 250)assertNull(tick(at,true))
+        for(at in 1750L..3000L step 250)assertNull(tick(at,false))
+        for(at in 3250L..5000L step 250)assertNull(tick(at,true))
+        assertEquals(9_500_000,tick(5250,true))
+        for(at in 5500L..6000L step 250)assertNull(tick(at,true))
+        assertEquals(9_000_000,tick(6250,true))
+        for(at in 6500L..11000L step 250)tick(at,true)
+        assertEquals(8_000_000,current)
+        for(at in 11250L..13000L step 250)assertNull(tick(at,false,true))
+        for(at in 13250L..23000L step 250)assertNull(tick(at,false))
+        assertEquals(8_250_000,tick(23250,false))
+        for(at in 23500L..26000L step 250)assertNull(tick(at,false))
+        assertEquals(8_500_000,tick(26250,false))
+        assertNull(tick(50000,false))
+        assertNull(tick(50250,false,ready=false))
+        assertNull(tick(50500,true))
     }
     @Test fun fixedQualityAndUiMapping() {
         assertEquals(listOf("Скорость","Баланс","Качество"),StreamQualityPreset.entries.map{it.label})
         assertEquals(listOf(StreamResolution.HD,StreamResolution.FULL_HD,StreamResolution.NATIVE),StreamQualityPreset.entries.map{it.resolution})
         assertEquals(listOf(720,1080,0),StreamQualityPreset.entries.map{it.resolution.shortEdge})
         assertEquals(listOf(60,60,30),StreamQualityPreset.entries.map{it.fps})
-        assertEquals(listOf(6,10,14),StreamQualityPreset.entries.map{it.mbps})
+        assertEquals(listOf(6,10,12),StreamQualityPreset.entries.map{it.mbps})
         assertEquals(listOf(2,1,0),StreamQualityPreset.entries.map{it.resolutionIndex})
         assertEquals(listOf(1,1,0),StreamQualityPreset.entries.map{it.fpsIndex})
     }

@@ -7,10 +7,16 @@ package com.udprdp.common
 class RecoveryWatch {
     companion object {
         const val SHOW_MS=1500L;const val TIMEOUT_MS=15000L
-        /** Packet loss alone does not justify restarting hardware. */
-        fun decoderStallEvidence(now:Long,lastRx:Long,awaitingKey:Boolean,inputFailures:Int,lastFailure:Long):Boolean =
-            lastRx>0L && now-lastRx in 0L..1000L &&
-                (!awaitingKey || (inputFailures>=3 && lastFailure>0L && now-lastFailure in 0L..2000L))
+        /** Packet loss alone does not justify restarting hardware. A freshly
+         * submitted Wi-Fi recovery picture needs one watchdog interval to
+         * produce output before the old stall can justify a decoder restart.
+         * Repeated real input failures and the session deadline stay intact. */
+        fun decoderStallEvidence(now:Long,lastRx:Long,awaitingKey:Boolean,inputFailures:Int,lastFailure:Long,
+                                 lastRecoveryInput:Long=0L):Boolean {
+            if(lastRx<=0L || now-lastRx !in 0L..1000L)return false
+            if(inputFailures>=3 && lastFailure>0L && now-lastFailure in 0L..2000L)return true
+            return !awaitingKey && (lastRecoveryInput<=0L || now-lastRecoveryInput>=250L)
+        }
     }
     data class State(val recovering:Boolean,val expired:Boolean,val videoStalled:Boolean)
     private var lastControl=0L

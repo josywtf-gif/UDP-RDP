@@ -7,6 +7,7 @@
 #endif
 #include <jni.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <sys/ioctl.h>
 #include <linux/sockios.h>
 #include <cstddef>
@@ -60,7 +61,7 @@ size_t parityBytes(size_t total,int groupStart){
     return std::min(rs::SHARD,total-size_t(groupStart)*rs::SHARD);
 }
 // Bound bursts by actual codec rate, with explicit room for a large recovery AU.
-int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle,int deltaTargetMbps=0,int deltaFloorUs=32000){
+int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,bool gentle,int deltaTargetMbps=0,int floorUs=0,int autoLargeDeadlineUs=0){
     const int64_t base=std::max<int64_t>(1,bitrate);
     // The encoder target excludes RTP/FEC overhead. A fixed 60 Mbps delta
     // cap cannot carry a 50 Mbps stream with 30% parity even before headers.
@@ -68,8 +69,13 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
     // high selected bitrates, within the existing fast-path burst limits.
     const int64_t softLimit=key?std::max<int64_t>(80000000,base*5/2):
                                 std::max<int64_t>(60000000,base*2);
-    const int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
+    int64_t hardLimit=key?std::clamp<int64_t>(base*16/5,100000000,160000000):
                                 std::clamp<int64_t>(base*12/5,80000000,120000000);
+    // Use the existing fast delta ceiling only when a clean AUTO large AU
+    // needs it to fit its remaining time.
+    if(!key&&!gentle&&bitrate>0&&bitrate<=16000000&&autoLargeDeadlineUs>0)
+        hardLimit=std::max(hardLimit,std::min<int64_t>(120000000,
+            (wireBits*1000000+autoLargeDeadlineUs-1)/autoLargeDeadlineUs));
     const int64_t burstRate=base<=16000000 && !(key&&!gentle) ? base*(gentle?5:6)/2 : base*(gentle?3:4);
     int64_t cap=std::clamp<int64_t>(burstRate,12000000,std::min(softLimit,hardLimit));
     // Delta targets apply only to the fast path; keep all existing safety bounds.
@@ -78,24 +84,59 @@ int64_t boundedPacingRate(int64_t desired,int64_t wireBits,int bitrate,bool key,
         desired=cap;
     }
     // Keep margin for FEC computation and system calls before the hard deadline.
-    const int64_t deadlineFloor=wireBits*1000000/(key?90000:deltaFloorUs);
+    const int64_t deadlineFloor=wireBits*1000000/(floorUs>0?floorUs:(key?90000:32000));
     return std::max<int64_t>(1,std::min(hardLimit,
         std::max(deadlineFloor,std::min(desired,cap))));
 }
-// Reserve time for subsequent pictures in a burst of large AUTO delta AUs.
+// Target one fast source slot (at least 16ms) before backlog forms.
+// Keep the remaining-budget margin and the existing 120Mbps fast delta ceiling.
+// Manual, slow-cadence and pressure paths retain their previous caps.
+int autoLargeDeltaDeadlineUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs,int64_t cadenceUs){
+    if(key||gentle||bytes<LARGE_DELTA_BYTES||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=5000||cadenceUs<14000||cadenceUs>20000)return 0;
+    return int(std::min<int64_t>(std::max<int64_t>(16000,cadenceUs),budgetUs-5000));
+}
+// Reserve time for subsequent pictures without increasing queue or send deadlines.
 // Keep the original hard rate cap, manual targets and pressure/film paths.
-// The shorter pacing target is not an extension of the actual send deadline.
-int largeDeltaFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs){
-    if(key||gentle||bytes<LARGE_DELTA_BYTES||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=0)return 32000;
-    return std::clamp(budgetUs-5000,16000,24000);
+int pacingFloorUs(bool key,bool gentle,size_t bytes,int bitrate,int manualMbps,int budgetUs,int64_t cadenceUs){
+    // Large IDR on the clean fast path: reserve time for dependent pictures.
+    // The existing hard rate cap and pressure fallback remain authoritative.
+    if(key){
+        if(gentle||bytes<64*1024||bitrate<=0||bitrate>16000000||budgetUs<=0||cadenceUs<14000||cadenceUs>20000)return 90000;
+        return int(std::clamp<int64_t>(std::min<int64_t>(cadenceUs*2,budgetUs-5000),25000,35000));
+    }
+    if(gentle||bitrate<=0||bitrate>16000000||manualMbps!=0||budgetUs<=0)return 32000;
+    if(bytes>=LARGE_DELTA_BYTES){
+        const int target=autoLargeDeltaDeadlineUs(key,gentle,bytes,bitrate,manualMbps,budgetUs,cadenceUs);
+        return target>0?target:std::clamp(budgetUs-5000,16000,24000);
+    }
+    // Only the established fast 60 Hz cadence: a normal AU must not consume
+    // multiple frame slots merely because its AUTO rate is capped at 3x bitrate.
+    // Small AUs retain their old rate; leave 2 ms for TX work/scheduling.
+    if(cadenceUs<14000||cadenceUs>20000)return 32000;
+    return int(std::clamp<int64_t>(cadenceUs-2000,14000,16000));
 }
 // Same threshold as the existing large-delta recovery budget.
-int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps){
+int deltaPacingTargetMbps(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps,int64_t cadenceUs=0,int normal10MbpsTarget=0){
     if(key||gentle)return 0;
     const bool large=bytes>=LARGE_DELTA_BYTES;
     const int requested=large?largeMbps:normalMbps;
     if(requested>=12&&requested<=120)return requested;
+    // WIFI-PACING-25-001: lower only the ordinary fast 60-fps 10-Mbps target.
+    // Preserve AUTO deadline floors, manual overrides and large-AU handling.
+    if(!large&&bitrate==10000000&&cadenceUs>=14000&&cadenceUs<=20000&&normal10MbpsTarget>0)return normal10MbpsTarget;
     return large&&bitrate>0&&bitrate<=16000000?std::clamp(bitrate/1000000*5,12,60):0;
+}
+// Reuse wake compensation for queued ordinary AUTO deltas only on clean
+// fast cadence, inside an original LargeDeltaWindow. No rate change.
+bool normalWindowWake(bool key,bool gentle,size_t bytes,int bitrate,int normalMbps,int largeMbps,int budgetUs,int64_t cadenceUs){
+    return !key&&!gentle&&bytes<LARGE_DELTA_BYTES&&bitrate>0&&bitrate<=16000000&&
+        normalMbps==0&&largeMbps==0&&budgetUs>0&&cadenceUs>=14000&&cadenceUs<=20000;
+}
+// Optimistic lower bound: the final batch needs no trailing pacing wait.
+// Never start a clean large AU that cannot fit even at the selected rate.
+bool largeDeltaFits(int64_t wireBits,int64_t rate,int64_t remainingUs,int64_t debtUs){
+    const int64_t finalBatchBits=4*int64_t(HEADER+rs::SHARD)*8;
+    return remainingUs>debtUs && std::max<int64_t>(0,wireBits-finalBatchBits)*1000000 <= rate*(remainingUs-debtUs);
 }
 int64_t smoothRate(int64_t wireBits,int bitrate,int64_t cadenceUs,bool key){
     const int64_t budgetUs=key?std::clamp<int64_t>(cadenceUs*3/4,12000,30000):std::clamp<int64_t>(cadenceUs*3/5,7000,24000);
@@ -204,7 +245,20 @@ struct Pending {
     }
     std::unique_ptr<Frame> verifiedFrame; // only set after full CRC validation
 };
+// Separate negotiated-FPS tuning entries; shared cadence estimator and bounds.
+struct NativeFpsTuning {
+    int keyTargetMs,deltaTargetMs,slowEnterUs,slowExitUs;
+    int gentleKeyMs,gentleDeltaMs,keySpanMinUs,keySpanMaxUs;
+    int missingWaitMs,deltaWaitMs,keyWaitMs;
+    bool preflightGentleLarge;
+    int normal10MbpsTarget;
+};
+constexpr NativeFpsTuning NATIVE_30{18,8,27000,23000,16,10,25000,50000,50,65,120,false,0};
+constexpr NativeFpsTuning NATIVE_60{18,8,27000,23000,16,10,25000,50000,50,65,120,true,25};
+constexpr const NativeFpsTuning& nativeFpsTuning(int fps){return fps==30?NATIVE_30:NATIVE_60;}
 struct Engine {
+    explicit Engine(int fps=60):fpsTuning(nativeFpsTuning(fps)){}
+    const NativeFpsTuning& fpsTuning;
 #ifdef UDPRDP_DIAGNOSTIC
     uint64_t diagBatch=0;
     int impairmentMode() const {
@@ -220,8 +274,13 @@ struct Engine {
         auto source=localRoute;reinterpret_cast<sockaddr_in*>(&source)->sin_port=0;
         return bind(socket,reinterpret_cast<sockaddr*>(&source),sizeof(sockaddr_in))==0;
     }
-    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false;
+    uint32_t token=0;bool tcp=false,receiver=false,videoQos=false,smooth=false,usbVideoTx=false;
     int normalDeltaMbps=0,largeDeltaMbps=0;
+    void setDeltaPacing(int normal,int large){
+        if(tcp||receiver||smooth)return;
+        normalDeltaMbps=normal>=12&&normal<=120?normal:0;
+        largeDeltaMbps=large>=12&&large<=120?large:0;
+    }
     uint64_t previousTxPts=0;int64_t cadenceUs=16667;bool slowCadence=false;
     int fd=-1,client=-1;uint16_t seq=0;
     int64_t losses=0,repaired=0,packets=0,invalid=0;
@@ -309,7 +368,7 @@ struct Engine {
         return std::chrono::milliseconds(std::clamp<int64_t>(whole-15,85,105));
     }
     std::chrono::milliseconds recoveryWait(bool key,bool missing,Clock::time_point now)const {
-        const auto baseline=missing?MISSING_FRAME_WAIT:(key?KEY_FRAME_WAIT:DELTA_FRAME_WAIT);
+        const auto baseline=std::chrono::milliseconds(missing?fpsTuning.missingWaitMs:(key?fpsTuning.keyWaitMs:fpsTuning.deltaWaitMs));
         if(assemblySamples<12)return baseline;
         const bool late=recentLate!=Clock::time_point{}&&now-recentLate<5s;
         // Only incomplete frames wait. A clean frame is delivered immediately.
@@ -343,12 +402,16 @@ struct Engine {
     int64_t txSmoothFrames=0,txFastFrames=0,txPacingRateMbps=0,txBatchSize=0;
     int64_t txNormalDeltaFrames=0,txLargeDeltaFrames=0,txNormalDeltaMaxMbps=0,txLargeDeltaMaxMbps=0;
     Clock::time_point lastTx{},socketPressureUntil{};
-    void finishBurst(){
+    void finishBurst(bool compensateWake=false,Clock::time_point compensateUntil=Clock::time_point::max()){
         if(!burstPackets)return;
         const auto now=Clock::now();
         // Charge elapsed work inside the burst, not an additional full sleep after it.
         const auto start=burstStarted==Clock::time_point{}?now:burstStarted;
-        nextPacketBurst=std::max(nextPacketBurst,start)+std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate));
+        const auto duration=std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(burstBytes*8000000000LL/std::max<int64_t>(1,burstRate)));
+        // Recover at most one batch interval of scheduler overshoot, never
+        // advance the previous schedule or save idle time as burst credit.
+        const auto credit=compensateWake&&now<compensateUntil?duration:Clock::duration::zero();
+        nextPacketBurst=std::max(nextPacketBurst,start-credit)+duration;
         burstBytes=0;burstPackets=0;burstRate=0;burstStarted={};
     }
     std::array<uint8_t,36> tcpHeader{};size_t headRead=0,bodyRead=0;
@@ -436,22 +499,43 @@ struct Engine {
         }else tcpFailureErrno=connectError;
         closeFd(fd);return false;
     }
-    bool writeAll(const uint8_t* b,size_t n,Clock::time_point deadline){
-        while(n&&!cancelled.load(std::memory_order_relaxed)&&Clock::now()<deadline){
-            ssize_t r=send(fd,b,n,MSG_NOSIGNAL|MSG_DONTWAIT);
-            if(r>0){b+=r;n-=size_t(r);continue;}
+    bool writeTcpFrame(uint8_t (&header)[36],const uint8_t* data,size_t n,Clock::time_point deadline){
+        constexpr int flags=MSG_NOSIGNAL|MSG_DONTWAIT;
+        const size_t total=sizeof(header)+n;
+        size_t sent=0;
+        while(sent<total){
+            const bool stopped=cancelled.load(std::memory_order_relaxed);
+            if(stopped||Clock::now()>=deadline){
+                tcpFailureErrno=stopped?ECANCELED:ETIMEDOUT;
+                break;
+            }
+            ssize_t r;
+            if(sent>=sizeof(header)){
+                r=send(fd,data+(sent-sizeof(header)),total-sent,flags);
+            }else if(usbVideoTx){
+                // A standalone header can cost an extra ADB WRTE. A short sendmsg
+                // may end on either side of the header, so track one stream offset.
+                iovec parts[]={{header+sent,sizeof(header)-sent},{const_cast<uint8_t*>(data),n}};
+                msghdr msg{};msg.msg_iov=parts;msg.msg_iovlen=2;
+                r=sendmsg(fd,&msg,flags);
+            }else{
+                r=send(fd,header+sent,sizeof(header)-sent,flags);
+            }
+            if(r>0){sent+=size_t(r);continue;}
             if(r<0&&errno==EINTR)continue;
             if(r<0&&(errno==EAGAIN||errno==EWOULDBLOCK)){
                 ++tcpWouldBlock;pollfd p{fd,POLLOUT,0};const int ready=poll(&p,1,2);
                 tcpLastPoll=ready<0?-errno:p.revents;continue;
             }
-            tcpFailureErrno=r<0?errno:0;tcpBytesRemaining=n;
-            return false;
+            tcpFailureErrno=r<0?errno:0;
+            break;
         }
-        if(n){tcpFailureErrno=cancelled.load(std::memory_order_relaxed)?ECANCELED:ETIMEDOUT;tcpBytesRemaining=n;}
-        return n==0;
+        if(sent==total)return true;
+        tcpFailureStage=sent<sizeof(header)?TCP_HEADER:TCP_BODY;
+        tcpBytesRemaining=(sent<sizeof(header)?sizeof(header):total)-sent;
+        return false;
     }
-    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0){
+    bool sendFrame(uint32_t id,uint32_t flags,uint64_t pts,int32_t enc,const uint8_t* data,size_t n,int bitrate,int fec=3,bool adaptiveSmooth=false,int budgetUs=0,int64_t deltaWindowUntilNs=0){
         if(tcp)resetTcpFailure();
         if(cancelled.load(std::memory_order_relaxed)||!n||n>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY)))return false;
         const auto started=Clock::now();
@@ -464,9 +548,7 @@ struct Engine {
             if(left<=0){tcpFailureStage=TCP_DEADLINE;tcpFailureErrno=ETIMEDOUT;return false;}
             if(!connectTcp(int(std::min<int64_t>(45,left)))){tcpFailureStage=TCP_CONNECT;return false;}
             uint8_t b[36];p32(b,TCP_MAGIC);p32(b+4,token);p32(b+8,id);p32(b+12,flags);p64(b+16,pts);p32(b+24,uint32_t(enc));p32(b+28,uint32_t(n));p32(b+32,checksum);
-            if(!writeAll(b,sizeof(b),deadline))tcpFailureStage=TCP_HEADER;
-            else if(!writeAll(data,n,deadline))tcpFailureStage=TCP_BODY;
-            else return true;
+            if(writeTcpFrame(b,data,n,deadline))return true;
             snapshotTcpFailure();closeFd(fd);return false;
         }
         if(fd<0)return false;
@@ -484,7 +566,7 @@ struct Engine {
         const int64_t parityPayload=int64_t(groups-1)*rs::SHARD+parityBytes(n,(groups-1)*k);
         const int64_t wireBits=(int64_t(n)+int64_t(count+groups*parityCount)*HEADER+parityPayload*parityCount)*8;
         // Retain a deadline budget for large access units without extreme bursts.
-        const int targetMs=(flags&KEY)?18:8;
+        const int targetMs=(flags&KEY)?fpsTuning.keyTargetMs:fpsTuning.deltaTargetMs;
         if(previousTxPts&&pts>previousTxPts){
             const auto dt=pts-previousTxPts;
             if(dt>=7000&&dt<=60000)cadenceUs=(cadenceUs*3+int64_t(dt))/4;
@@ -497,16 +579,16 @@ struct Engine {
         // Stable 24/25/30 fps sources have spare airtime between access units.
         // Use the source cadence rather than alternating fast/gentle bursts
         // on every link estimate. The EWMA returns to the fast path for games.
-        if(cadenceUs>=27000)slowCadence=true;
-        else if(cadenceUs<=23000)slowCadence=false;
+        if(cadenceUs>=fpsTuning.slowEnterUs)slowCadence=true;
+        else if(cadenceUs<=fpsTuning.slowExitUs)slowCadence=false;
         const bool gentle=smooth||adaptiveSmooth||pressure||slowCadence||(key&&n>=64*1024);
         const int64_t fastRate=std::clamp<int64_t>(std::max(int64_t(bitrate)*4,wireBits*1000/targetMs),40000000,key?160000000:120000000);
         // Bound additional delay to a few milliseconds, even on a 24 FPS source.
-        const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?16:10)));
+        const int64_t gentleRate=std::min(fastRate,std::max(smoothRate(wireBits,bitrate,cadenceUs,key),wireBits*1000/(key?fpsTuning.gentleKeyMs:fpsTuning.gentleDeltaMs)));
         // Large IDRs aim for up to three cadence slots, without forcing a delay
         // on small frames. The pressure path still uses conservative burst caps.
         const bool largeKey=key&&n>=64*1024;
-        const int64_t keySpanUs=std::clamp<int64_t>(cadenceUs*3,25000,50000);
+        const int64_t keySpanUs=std::clamp<int64_t>(cadenceUs*3,fpsTuning.keySpanMinUs,fpsTuning.keySpanMaxUs);
         const int64_t keyRate=std::max(int64_t(bitrate)*5/2,wireBits*1000000/keySpanUs);
         const int64_t normalRate=largeKey?std::min(fastRate,keyRate):
             ((smooth||slowCadence)?smoothRate(wireBits,bitrate,cadenceUs,key):(gentle?gentleRate:fastRate));
@@ -515,15 +597,40 @@ struct Engine {
         const int64_t pressureCap=key?140000000:100000000;
         const int64_t desiredRate=pressure?std::min(fastRate,std::max(pressureFloor,std::min(normalRate,pressureCap))):normalRate;
         const bool capped=gentle && !(largeKey && !smooth && !adaptiveSmooth && !pressure && !slowCadence);
-        const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps);
-        const int floorUs=largeDeltaFloorUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs);
-        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs);
+        const int deltaTarget=deltaPacingTargetMbps(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps,cadenceUs,fpsTuning.normal10MbpsTarget);
+        int floorUs=pacingFloorUs(key,capped,n,bitrate,
+            n>=LARGE_DELTA_BYTES?largeDeltaMbps:normalDeltaMbps,budgetUs,cadenceUs);
+        const bool budgetedLarge=!key&&n>=LARGE_DELTA_BYTES&&budgetUs>0;
+        const bool cleanLarge=budgetedLarge&&!gentle;
+        // Android System.nanoTime and native steady_clock share CLOCK_MONOTONIC.
+        // This is an immutable admission timestamp, not a new native timer.
+        const auto deltaWindowEnd=Clock::time_point(std::chrono::duration_cast<Clock::duration>(
+            std::chrono::nanoseconds(deltaWindowUntilNs)));
+        const bool windowNormal=deltaWindowUntilNs!=0&&started<deltaWindowEnd&&
+            normalWindowWake(key,gentle,n,bitrate,normalDeltaMbps,largeDeltaMbps,budgetUs,cadenceUs);
+        const auto paceNow=Clock::now();
+        const auto remainingUs=std::chrono::duration_cast<std::chrono::microseconds>(deadline-paceNow).count();
+        const auto debtUs=std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-paceNow).count());
+        // The existing window timestamp is passed only for already queued deltas.
+        // On the clean 60 FPS AUTO path, drain that backlog in half a source slot.
+        const bool drainWindow=windowNormal&&fpsTuning.preflightGentleLarge&&paceNow<deltaWindowEnd;
+        if(drainWindow)floorUs=std::min(floorUs,int(cadenceUs/2));
+        // Include elapsed CRC/setup and prior pacing debt, including in the AUTO ceiling.
+        if(cleanLarge||drainWindow)floorUs=int(std::max<int64_t>(1,std::min<int64_t>(floorUs,remainingUs-debtUs-2000)));
+        int largeDeadlineUs=autoLargeDeltaDeadlineUs(key,gentle,n,bitrate,largeDeltaMbps,budgetUs,cadenceUs);
+        if(largeDeadlineUs>0&&fpsTuning.preflightGentleLarge)largeDeadlineUs=std::min(largeDeadlineUs,floorUs);
+        const int64_t rate=boundedPacingRate(desiredRate,wireBits,bitrate,key,capped,deltaTarget,floorUs,largeDeadlineUs);
         if(!key){
             if(n>=LARGE_DELTA_BYTES){txLargeDeltaFrames++;txLargeDeltaMaxMbps=std::max(txLargeDeltaMaxMbps,rate/1000000);}
             else {txNormalDeltaFrames++;txNormalDeltaMaxMbps=std::max(txNormalDeltaMaxMbps,rate/1000000);}
         }
+        // An adaptive/pressure-limited large P on the 60 FPS native path
+        // must also fit its selected rate. Do not start a doomed partial AU.
+        // Leave explicit smooth, slow source cadence and 30 FPS unchanged.
+        if((cleanLarge||(budgetedLarge&&fpsTuning.preflightGentleLarge&&!smooth&&!slowCadence))&&
+            !largeDeltaFits(wireBits,rate,remainingUs,debtUs))return false;
         // Large access units otherwise monopolize a burst of Wi-Fi airtime.
-        // Keep the existing rate/deadline/FEC, but interleave audio-friendly
+        // Keep the existing deadline/FEC and interleave audio-friendly
         // four-datagram batches on large frames as well as pressure events.
         const size_t batchLimit=(gentle||n>=64*1024||bitrate<=16000000)?4:TX_BATCH;
         if(gentle)txSmoothFrames++;else txFastFrames++;
@@ -542,14 +649,29 @@ struct Engine {
             messages[i].msg_hdr.msg_iovlen=2;
         }
         size_t used=0;
+        // Reuse the large-AU preflight after an actual socket-pressure transition.
+        // Track only successfully submitted wire bytes; no extra buffer or queue.
+        const bool pressurePreflight=budgetedLarge&&fpsTuning.preflightGentleLarge&&!smooth&&!slowCadence&&
+            largeDeltaMbps==0&&bitrate>0&&bitrate<=16000000&&cadenceUs>=14000&&cadenceUs<=20000;
+        int64_t remainingWireBits=wireBits;
         auto flush=[&](){
             if(!used)return true;
             const auto before=Clock::now();
-            if(nextPacketBurst>before)std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
+            const bool heldPressure=before<socketPressureUntil;
+            const int64_t pressureRate=heldPressure?std::min(rate,boundedPacingRate(rate,wireBits,bitrate,key,true)):rate;
+            // Do not wait out a doomed AU when the real pressure hold spans its
+            // entire remaining deadline. The original IDR recovery owns failure.
+            if(pressurePreflight&&heldPressure&&socketPressureUntil>=deadline&&
+                !largeDeltaFits(remainingWireBits,pressureRate,
+                    std::chrono::duration_cast<std::chrono::microseconds>(deadline-before).count(),
+                    std::max<int64_t>(0,std::chrono::duration_cast<std::chrono::microseconds>(nextPacketBurst-before).count())))
+                return false;
+            const bool waited=nextPacketBurst>before;
+            if(waited)std::this_thread::sleep_until(std::min(nextPacketBurst,deadline));
             const auto begin=Clock::now();
             txMaxPaceUs=std::max<int64_t>(txMaxPaceUs,std::chrono::duration_cast<std::chrono::microseconds>(begin-before).count());
             if(begin>=deadline)return false;
-            burstRate=Clock::now()<socketPressureUntil?std::min(rate,boundedPacingRate(rate,wireBits,bitrate,key,true)):rate;burstStarted=begin;
+            burstRate=Clock::now()<socketPressureUntil?pressureRate:rate;burstStarted=begin;
             size_t done=0;
             auto progressAt=begin;
             const auto stallLimit=key?30ms:18ms;
@@ -582,8 +704,14 @@ struct Engine {
                 }
                 break;
             }
-            finishBurst();
-            const bool ok=done==used;used=0;return ok;
+            const bool ok=done==used;
+            if(pressurePreflight)remainingWireBits-=int64_t(burstBytes)*8;
+            // Compensate actual scheduled waits for clean large P frames,
+            // including diagnostic targets. Never advance the prior schedule.
+            // Partial/blocked batches retain conservative pacing.
+            finishBurst(ok && waited && (cleanLarge||windowNormal) && Clock::now()>=socketPressureUntil,
+                cleanLarge?Clock::time_point::max():deltaWindowEnd);
+            used=0;return ok;
         };
         auto emit=[&](int index,int parity,const uint8_t* b,size_t len){
             if(cancelled.load(std::memory_order_relaxed)||Clock::now()>=deadline)return false;
@@ -854,10 +982,11 @@ struct Engine {
             if(!sameHost(from,peer)||fcntl(c,F_SETFL,fcntl(c,F_GETFL,0)|O_NONBLOCK)<0){close(c);return nullptr;}
             client=c;fcntl(client,F_SETFD,FD_CLOEXEC);int size=64*1024;setsockopt(client,SOL_SOCKET,SO_RCVBUF,&size,sizeof(size));
         }
-        pollfd p{client,POLLIN,0};if(poll(&p,1,2)<=0){
-            if(partial!=Clock::time_point{}&&Clock::now()-partial>150ms)resetClient(true);
-            return nullptr;
-        }
+        pollfd p{client,POLLIN,0};const int ready=poll(&p,1,2);
+        // An expired partial AU must not become valid just because the
+        // remaining bytes are now readable.
+        if(partial!=Clock::time_point{}&&Clock::now()-partial>150ms){resetClient(true);return nullptr;}
+        if(ready<=0)return nullptr;
         auto deadline=Clock::now()+3ms;
         while(Clock::now()<deadline){
             bool header=headRead<tcpHeader.size();
@@ -866,7 +995,9 @@ struct Engine {
             ssize_t n=recv(client,dst,remain,MSG_DONTWAIT);
             if(n==0){resetClient(true);return nullptr;}
             if(n<0){if(errno==EAGAIN||errno==EWOULDBLOCK||errno==EINTR)return nullptr;resetClient(true);return nullptr;}
-            if(partial==Clock::time_point{})partial=Clock::now();
+            const auto receivedAt=Clock::now();
+            if(partial==Clock::time_point{})partial=receivedAt;
+            else if(receivedAt-partial>150ms){resetClient(true);return nullptr;}
             if(header){
                 headRead+=size_t(n);if(headRead<tcpHeader.size())continue;
                 auto* b=tcpHeader.data();uint32_t size=u32(b+28),flags=u32(b+12);
@@ -899,10 +1030,11 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_udprdp_codecprobe_DiagnosticImp
     env->SetLongArrayRegion(result,0,3,values);return result;
 }
 #endif
-extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps){
+extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative(JNIEnv* env,jclass,jbyteArray address,jint port,jint token,jboolean tcp,jboolean receiver,jboolean videoQos,jboolean smooth,jbyteArray local,jstring iface,jint normalDeltaMbps,jint largeDeltaMbps,jint fps,jboolean usbVideoTx){
     try{
-        auto e=std::make_unique<Engine>();e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
-        if(!tcp&&!receiver&&!smooth){e->normalDeltaMbps=normalDeltaMbps;e->largeDeltaMbps=largeDeltaMbps;}
+        auto e=std::make_unique<Engine>(fps);e->token=uint32_t(token);e->tcp=tcp;e->receiver=receiver;e->smooth=smooth;e->videoQos=videoQos&&!smooth;
+        e->usbVideoTx=usbVideoTx&&tcp&&!receiver;
+        e->setDeltaPacing(normalDeltaMbps,largeDeltaMbps);
         jsize size=env->GetArrayLength(address);
         if(size==4){auto* a=reinterpret_cast<sockaddr_in*>(&e->peer);a->sin_family=AF_INET;a->sin_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,4,reinterpret_cast<jbyte*>(&a->sin_addr));e->peerLen=sizeof(*a);}
         else if(size==16){auto* a=reinterpret_cast<sockaddr_in6*>(&e->peer);a->sin6_family=AF_INET6;a->sin6_port=htons(uint16_t(port));env->GetByteArrayRegion(address,0,16,reinterpret_cast<jbyte*>(&a->sin6_addr));e->peerLen=sizeof(*a);}
@@ -916,6 +1048,9 @@ extern "C" JNIEXPORT jlong JNICALL Java_com_udprdp_common_NativeVideo_openNative
         if(!e->init())return 0;
         return jlong(reinterpret_cast<intptr_t>(e.release()));
     }catch(...){return 0;}
+}
+extern "C" JNIEXPORT void JNICALL Java_com_udprdp_common_NativeVideo_setDeltaPacingNative(JNIEnv*,jclass,jlong handle,jint normal,jint large){
+    if(auto* e=engine(handle))e->setDeltaPacing(normal,large);
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_pinNative(JNIEnv* env,jclass,jint fd,jstring iface){
     if(fd<0 || !iface)return JNI_FALSE;
@@ -933,12 +1068,12 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendNat
         return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data.data(),data.size(),bitrate,fec,adaptiveSmooth)?JNI_TRUE:JNI_FALSE;
     }catch(...){return JNI_FALSE;}
 }
-extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendDirectNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jobject buffer,jint n,jint bitrate,jint fec,jboolean adaptiveSmooth,jint budgetUs){
+extern "C" JNIEXPORT jboolean JNICALL Java_com_udprdp_common_NativeVideo_sendDirectNative(JNIEnv* env,jclass,jlong handle,jint id,jint flags,jlong pts,jint enc,jobject buffer,jint n,jint bitrate,jint fec,jboolean adaptiveSmooth,jint budgetUs,jlong deltaWindowUntilNs){
     auto* e=engine(handle);if(!e||!buffer||n<=0||size_t(n)>MAX_FRAME)return JNI_FALSE;
     const auto* data=static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
     if(!data||env->GetDirectBufferCapacity(buffer)<n)return JNI_FALSE;
     // The Kotlin lease stays alive throughout this synchronous JNI call.
-    try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth,budgetUs)?JNI_TRUE:JNI_FALSE;}
+    try{return e->sendFrame(uint32_t(id),uint32_t(flags),uint64_t(pts),enc,data,size_t(n),bitrate,fec,adaptiveSmooth,budgetUs,deltaWindowUntilNs)?JNI_TRUE:JNI_FALSE;}
     catch(...){return JNI_FALSE;}
 }
 extern "C" JNIEXPORT jbyteArray JNICALL Java_com_udprdp_common_NativeVideo_receiveNative(JNIEnv* env,jclass,jlong handle,jlongArray meta){

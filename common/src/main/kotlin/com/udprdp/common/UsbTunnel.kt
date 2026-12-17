@@ -13,6 +13,13 @@ object UsbTunnel {
     const val DATAGRAM = 2
     const val BUSY = 3
     const val MAX_DATAGRAM = 4096
+    /** Sender control allowlist. An LTR ACK belongs to an established
+     * session endpoint and must never establish or redirect the relay. */
+    fun allowsSenderControl(type: String, currentPeer: Boolean): Boolean = when(type) {
+        "capabilities", "start", "probe", "stop" -> true
+        "ltrAck" -> currentPeer
+        else -> false
+    }
     private const val SOCKET_BUFFER_BYTES = 32 * 1024
     val loopback: InetAddress get() = InetAddress.getByName(HOST)
     fun tcpListener(port: Int, videoIngress: Boolean = false) = ServerSocket().apply {
@@ -47,6 +54,17 @@ object UsbTunnel {
         fun end() { val start=sinceNs;if(start!=0L)recordSince(start);sinceNs=0L }
         fun takePeakUs():Long=peak.getAndSet(-1)
         fun activeUs():Long { val start=sinceNs;return if(start!=0L)((System.nanoTime()-start)/1000L).coerceAtLeast(0) else -1 }
+    }
+    /** Write each owned WRTE directly. A blocked dequeue can outlive its session. */
+    fun relayVideo(first:ByteArray,output:OutputStream,timing:Timing,
+                   current:()->Boolean,next:()->ByteArray?) {
+        var chunk=first
+        while(current()) {
+            timing.begin()
+            try { output.write(chunk,0,chunk.size) } finally { timing.end() }
+            if(!current())return
+            chunk=next() ?: return
+        }
     }
     data class Message(val type: Int, val bytes: ByteArray)
     fun read(input: DataInputStream): Message {

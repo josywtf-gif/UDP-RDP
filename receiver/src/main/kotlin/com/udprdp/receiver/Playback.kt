@@ -23,9 +23,15 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
     private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
-    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,private val error:(Throwable)->Unit) {
+    private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,private val usbSession:Boolean=false,private val requestRemoteLtr:(Long)->Unit={},private val reportRemoteLtr:(String)->Unit={},val ltrControlRoute:LtrControlRoute?=null,private val error:(Throwable)->Unit) {
+    private val ltr=if(spec.ltr)LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),log=reportRemoteLtr) else null
+    fun acknowledgeRemoteLtr(anchor:Long) {
+        if(active.get())ltr?.authorizeRemote(anchor,SystemClock.elapsedRealtime())
+    }
+    private val fpsTuning=FixedFpsPolicy.forFps(spec.fps)?.presentation
+    private val confirmRecoveryAtDecoder=DecodeRecoveryGate.requiresInputConfirmation(spec.isNativeUdp,usbSession && spec.transport=="tcp",spec.fps) || spec.ltr
     private val gamingPace=(spec.isNativeUdp || spec.transport=="tcp") && low && !balanced
-    private val pacerWaitMs=FramePacer.resolveWaitMs(requestedPacerWaitMs,spec.fps,gamingPace)
+    private val pacerWaitMs=FramePacer.resolveWaitMs(requestedPacerWaitMs,spec.fps,gamingPace,usbSession)
     private val allowPhase=ManualTuning.switchMode(phaseMode)!=ManualTuning.OFF
     private val active=AtomicBoolean(false)
     private val renderLock=ReentrantLock()
@@ -37,6 +43,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     @Volatile var lastRxMs=0L;private set
     @Volatile var lastInputMs=0L;private set
     @Volatile var lastDecodedMs=0L;private set
+    @Volatile var lastRecoveryInputMs=0L;private set
     @Volatile var awaitingKey=true;private set
     @Volatile var inputRecoveryStreak=0;private set
     @Volatile var lastInputFailureMs=0L;private set
@@ -98,7 +105,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         var cause:Exception?=null
         for(info in candidates) {
             val preferredParts=preferredDecoder?.split("|").orEmpty()
-            val orderedModes=modes.sortedByDescending { info.name==preferredParts.getOrNull(0) && it.name==preferredParts.getOrNull(1) }
+            val preferCached=DecoderRecoveryPolicy.preferCachedMode(spec.isNativeUdp && !usbSession,full.lowLatency,compatibility,runtimeFallback,preferredParts.getOrNull(1))
+            val orderedModes=if(preferCached)modes.sortedByDescending { info.name==preferredParts.getOrNull(0) && it.name==preferredParts.getOrNull(1) } else modes
             for(hints in orderedModes.distinctBy { listOf(it.priority,it.rate,it.lowLatency,it.inputSize,it.largeInput) }) {
                 check(active.get() && surface.isValid) { "Поверхность декодера недоступна" }
                 val format=MediaFormat.createVideoFormat(spec.codec,spec.width,spec.height).apply {
@@ -212,10 +220,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             vt=null;after()
         }
     }
-    private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false,val firstPacketNs:Long=arrivalNs):AutoCloseable {
+    private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false,val firstPacketNs:Long=arrivalNs,val ltrRecovery:Boolean=false):AutoCloseable {
         override fun close(){frame.close()}
     }
-    private data class Meta(val arrivalNs:Long,val sourcePtsUs:Long,val encodeUs:Int,val epoch:Int,val firstPacketNs:Long)
+    private data class Meta(val arrivalNs:Long,val sourcePtsUs:Long,val encodeUs:Int,val epoch:Int,val firstPacketNs:Long,val recoveryKeyId:Int?,val ltrRecovery:Boolean)
     private fun videoLoop() {
         var decoder:MediaCodec?=null
         var native:NativeVideo?=null
@@ -225,19 +233,19 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         val workers=AtomicBoolean(true)
         val epoch=DecodeRecoveryGate()
         // Guarded by epoch: a gap can invalidate a queued key without flushing
-        // earlier valid references. Its eventual input success must not confirm
-        // a newer recovery episode.
+        // earlier valid references. Its eventual decoder output must not
+        // confirm a newer recovery episode.
         var recoveryId=1L
-        var pendingRecoveryKeyId:Int?=null
-        fun invalidateKeyRecovery() {
-            if(spec.isNativeUdp) {
-                if(!awaitingKey || pendingRecoveryKeyId!=null)recoveryId++
-                pendingRecoveryKeyId=null
+        fun invalidateKeyRecovery(keepLtr:Boolean=false) {
+            if(!keepLtr)ltr?.invalidate()
+            if(confirmRecoveryAtDecoder) {
+                val hadPending=epoch.invalidateRecoveryKey()
+                if(spec.isNativeUdp && (!awaitingKey || hadPending))recoveryId++
             }
             awaitingKey=true
         }
         val legacy=spec.transport=="legacy"
-        val queue=ArrayBlockingQueue<DecodeUnit>(if(!legacy && spec.fps>=50)6 else 4)
+        val queue=ArrayBlockingQueue<DecodeUnit>(if(legacy)4 else (fpsTuning?.queueCapacity ?: if(spec.fps>=50)6 else 4))
         val rxPool=VideoBufferPool(maxCachedBytes=12*1024*1024,maxCached=10,maxLiveBytes=32*1024*1024)
         fun clearQueue(){
             val removed=ArrayList<DecodeUnit>(6);queue.drainTo(removed);removed.forEach{it.close()}
@@ -312,14 +320,36 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(!active.get() || !workers.get())return false
                         var worked=false
                         data class Picture(val index:Int,val pts:Long,val meta:Meta,val inputNs:Long?,val serial:Int)
+                        var confirmedEpisode:Long?=null
+                        // Only decoder output with the matching metadata can close
+                        // the episode. A decoded picture discarded for pacing is
+                        // still decoded; codec-config/empty EOS output is not.
+                        fun outputMeta(pts:Long):Meta? {
+                            if(out.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG!=0 ||
+                                (out.size==0 && out.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM!=0))return null
+                            val m=metadata.remove(pts) ?: return null
+                            val keyId=m.recoveryKeyId
+                            if((keyId!=null || ltr!=null) && active.get() && workers.get())synchronized(epoch) {
+                                if(m.epoch==epoch.get()) {
+                                    val confirmed=keyId!=null && epoch.confirmRecoveryKey(m.epoch,keyId)
+                                    if(m.ltrRecovery) {
+                                        if(confirmed)ltr?.decoded(m.sourcePtsUs,m.epoch)
+                                    } else {
+                                        ltr?.decoded(m.sourcePtsUs,m.epoch)
+                                        if(confirmed && spec.isNativeUdp)confirmedEpisode=recoveryId
+                                    }
+                                }
+                            }
+                            return m
+                        }
                         val picture=synchronized(codecLock) {
                             var latest=d.dequeueOutputBuffer(out,0)
                             if(latest==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){outputFormatInfo=runCatching{d.outputFormat.toString().take(240)}.getOrDefault("");worked=true}
                             if(latest>=0) {
                                 worked=true
                                 var pts=out.presentationTimeUs
-                                var meta=metadata.remove(pts)
-                                var inputNs=inputTimes.remove(pts)
+                                var meta=outputMeta(pts)
+                                var inputNs=if(meta!=null)inputTimes.remove(pts) else null
                                 decoded.incrementAndGet();lastDecodedMs=SystemClock.elapsedRealtime()
                                 // Drop only already-decoded pictures, never encoded references.
                                 var skip=0
@@ -329,7 +359,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     if(meta?.epoch==epoch.get() && pacedEpoch==epoch.get())renderTiming.ready(System.nanoTime())
                                     d.releaseOutputBuffer(latest,false); dropped.incrementAndGet()
                                     latest=next; pts=out.presentationTimeUs
-                                    meta=metadata.remove(pts);inputNs=inputTimes.remove(pts)
+                                    meta=outputMeta(pts);inputNs=if(meta!=null)inputTimes.remove(pts) else null
                                     decoded.incrementAndGet()
                                 }
                                 val m=meta
@@ -339,6 +369,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();null
                                 }
                             } else null
+                        }
+                        // Send outside codecLock; the sender rejects older episode IDs.
+                        confirmedEpisode?.let { id ->
+                            if(active.get() && workers.get())requestKey(false,false,false,false,id,true)
                         }
                         if(picture!=null) {
                                     val latest=picture.index;val pts=picture.pts;val m=picture.meta;val inputNs=picture.inputNs
@@ -353,7 +387,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         now/1000-(m.sourcePtsUs+offsetForPacing) else -1L
                                     // Only bypass extra pacing when we have a credible old
                                     // capture timestamp or a locally delayed decoder output.
-                                    val late=captureAge in 75_000L..2_000_000L || now-m.firstPacketNs>=budget.decodeQueueNs
+                                    val late=captureAge in (fpsTuning?.lateUs ?: 75_000L)..2_000_000L || now-m.firstPacketNs>=budget.decodeQueueNs
                                     renderTiming.ready(now)
                                     pacer.updateRefreshRate(currentRefreshRate)
                                     // Existing PTS/phase pacer inside shared age budget.
@@ -421,7 +455,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     val size=data.remaining()+(prefix?.size ?: 0)
                     val start=System.nanoTime()
                     val key=unit.frame.flags and Wire.KEY!=0
-                    val wait=if(!legacy && spec.fps>=50) {
+                    val wait=if(!legacy && fpsTuning!=null) {
+                        if(key)fpsTuning.keyInputWaitNs else fpsTuning.deltaInputWaitNs
+                    } else if(!legacy && spec.fps>=50) {
                         if(key)40_000_000L else 25_000_000L
                     } else period.coerceIn(8_000_000L,25_000_000L)
                     val deadline=if(!legacy && !key) minOf(start+wait,budget.decodeDeadline(unit.arrivalNs,unit.firstPacketNs)) else start+wait
@@ -440,7 +476,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 } else {
                                     input.clear();if(prefix!=null)input.put(prefix);input.put(data.duplicate())
                                     if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0) {
-                                        metadata[pts]=Meta(unit.arrivalNs,unit.frame.ptsUs,unit.frame.encodeUs,unit.epoch,unit.firstPacketNs)
+                                        metadata[pts]=Meta(unit.arrivalNs,unit.frame.ptsUs,unit.frame.encodeUs,unit.epoch,unit.firstPacketNs,if(confirmRecoveryAtDecoder && (key || unit.ltrRecovery))unit.frame.id else null,unit.ltrRecovery)
                                         inputTimes[pts]=System.nanoTime()
                                     }
                                     d.queueInputBuffer(index,0,size,pts,flags); status=1
@@ -500,12 +536,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(unit.epoch!=epoch.get()) continue
                         if(!submit(payload,if(key) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0,pts,unit,prefix)) { recover(unit.epoch); continue }
                         submitted.incrementAndGet();lastInputMs=SystemClock.elapsedRealtime()
-                        if(key){
+                        if(key || unit.ltrRecovery){
                             needKey=false;oversizedKeys=0
-                            if(spec.isNativeUdp)synchronized(epoch) {
-                                if(unit.epoch==epoch.get() && pendingRecoveryKeyId==unit.frame.id) {
-                                    pendingRecoveryKeyId=null;awaitingKey=false
-                                    requestKey(false,false,false,false,recoveryId,true)
+                            if(confirmRecoveryAtDecoder)synchronized(epoch) {
+                                // awaitingKey describes input progress for the existing
+                                // watchdog. Remote confirmation is sent on output.
+                                if(epoch.markRecoveryKeySubmitted(unit.epoch,unit.frame.id)){
+                                    if(spec.isNativeUdp && !usbSession)lastRecoveryInputMs=lastInputMs
+                                    awaitingKey=false
                                 }
                             }
                         }
@@ -556,11 +594,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     waitingKey=true;invalidateKeyRecovery();pendingResync=true
                 }
             }
-            fun networkGap() {
+            fun networkGap(keepLtr:Boolean=false) {
                 synchronized(epoch) {
                     consumeInputReset()
                     if(!waitingKey)firstRecovery=true
-                    waitingKey=true;invalidateKeyRecovery();pendingResync=true;networkLoss=spec.transport!="tcp"
+                    waitingKey=true;invalidateKeyRecovery(keepLtr);pendingResync=true;networkLoss=spec.transport!="tcp"
                 }
             }
             var lastSourceDrops=sourceDrops
@@ -589,18 +627,21 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     if(split.config.isNotEmpty()) config=split.config
                     split.picture
                 } else frame.data
-                if(waitingKey && !key) { waitingDrops.incrementAndGet();return }
                 if(key && (waitingKey || pendingResync) && !NalContinuity.usable(spec.codec,payload,config)){recover();return}
-                val unit=DecodeUnit(frame,payload,config,now,epoch.get(),key&&pendingResync,now-frame.assemblyAgeUs*1000L)
+                val ltrRecovery=waitingKey && !key && ltr?.candidate(payload,frame.ptsUs,epoch.get())==true
+                if(waitingKey && !key && !ltrRecovery) { waitingDrops.incrementAndGet();return }
+                if(!key && !ltrRecovery && ltr?.healthy(payload,frame.ptsUs,epoch.get())==false){recover();return}
+                val unit=DecodeUnit(frame,payload,config,now,epoch.get(),key&&pendingResync,now-frame.assemblyAgeUs*1000L,ltrRecovery)
                 if(!queue.offer(unit)) {
                     overload.incrementAndGet(); pressure=true; recover()
                     if(!key || !queue.offer(unit.copy(epoch=epoch.get(),resync=true))) return
                 }
                 transferred=true
-                if(key) {
+                if(key)ltr?.key(config,payload,frame.ptsUs,epoch.get())
+                if(key || ltrRecovery) {
                     waitingKey=false;pendingResync=false;firstRecovery=true
-                    if(spec.isNativeUdp) {
-                        if(awaitingKey && pendingRecoveryKeyId==null)pendingRecoveryKeyId=frame.id
+                    if(confirmRecoveryAtDecoder) {
+                        if(awaitingKey)epoch.queueRecoveryKey(frame.id)
                     } else awaitingKey=false
                 }
                 }
@@ -612,6 +653,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val n=a.repaired-lastRepaired;lastRepaired=a.repaired
                 repairs.addAndGet(n);repairedWindow+=n
             }
+            var lastNativeId:Int?=null
+            // A native expiry may be reported before a complete successor is available.
+            var pendingGapAt=-1L
             while(active.get() && workers.get()) {
                 if(recoveryRequested.getAndSet(false))recover()
                 synchronized(epoch) { consumeInputReset() }
@@ -619,7 +663,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 val retryMs=when { spec.transport=="tcp"->750L;spec.isNativeUdp->600L;else->300L }
                 synchronized(epoch) {
                     consumeInputReset()
-                    val ask=waitingKey && (lastRequest==0L || now-lastRequest>=retryMs ||
+                    if(ltr?.expired(now)==true){
+                        recover();lastRequest=0L;networkLoss=true
+                    }
+                    val ask=waitingKey && ltr?.waiting()!=true && (lastRequest==0L || now-lastRequest>=retryMs ||
                         (!spec.isNativeUdp && firstRecovery && (spec.transport=="legacy" || now-lastRequest>=250L)))
                     if(ask || networkLoss || pressure) {
                         // UDP retries are bounded; parity/pressure feedback remains immediate.
@@ -737,8 +784,38 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     val feedback=n.takeFeedback()
                     val lost=(feedback ushr 32).toInt()
                     val fixed=feedback and 0xffffffffL
-                    if(lost>0){losses.addAndGet(lost);networkGap()}
                     if(fixed>0){repairs.addAndGet(fixed.toInt());repairedWindow+=fixed}
+                    if(lost>0)losses.addAndGet(lost)
+                    if(lost>0 || pendingGapAt>=0L){
+                        synchronized(epoch) {
+                            consumeInputReset()
+                            val previous=lastNativeId
+                            val gapNow=SystemClock.elapsedRealtime()
+                            val eligible=spec.ltr && !waitingKey && previous!=null && ltr?.canRecover()==true
+                            // Only negotiated Wi-Fi LTR may defer an isolated loss.
+                            // USB EOF/reset, non-LTR and multi-loss keep immediate IDR.
+                            val action=if(spec.isNativeUdp && !usbSession && spec.ltr)
+                                LtrRecovery.nativeGap(lost,frame!=null,eligible,gapNow,pendingGapAt)
+                            else if(lost>0 && frame!=null && eligible && lost==1)
+                                LtrRecovery.GapAction.TRY
+                            else LtrRecovery.GapAction.IDR
+                            if(action==LtrRecovery.GapAction.WAIT) {
+                                if(pendingGapAt<0L)pendingGapAt=gapNow
+                            } else {
+                                val lossAt=if(pendingGapAt>=0L)pendingGapAt else gapNow
+                                val totalLost=lost+if(pendingGapAt>=0L)1 else 0
+                                pendingGapAt=-1L
+                                val started=action==LtrRecovery.GapAction.TRY && frame!=null && previous!=null &&
+                                    frame.id-previous==2 && frame.flags and (Wire.KEY or Wire.DISCONTINUITY)==0 &&
+                                    ltr?.beginGap(frame.data,epoch.get(),gapNow,lossAt)==true
+                                networkGap(started)
+                                if(started)ltr?.remoteAnchor()?.let(requestRemoteLtr)
+                                if(spec.ltr)reportRemoteLtr("LTR real gap: lost=$totalLost; successor=${frame?.id}; previous=$previous; action=$action; attempted=$started; waitMs=${gapNow-lossAt}")
+                                if(frame==null)lastNativeId=null
+                            }
+                        }
+                    }
+                    if(frame!=null)lastNativeId=frame.id
                     accept(frame)
                 } else {
                     val a=assembler ?: break
