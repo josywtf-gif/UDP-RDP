@@ -1193,7 +1193,8 @@ class StreamService:Service() {
                 val freshUsbChannel=usbReady && recovery==UsbVideoRecovery.NEEDS_REQUEST && localReset
                 val pressureNow=videoCongested
                 val sentAt=lastKeySentMs.get()
-                val repeatFloor=if(remotePending && pressureNow && currentSpec.transport=="native" && currentSpec.fps==60 &&
+                val repeatFloor=if(remotePending && pressureNow && currentSpec.transport=="native" &&
+                    (currentSpec.fps==30 || currentSpec.fps==60) &&
                     !requestSync.get() && !confirmedLossSync.get())
                     SyncRequestPolicy.remoteRepeatFloor(now,lastSync,sentAt,needsKey,syncOutstanding,idrTiming) else 0L
                 if(acknowledged && (requestSync.get() || confirmedLossSync.get() || needsKey || remotePending) &&
