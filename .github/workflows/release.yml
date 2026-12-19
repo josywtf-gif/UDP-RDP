@@ -133,6 +133,8 @@ jobs:
           ctest --test-dir /tmp/udprdp-opus-test --output-on-failure
       - name: Test release retention policy
         run: python3 -m unittest discover -s tools -p 'test_prune_releases.py'
+      - name: Test sender LAN watchdog thread affinity
+        run: python3 -m unittest discover -s tools -p 'test_wifi_startup.py'
       - name: Test protocol and build unified APK
         shell: bash
         run: |
