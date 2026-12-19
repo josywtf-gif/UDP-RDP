@@ -67,19 +67,25 @@ class StreamService:Service() {
     private var usbConnectionId:String?=null
     @Volatile private var lanRoute:LocalRoute?=null
     private fun mediaRoute()=lanRoute
-    private var routeCheckedAt=0L
+    // Peer validation can call DatagramSocket.connect() when SO_BINDTODEVICE
+    // is unavailable. Keep that probe off Android's main/UI thread.
+    private val routeWatch=object:Runnable {
+        override fun run() {
+            if(!active.get() || usbSession)return
+            val route=mediaRoute() ?: return
+            val target=host ?: return
+            if(!route.valid(target)) {
+                sessionReport?.noteEncoder("LAN watchdog rejected route: interface=${route.interfaceName}; target=$target; pinned=${route.pinned}",generation)
+                fail(IllegalStateException("Сетевой интерфейс потерян или конфликт маршрутов"));return
+            }
+            handler.postDelayed(this,1000L)
+        }
+    }
     private val sourceWatch=object:Runnable {
         override fun run() {
             if(!active.get())return
             if(usbSession && (usbConnectionId==null || UsbSenderBridge.connectionId()!=usbConnectionId)) { fail(IllegalStateException("ADB USB отключён"));return }
             val now=SystemClock.elapsedRealtime()
-            if(now-routeCheckedAt>=1000L) {
-                routeCheckedAt=now
-                val route=mediaRoute()
-                if(route!=null && !route.valid(host ?: targetAddress?.let { InetAddress.getByName(it) })) {
-                    fail(IllegalStateException("Сетевой интерфейс потерян или конфликт маршрутов"));return
-                }
-            }
             val call=codecCallStartedMs
             val lifecycleCall=when(codecCallName) {"configure","createInputSurface","start","stop","release" -> true;else -> false}
             if(call>0 && now-call>=(if(lifecycleCall)5000L else 2500L)) {
@@ -446,6 +452,7 @@ class StreamService:Service() {
                             val socket=Wire.socket(route=route,peer=host)
                             control=socket
                             sessionReport?.noteEncoder("LAN control endpoint: ${socket.localSocketAddress}; session=$session; readiness=capabilities",0)
+                            handler.postDelayed(routeWatch,1000L)
                             main.post { if(active.get())prepareDisplay(i) }
                         } catch(e:Exception) {
                             sessionReport?.noteEncoder("LAN route/control setup failed: "+e.message,0)
@@ -1934,6 +1941,7 @@ class StreamService:Service() {
     }
     override fun onDestroy() {
         destroyed.set(true);main.removeCallbacks(sourceWatch)
+        handler.removeCallbacks(routeWatch)
         if(!active.getAndSet(false)){owner.quitSafely();stopForeground(STOP_FOREGROUND_REMOVE);super.onDestroy();return}
         cleaningUp=true
         val fittedController=displayPower

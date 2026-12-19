@@ -2,6 +2,12 @@
 
 Согласовано 03.12.2026. Сначала Wi-Fi, потом ADB USB. Правила и шлюз приёмки: [rule.md](rule.md). История и откаты: [changelog.md](changelog.md).
 
+## WIFI-STARTUP-ROUTE-WATCH-001 · WAITING_FOR_CI (19.12.2026)
+
+- Отдельное исправление по запросу пользователя для beta и стабильного канала: ТВ обнаруживается, смартфон подготавливается, трансляция не начинается, затем сброс с сетевой ошибкой. База beta.355 `565cf77c2252b514273041b70f3a12f8583b5043` (production CI 49991166788 SUCCESS), stable 1.0.252 `8c7a668de39f6a391670df143121966256892c2f` (CI 50081877545 SUCCESS). Подтверждён дефект исходника: sender sourceWatch исполняет LocalRoute.valid(peer) на main, а unpinned fallback вызывает DatagramSocket.connect; Android может отклонить эту операцию. Связь с текущим отказом на конкретном устройстве пока не доказана логом.
+- Перенести существующую секундную проверку LAN в stream-lifecycle handler, сохранив проверки маршрута до/после подготовки дисплея, все ограничения маршрутизации, независимый UI watchdog кодека и USB. Один callback, отмена при уничтожении сервиса; без изменения Wire, FEC/LTR, кодеков, тайм-аутов, профилей и качества. Регрессия: source-level тест привязки watchdog к handler и отмены; CI и аппаратные испытания отдельно.
+- Приёмка: одинаковый APK на смартфоне и ТВ, холодный запуск Wi-Fi FIT-OFF и FIT-ON, первое изображение, 5 повторных подключений, штатный разрыв сети и ADB USB smoke test. При отказе сверить LAN route/pinned, capabilities ACK, START, heartbeat/ACK и endReason в TXT. Стабильный выпуск после проверки beta SHA; откат — revert WIFI-STARTUP-ROUTE-WATCH-001. Прежние этапы оптимизации не изменяются.
+
 ## WIFI-IDR-REPEAT-30-001 · WAITING_FOR_CI (17.12.2026)
 
 - По запросу пользователя отдельный кандидат для Wi-Fi 30 FPS на базе beta.354 `5bbaa737482da1153c069060ae46960605fafdfb`, production CI 49987221258 SUCCESS. Расширить только существующий допуск объединённого повторного IDR на negotiated 30 FPS: те же интервалы pressureRemoteMs=750 и pressureRetryMs=1000, подтверждение эпизода и остальные guards. 60 FPS, USB/TCP, обычный IDR, FEC/LTR, кодеры, CAP/Operating Rate, pacing, очереди и звук не менять. У 30 FPS есть собственный slow-cadence pacing; не переносить 25 Mbps и 1080p60 vendor fallback без отдельного аппаратного обоснования.
