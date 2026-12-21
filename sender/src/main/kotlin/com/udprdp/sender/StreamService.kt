@@ -967,7 +967,7 @@ class StreamService:Service() {
                     if(currentSpec.isNativeUdp && at-nativeStatsAt>=1000){
                         native?.takeStats(reportEnabled)?.let { s ->
                             if(token==encoderToken && s.size>=34 && (s[30]>=4L || s[29]>=2L))localVideoPressure.incrementAndGet()
-                            if(token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]},smoothFrames=${s.getOrElse(34){0L}},fastFrames=${s.getOrElse(35){0L}},pacingRateMbps=${s.getOrElse(36){0L}},batch=${s.getOrElse(37){0L}},normalDeltaFrames=${s.getOrElse(40){0L}},largeDeltaFrames=${s.getOrElse(41){0L}},normalDeltaMaxMbps=${s.getOrElse(42){0L}},largeDeltaMaxMbps=${s.getOrElse(43){0L}}" + if(reportEnabled) " outqBytes=${s.getOrElse(44){-1L}} txNice=${runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()} txCpuNs=${android.os.Debug.threadCpuTimeNanos()}" else ""
+                            if(reportEnabled && token==encoderToken && s.size>=34) nativeTxStats="gen=${currentSpec.generation},dtMs=${at-nativeStatsAt},datagrams=${s[27]},calls=${s[28]},partial=${s[29]},blocked=${s[30]},maxGapUs=${s[31]},maxPaceUs=${s[32]},trafficClass=${s[33]},smoothFrames=${s.getOrElse(34){0L}},fastFrames=${s.getOrElse(35){0L}},pacingRateMbps=${s.getOrElse(36){0L}},batch=${s.getOrElse(37){0L}},normalDeltaFrames=${s.getOrElse(40){0L}},largeDeltaFrames=${s.getOrElse(41){0L}},normalDeltaMaxMbps=${s.getOrElse(42){0L}},largeDeltaMaxMbps=${s.getOrElse(43){0L}} outqBytes=${s.getOrElse(44){-1L}} txNice=${runCatching { Process.getThreadPriority(Process.myTid()) }.getOrNull()} txCpuNs=${android.os.Debug.threadCpuTimeNanos()}"
                         }
                         nativeStatsAt=at
                     }
@@ -1282,7 +1282,7 @@ class StreamService:Service() {
                             if(key)remoteTracker.key(config,b.duplicate(),info.presentationTimeUs,-1)
                             else remoteTracker.healthy(b.duplicate(),info.presentationTimeUs,sendEpoch.get())
                         }
-                        val copyStart=System.nanoTime()
+                        val copyStart=if(reportEnabled)System.nanoTime() else 0L
                         val acquired=pool.tryAcquire(size.toInt())
                         if(acquired==null){sourceDrops.addAndGet(1+resetQueue());needsKey=true;syncOutstanding=false;requestSync.set(true);continue}
                         lease=acquired
@@ -1421,11 +1421,11 @@ class StreamService:Service() {
                                 sessionReport?.noteEncoder("FirstSourceOutput: attachToOutputMs=${ms}; ptsAgeUs=${if(validAge)deltaUs else -1L}",currentSpec.generation)
                             }
                             val callbackUs=if(availableNs>0L && drainedNs>=availableNs) (drainedNs-availableNs)/1000L else -1L
-                            // The callback timestamp excludes our drain worker's scheduling delay.
-                            // It still includes capture, encoder and platform callback delivery.
-                            val preCallbackAgeUs=if(availableNs>0L && info.presentationTimeUs>0L)
-                                (availableNs/1000L-info.presentationTimeUs).takeIf{it in 0L..10_000_000L} else null
                             if(reportEnabled) {
+                                // The callback timestamp excludes our drain worker's scheduling delay.
+                                // It still includes capture, encoder and platform callback delivery.
+                                val preCallbackAgeUs=if(availableNs>0L && info.presentationTimeUs>0L)
+                                    (availableNs/1000L-info.presentationTimeUs).takeIf{it in 0L..10_000_000L} else null
                                 ageWindow.add(if(validAge)deltaUs else null,false)
                                 if(callbackUs>=0)callbackDrainWindow.add(callbackUs,false)
                                 if(preCallbackAgeUs!=null)preCallbackAgeWindow.add(preCallbackAgeUs,false)
@@ -1704,7 +1704,7 @@ class StreamService:Service() {
                                 }
                                 if(j.optString("type")=="linkFeedback" && j.optInt("wire")==Wire.VERSION && current.isNativeUdp){
                                     val e=j.optLong("decoderEpoch",-1);val seq=j.optLong("sequence",0)
-                                    if(e>=0 && seq>0 && (e>feedbackEpoch || (e==feedbackEpoch && seq>feedbackSequence))){
+                                    if(VideoLinkFeedback.accepts(e,seq,remoteDecoderEpoch,feedbackEpoch,feedbackSequence)){
                                         feedbackEpoch=e;feedbackSequence=seq
                                         fun count(name:String)=j.optLong(name,0).coerceIn(0,1_000_000L)
                                         val feedback=VideoLinkFeedback(seq,count("packets").toInt(),count("repaired"),count("missingShards"),count("expired"),count("socketDrops"),count("fullBatches"),count("pendingPeak"),count("lateFrames"),count("decoderOverload").toInt())
@@ -1827,6 +1827,7 @@ class StreamService:Service() {
                 var failures=0
                 var windowPackets=0;var windowErrors=0;var maxGapUs=0L;var lastSendNs=0L
                 var maxReadUs=0L;var maxCaptureGapUs=0L;var lastCaptureNs=0L
+                val reportEnabled=sessionReport!=null
                 var windowStart=SystemClock.elapsedRealtimeNanos()
                 val audioTimestamp=AudioTimestamp()
                 var capturedFrames=0L
@@ -1836,9 +1837,9 @@ class StreamService:Service() {
                 sessionReport?.noteEncoder("Audio UDP nonblocking; trafficClass="+runCatching { tx.getOption(java.net.StandardSocketOptions.IP_TOS) }.getOrNull()+
                     "; sendBuffer="+runCatching { tx.getOption(java.net.StandardSocketOptions.SO_SNDBUF) }.getOrNull(),spec?.generation ?: generation)
                 while(active.get() && token==audioToken) {
-                    val readStart=SystemClock.elapsedRealtimeNanos()
+                    val readStart=if(reportEnabled)SystemClock.elapsedRealtimeNanos() else 0L
                     val n=record.read(bytes,16+filled,AudioPacketFec.BYTES-filled,AudioRecord.READ_BLOCKING)
-                    maxReadUs=maxOf(maxReadUs,(SystemClock.elapsedRealtimeNanos()-readStart)/1000)
+                    if(reportEnabled)maxReadUs=maxOf(maxReadUs,(SystemClock.elapsedRealtimeNanos()-readStart)/1000)
                     if(n<0){sessionReport?.noteEncoder("AudioRecord.read failed: $n",spec?.generation ?: generation);break}
                     if(n==0) {
                         if(!active.get() || token!=audioToken)break
@@ -1853,7 +1854,7 @@ class StreamService:Service() {
                     if(filled<AudioPacketFec.BYTES)continue
                     filled=0
                     capturedFrames+=240
-                    if(sessionReport!=null) {
+                    if(reportEnabled) {
                         // Sparse diagnostic sampling of both PCM channels, no allocation.
                         for(at in 16 until bytes.size-3 step 32) {
                             val l=((bytes[at].toInt() and 255) or (bytes[at+1].toInt() shl 8)).toShort().toInt()
@@ -1863,8 +1864,10 @@ class StreamService:Service() {
                     }
                     if(!retryReset && capturedFrames>=240_000L){audioRetryAttempt.set(0);retryReset=true}
                     val readAt=SystemClock.elapsedRealtimeNanos()
-                    if(lastCaptureNs>0)maxCaptureGapUs=maxOf(maxCaptureGapUs,(readAt-lastCaptureNs)/1000)
-                    lastCaptureNs=readAt
+                    if(reportEnabled){
+                        if(lastCaptureNs>0)maxCaptureGapUs=maxOf(maxCaptureGapUs,(readAt-lastCaptureNs)/1000)
+                        lastCaptureNs=readAt
+                    }
                     if(readAt-lastStampQuery>=250_000_000L){
                         lastStampQuery=readAt
                         if(runCatching {record.getTimestamp(audioTimestamp,AudioTimestamp.TIMEBASE_BOOTTIME)==AudioRecord.SUCCESS}.getOrDefault(false)){
@@ -1912,7 +1915,7 @@ class StreamService:Service() {
                             }
                         }else fecState.reset()
                         if(!sent){failures++;windowErrors++}
-                        else {
+                        else if(reportEnabled) {
                             val mode=if(compressed)"OPUS" else "PCM16"
                             if(reportedAudioMode!=mode){reportedAudioMode=mode;sessionReport?.noteAudioMode(mode)}
                             val sentAt=SystemClock.elapsedRealtimeNanos()

@@ -4,6 +4,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NetworkPolicyTest {
+    @Test fun feedbackFollowsDecoderAckAndRejectsReplays(){
+        assertFalse(VideoLinkFeedback.accepts(4,101,5,4,100))
+        assertFalse(VideoLinkFeedback.accepts(6,1,5,4,100))
+        assertTrue(VideoLinkFeedback.accepts(5,1,5,4,100))
+        assertFalse(VideoLinkFeedback.accepts(5,1,5,5,1))
+        assertTrue(VideoLinkFeedback.accepts(5,2,5,5,1))
+        assertTrue(VideoLinkFeedback.accepts(4,101,0,4,100))
+        assertFalse(VideoLinkFeedback.accepts(4,100,0,4,100))
+    }
     @Test fun linkUsesBurstEvidenceAndHold(){
         val l=AdaptiveLink()
         assertFalse(l.observe(0,8000))

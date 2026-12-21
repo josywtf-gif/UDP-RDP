@@ -4,6 +4,19 @@ import org.junit.Test
 
 class AudioJitterBufferTest {
     private fun packet(id:Int)=ByteArray(960){id.toByte()}
+    @Test fun trimUsesSequenceOrderAcrossWrapAndGap() {
+        val q=AudioJitterBuffer();val out=ByteArray(960)
+        q.offer(-1,packet(1),0,1,1)
+        q.offer(1,packet(3),0,3,3)
+        q.offer(0,packet(2),0,2,4)
+        q.trim(480,5)
+        assertEquals(240,q.takeDiscarded())
+        assertEquals(960,q.take(out,6,0));assertEquals(2,out[0].toInt())
+        q.offer(3,packet(5),0,5,7)
+        q.trim(0,8)
+        assertEquals(1,q.takeMissing());assertEquals(480,q.takeDiscarded())
+        assertEquals(0,q.frames)
+    }
     @Test fun reorderWaitsUntilPlayoutDeadline() {
         val q=AudioJitterBuffer();val out=ByteArray(960)
         q.offer(1,packet(1),0,1,1);assertEquals(960,q.take(out,2,960))

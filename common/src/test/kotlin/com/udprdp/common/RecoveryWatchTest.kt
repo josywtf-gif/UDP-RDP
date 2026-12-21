@@ -2,6 +2,18 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class RecoveryWatchTest {
+    @Test fun laterStallCannotExtendFirstPictureDeadline() {
+        for(retry in listOf(false,true))for(blocked in listOf(false,true)){
+            val w=RecoveryWatch();w.reset(100)
+            w.heartbeat(100,0,0,false)
+            repeat(8){ i->w.heartbeat(5000+i*250L,(i+1).toLong(),0,false,sourceBlocked=blocked) }
+            assertTrue(w.status(6800,0).videoStalled)
+            if(retry)w.retryPlayback(7000) else w.nextGeneration(7000)
+            w.heartbeat(15099,9,0,false)
+            assertFalse(w.status(15099,0).expired)
+            assertTrue(w.status(15100,0).expired)
+        }
+    }
     @Test fun staleDemandBeforeRotationDoesNotExpireNewPicture() {
         val w=RecoveryWatch();w.reset(100)
         w.heartbeat(200,1,200,false)

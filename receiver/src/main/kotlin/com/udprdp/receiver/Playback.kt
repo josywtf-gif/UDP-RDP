@@ -219,7 +219,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
     private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false,val firstPacketNs:Long=arrivalNs,val ltrRecovery:Boolean=false,val closedIdr:Boolean=false):AutoCloseable {
         override fun close(){frame.close()}
     }
-    private data class Meta(val arrivalNs:Long,val sourcePtsUs:Long,val encodeUs:Int,val epoch:Int,val firstPacketNs:Long,val recoveryKeyId:Int?,val ltrRecovery:Boolean)
+    private data class Meta(val arrivalNs:Long,val sourcePtsUs:Long,val encodeUs:Int,val epoch:Int,val firstPacketNs:Long,val recoveryKeyId:Int?,val ltrRecovery:Boolean,val inputNs:Long)
     private fun videoLoop() {
         var decoder:MediaCodec?=null
         var native:NativeVideo?=null
@@ -308,7 +308,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     if(renderTiming.rendered(ptsUs,nanoTime,System.nanoTime()))lastCallbackMs=SystemClock.elapsedRealtime()
                 },Handler(events.looper))
             }
-            val inputTimes=HashMap<Long,Long>()
             // The codec worker drains output as well as submitting input.
             val out=MediaCodec.BufferInfo()
                 val pacer=FramePacer(spec.fps,refreshRate,maxPacingNs=pacerWaitMs*1_000_000L)
@@ -319,7 +318,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                 fun drainPicture():Boolean {
                         if(!active.get() || !workers.get())return false
                         var worked=false
-                        data class Picture(val index:Int,val pts:Long,val meta:Meta,val inputNs:Long?,val serial:Int)
+                        data class Picture(val index:Int,val pts:Long,val meta:Meta,val serial:Int)
                         var confirmedEpisode:Long?=null
                         // Only decoder output with the matching metadata can close
                         // the episode. A decoded picture discarded for pacing is
@@ -349,7 +348,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 worked=true
                                 var pts=out.presentationTimeUs
                                 var meta=outputMeta(pts)
-                                var inputNs=if(meta!=null)inputTimes.remove(pts) else null
                                 decoded.incrementAndGet();lastDecodedMs=SystemClock.elapsedRealtime()
                                 // Drop only already-decoded pictures, never encoded references.
                                 var skip=0
@@ -358,7 +356,6 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     if(next<0) break
                                     val nextPts=out.presentationTimeUs
                                     val nextMeta=outputMeta(nextPts)
-                                    val nextInput=if(nextMeta!=null)inputTimes.remove(nextPts) else null
                                     decoded.incrementAndGet()
                                     if(nextMeta==null || nextMeta.epoch!=epoch.get()) {
                                         d.releaseOutputBuffer(next,false);dropped.incrementAndGet()
@@ -366,11 +363,11 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                     }
                                     if(meta?.epoch==epoch.get() && pacedEpoch==epoch.get())renderTiming.ready(System.nanoTime())
                                     d.releaseOutputBuffer(latest,false); dropped.incrementAndGet()
-                                    latest=next;pts=nextPts;meta=nextMeta;inputNs=nextInput
+                                    latest=next;pts=nextPts;meta=nextMeta
                                 }
                                 val m=meta
                                 if(m!=null && m.epoch==epoch.get() && active.get() && workers.get()) {
-                                    Picture(latest,pts,m,inputNs,codecSerial)
+                                    Picture(latest,pts,m,codecSerial)
                                 } else {
                                     d.releaseOutputBuffer(latest,false);dropped.incrementAndGet();null
                                 }
@@ -381,7 +378,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                             if(active.get() && workers.get())requestKey(false,false,false,false,id,true)
                         }
                         if(picture!=null) {
-                                    val latest=picture.index;val pts=picture.pts;val m=picture.meta;val inputNs=picture.inputNs
+                                    val latest=picture.index;val pts=picture.pts;val m=picture.meta
                                     val now=System.nanoTime()
                                     if(pacedEpoch!=m.epoch || pacedSerial!=picture.serial) {
                                         pacer.reset();surfaceTimeline.reset();pacingTiming.reset();renderTiming.reset()
@@ -440,7 +437,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                         lastCallbackMs>0 && releaseMs-lastCallbackMs<=2000L)workingDecoder=configuredDecoder
                                     released.incrementAndGet()
                                     receiveToReleaseUs.addAndGet(((target-m.arrivalNs)/1000).coerceAtLeast(0))
-                                    inputNs?.let { decodeTimeUs.addAndGet(((now-it)/1000).coerceAtLeast(0)) }
+                                    decodeTimeUs.addAndGet(((now-m.inputNs)/1000).coerceAtLeast(0))
                                     if(m.encodeUs>=0) { encodeTimeUs.addAndGet(m.encodeUs.toLong());encodeSamples.incrementAndGet() }
                                     val offset=clockOffsetUs
                                     if(offset!=null && clockRttUs in 0..50_000L && m.encodeUs>=0) {
@@ -482,8 +479,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 } else {
                                     input.clear();if(prefix!=null)input.put(prefix);input.put(data.duplicate())
                                     if(flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG==0) {
-                                        metadata[pts]=Meta(unit.arrivalNs,unit.frame.ptsUs,unit.frame.encodeUs,unit.epoch,unit.firstPacketNs,if(confirmRecoveryAtDecoder && (key || unit.ltrRecovery))unit.frame.id else null,unit.ltrRecovery)
-                                        inputTimes[pts]=System.nanoTime()
+                                        metadata[pts]=Meta(unit.arrivalNs,unit.frame.ptsUs,unit.frame.encodeUs,unit.epoch,unit.firstPacketNs,if(confirmRecoveryAtDecoder && (key || unit.ltrRecovery))unit.frame.id else null,unit.ltrRecovery,System.nanoTime())
                                     }
                                     d.queueInputBuffer(index,0,size,pts,flags); status=1
                                     
@@ -517,7 +513,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 synchronized(codecLock) {
                                     if(unit.epoch!=epoch.get())return@synchronized
                                     if(currentEpoch!=-1) { d.flush();codecSerial++;flushCount++;firstReleaseAt=0L;stableReleases=0;workingDecoder="";reliableCallbacks=false;lastCallbackMs=0L }
-                                    metadata.clear();inputTimes.clear()
+                                    metadata.clear()
                                 }
                                 installedConfig=ByteArray(0)
                             }

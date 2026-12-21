@@ -240,13 +240,14 @@ internal class SessionReport private constructor(
         val batch = message.optJSONArray("telemetry") ?: return@enqueue
         for(i in 0 until minOf(batch.length(), 8)) {
             val row = batch.optJSONArray(i) ?: continue
+            val seq = row.optLong(0, -1)
+            if(seq<=metrics.lastSequence || seq>100_000_000L)continue
             // Old releases had 27, 31 or 34 metric columns. New schema is append-only.
             if(row.length() !in listOf(4 + SessionMetrics.labels.size, 4 + SessionMetrics.labels.size - 4, 4 + SessionMetrics.labels.size - 8, 4 + SessionMetrics.labels.size - 12, 4 + SessionMetrics.labels.size - 16, 4 + SessionMetrics.labels.size - 20, 4 + SessionMetrics.labels.size - 24, 93, 90, 88, 81, 70, 62, 31, 35, 38)) continue
-            val seq = row.optLong(0, -1)
             val elapsed = row.optLong(1, -1)
             val duration = row.optLong(2, -1)
             val generation = row.optInt(3, -1)
-            if(seq <= 0 || seq > 100_000_000L || elapsed < 0 || duration <= 0 || generation < 0) continue
+            if(elapsed < 0 || duration <= 0 || generation < 0) continue
             val values = SessionMetrics.labels.indices.map { index ->
                 row.optDouble(index+4, Double.NaN).takeIf { it.isFinite() && it >= 0.0 && it <= 1e12 }
             }

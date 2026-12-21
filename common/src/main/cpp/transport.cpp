@@ -200,6 +200,7 @@ struct Group {
 struct Pending {
     uint32_t id,flags,total,crc;uint64_t pts;int32_t enc;
     int k,count,received=0;
+    bool crcRejected=false; // Complete assemblies are immutable until reset.
     Clock::time_point first=Clock::now(),last=first,lastProgress=first;
     std::vector<rs::Shard> data;
     std::vector<Group> groups;
@@ -209,7 +210,7 @@ struct Pending {
     void reset(uint32_t i,uint32_t f,uint32_t t,uint64_t ts,int32_t e,uint32_t checksum){
         id=i;flags=f;total=t;crc=checksum;pts=ts;enc=e;k=groupSize(f);
         count=int((t+rs::SHARD-1)/rs::SHARD);received=0;
-        first=last=lastProgress=Clock::now();verifiedFrame.reset();
+        first=last=lastProgress=Clock::now();verifiedFrame.reset();crcRejected=false;
         data.resize(count);groups.resize((count+k-1)/k);
         // Only the short last shard needs zero padding. Absent shards are
         // never read by RS until reconstructed. Parity is reset on insertion.
@@ -343,9 +344,31 @@ struct Engine {
     static constexpr size_t CACHE_BYTES=8*1024*1024;
     size_t cachedPendingBytes=0;
     bool memoryPressure=false;
-    std::unique_ptr<Pending> acquirePending(uint32_t id,uint32_t flags,uint32_t total,uint64_t pts,int32_t enc,uint32_t crc){
-        if(freePending.empty())return std::make_unique<Pending>(id,flags,total,pts,enc,crc);
-        auto p=std::move(freePending.back());freePending.pop_back();cachedPendingBytes-=p->reservedBytes();
+    std::unique_ptr<Pending> acquirePending(uint32_t id,uint32_t flags,uint32_t total,uint64_t pts,int32_t enc,uint32_t crc,size_t available=MAX_PENDING_BYTES){
+        const size_t count=(total+rs::SHARD-1)/rs::SHARD,k=groupSize(flags),groups=(count+k-1)/k;
+        const size_t needed=count*sizeof(rs::Shard)+groups*sizeof(Group);
+        // Keep large IDR storage idle for the next IDR instead of charging it to a small delta.
+        const size_t limit=std::min(available,std::max<size_t>(64*1024,needed*2));
+        auto best=freePending.end(),grow=freePending.end();
+        for(auto it=freePending.begin();it!=freePending.end();++it){
+            if((*it)->reservedBytes()>limit)continue;
+            if((*it)->data.capacity()>=count && (*it)->groups.capacity()>=groups){
+                if(best==freePending.end() || (*it)->reservedBytes()<(*best)->reservedBytes())best=it;
+            }else if(available>=needed*3 && (*it)->reservedBytes()<=needed){
+                // Reuse a smaller entry only with headroom for vector growth.
+                if(grow==freePending.end() || (*it)->reservedBytes()>(*grow)->reservedBytes())grow=it;
+            }
+        }
+        if(best==freePending.end())best=grow;
+        if(best==freePending.end()){
+            // Leave room to cache the new size class when it returns.
+            while(!freePending.empty() && (freePending.size()>=4 || cachedPendingBytes+needed>CACHE_BYTES)){
+                cachedPendingBytes-=freePending.front()->reservedBytes();
+                freePending.erase(freePending.begin());
+            }
+            return std::make_unique<Pending>(id,flags,total,pts,enc,crc);
+        }
+        auto p=std::move(*best);freePending.erase(best);cachedPendingBytes-=p->reservedBytes();
         p->reset(id,flags,total,pts,enc,crc);return p;
     }
     auto retirePending(std::map<uint32_t,std::unique_ptr<Pending>>::iterator it){
@@ -728,7 +751,13 @@ struct Engine {
         constexpr int depth=6;
         for(int window=0;window<count;window+=k*depth){
             int lanes=std::min(depth,(count-window+k-1)/k);
-            std::array<rs::Shard,depth> p{},q{},r{};
+            std::array<rs::Shard,depth> p,q,r;
+            for(int l=0;l<lanes;l++){
+                const auto bytes=parityBytes(n,window+l*k);
+                std::fill_n(p[l].data(),bytes,0);
+                std::fill_n(q[l].data(),bytes,0);
+                if(parityCount==3)std::fill_n(r[l].data(),bytes,0);
+            }
             for(int i=0;i<k;i++)for(int l=0;l<lanes;l++){
                 int index=window+l*k+i;if(index>=count)continue;
                 size_t offset=size_t(index)*rs::SHARD,len=std::min(rs::SHARD,n-offset);
@@ -774,7 +803,7 @@ struct Engine {
             const size_t needed=size_t(count)*sizeof(rs::Shard)+size_t((count+k-1)/k)*sizeof(Group);
             // Bound in-flight assemblies even within a large receive batch.
             if(pending.size()>=MAX_PENDING_FRAMES || needed>MAX_PENDING_BYTES || occupied>MAX_PENDING_BYTES-needed){memoryPressure=true;return;}
-            auto p=acquirePending(id,flags,total,pts,enc,checksum);
+            auto p=acquirePending(id,flags,total,pts,enc,checksum,MAX_PENDING_BYTES-occupied);
             if(p->reservedBytes()>MAX_PENDING_BYTES-occupied){memoryPressure=true;return;}
             it=pending.emplace(id,std::move(p)).first;
         }
@@ -789,7 +818,7 @@ struct Engine {
         if(it!=pending.end()&&it->second->complete()){
             const bool preverified=bool(it->second->verifiedFrame);
             auto f=preverified?std::move(it->second->verifiedFrame):std::make_unique<Frame>(it->second->finish(std::move(rxScratch)));
-            const bool good=preverified||crc32(f->data.data(),f->data.size())==it->second->crc;
+            const bool good=preverified||(!it->second->crcRejected && crc32(f->data.data(),f->data.size())==it->second->crc);
             assemblyMaxUs=std::max<int64_t>(assemblyMaxUs,std::chrono::duration_cast<std::chrono::microseconds>(Clock::now()-it->second->first).count());
             if(good) {
                 const auto sample=std::chrono::duration_cast<std::chrono::microseconds>(it->second->last-it->second->first).count();
@@ -827,7 +856,7 @@ struct Engine {
         if(allowSkip && best!=pending.end()){
             auto key=pending.end();
             for(auto q=pending.begin();q!=pending.end();++q){
-                if(delta(q->first,expected)<=0 || !(q->second->flags&KEY) || !q->second->complete())continue;
+                if(delta(q->first,expected)<=0 || !(q->second->flags&KEY) || !q->second->complete() || q->second->crcRejected)continue;
                 // A sender-declared chain reset makes the missing references
                 // irrelevant. Still drain queued datagrams before jumping.
                 const bool explicitReset=(q->second->flags&DISCONTINUITY)&&!queuedDatagrams;
@@ -840,7 +869,7 @@ struct Engine {
                     // Retain only the chosen verified picture, not every candidate.
                     if(key!=pending.end())key->second->verifiedFrame.reset();
                     key=q;
-                }
+                }else q->second->crcRejected=true;
             }
             if(key!=pending.end()){
                 key->second->verifiedFrame=std::make_unique<Frame>(key->second->finish(std::move(rxScratch)));

@@ -740,7 +740,61 @@ static void ordinaryDeltaWindowWakeGuards(){
     };
     assert(schedule(origin)==schedule(Clock::time_point::max())+80us);
 }
+static void cachedIdrDoesNotCrowdOutDeltas(){
+    Engine rx;rx.token=123;
+    rx.pending.emplace(1,std::make_unique<Pending>(1,KEY,MAX_FRAME,0,0));
+    rx.retirePending(rx.pending.begin());
+    auto* cached=rx.freePending.back().get();
+    std::array<uint8_t,HEADER+rs::SHARD> packet{};
+    packet[0]=0x80;packet[1]=96;p32(packet.data()+8,rx.token);
+    for(uint32_t id=2;id<=7;id++){
+        p32(packet.data()+12,id);p32(packet.data()+16,id==6?25000:MAX_FRAME);
+        packet[34]=id==6?0:KEY;
+        if(id<=5)rx.pending.emplace(id,std::make_unique<Pending>(id,KEY,MAX_FRAME,0,0));
+        else rx.ingest(packet.data(),packet.size());
+    }
+    assert(rx.pending.at(6)->reservedBytes()<64*1024);
+    assert(rx.pending.at(7).get()==cached && !rx.memoryPressure && rx.cachedPendingBytes==0);
+}
+static void badFutureKeyIsRememberedUntilReuse(){
+    Engine rx;rx.haveExpected=true;rx.expected=10;rx.token=123;
+    uint8_t value=42;
+    auto key=std::make_unique<Pending>(11,KEY,1,2000,10,crc32(&value,1)^1);
+    key->add(0,0,&value,1);rx.pending.emplace(11,std::move(key));
+    rx.gap=Clock::now()-25ms;
+    assert(!rx.nextFrame() && rx.pending.at(11)->crcRejected);
+    assert(!rx.nextFrame() && rx.losses==0 && rx.crcFailed==0);
+    ingestSingle(rx,10,10);
+    auto first=rx.nextFrame();assert(first && first->id==10);
+    assert(!rx.nextFrame() && rx.losses==1 && rx.crcFailed==1);
+    auto& old=*rx.freePending.back();assert(old.crcRejected);
+    old.reset(12,KEY,1,3000,10,0);assert(!old.crcRejected);
+}
+static void shortTailParityOnWire(){
+    for(int fec:{2,3}){
+        Engine rx,tx;rx.receiver=true;rx.token=tx.token=123;
+        auto* a=reinterpret_cast<sockaddr_in*>(&rx.peer);
+        a->sin_family=AF_INET;a->sin_addr.s_addr=htonl(INADDR_LOOPBACK);rx.peerLen=sizeof(*a);
+        assert(rx.init());sockaddr_in local{};socklen_t n=sizeof(local);
+        assert(getsockname(rx.fd,reinterpret_cast<sockaddr*>(&local),&n)==0);
+        tx.peer=rx.peer;reinterpret_cast<sockaddr_in*>(&tx.peer)->sin_port=local.sin_port;tx.peerLen=rx.peerLen;
+        assert(tx.init());
+        std::vector<uint8_t> data(10*rs::SHARD+37);
+        for(size_t i=0;i<data.size();i++)data[i]=uint8_t(i*13+1);
+        assert(tx.sendFrame(1,0,1234567,789,data.data(),data.size(),12000000,fec));
+        assert(tx.txDatagrams==11+2*fec);
+        std::array<uint8_t,HEADER+rs::SHARD> b{};
+        for(int i=0;i<11+2*fec;i++){
+            const auto size=recv(rx.fd,b.data(),b.size(),0);
+            assert(size>int(HEADER));
+            if(!b[35] && (u16(b.data()+32)<fec || u16(b.data()+32)==10))continue;
+            rx.ingest(b.data(),size);
+        }
+        auto f=rx.nextFrame();assert(f && f->data==data && rx.repaired==fec+1 && !rx.invalid);
+    }
+}
 int main(){
+    cachedIdrDoesNotCrowdOutDeltas();badFutureKeyIsRememberedUntilReuse();shortTailParityOnWire();
     {Engine a(30),b(60);assert(&a.fpsTuning!=&b.fpsTuning);
      assert(!a.fpsTuning.preflightGentleLarge&&b.fpsTuning.preflightGentleLarge);
      for(auto* e:{&a,&b}){
