@@ -3,6 +3,14 @@ import java.nio.ByteBuffer
 import org.junit.Assert.*
 import org.junit.Test
 class NalContinuityTest {
+    @Test fun recoveryKeepsUnknownFramingAndDistinguishesCraFromIdr(){
+        val config=byteArrayOf(0,0,1,64,1,0,0,1,66,1,0,0,1,68,1)
+        fun checkKey(header:Byte)=NalContinuity.inspectKey("video/hevc",ByteBuffer.wrap(byteArrayOf(0,0,1,header,1)),config)
+        assertEquals(NalContinuity.Key.CLOSED_IDR,checkKey(38))
+        assertEquals(NalContinuity.Key.OTHER,checkKey(42))
+        assertEquals(NalContinuity.Key.INVALID,checkKey(2))
+        assertEquals(NalContinuity.Key.OTHER,NalContinuity.inspectKey("video/avc",ByteBuffer.wrap(byteArrayOf(4,5,6)),byteArrayOf()))
+    }
     @Test fun recognizesAvcIdrAndRejectsDelta(){
         val idr=ByteBuffer.wrap(byteArrayOf(0,0,0,1,0x65,1))
         assertEquals(NalContinuity.Result.VALID,NalContinuity.randomAccess("video/avc",idr))

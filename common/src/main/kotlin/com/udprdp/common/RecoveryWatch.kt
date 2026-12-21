@@ -35,7 +35,8 @@ class RecoveryWatch {
     }
     /** A retry before the first picture must not extend the 15 second deadline. */
     fun nextGeneration(now:Long) {
-        val previous=stalledSince ?: explicitBlockedSince ?: demandSince ?: if(lastRender==0L)initialPictureSince else now
+        val recentDemand=demandSince?.takeIf { now-latestDemand in 0L..1000L }
+        val previous=stalledSince ?: explicitBlockedSince ?: if(lastRender==0L)minOf(initialPictureSince,recentDemand ?: now) else recentDemand ?: now
         val blocked=explicitBlockedSince
         val remote=remoteLostSince;val control=lastControl
         reset(now)
@@ -70,7 +71,7 @@ class RecoveryWatch {
             val old=lastSequence
             lastSequence=sequence
             if(old!=null && old!=sequence) {
-                if(demandSince==null)demandSince=now
+                if(demandSince==null || now-latestDemand>1000L){demandSince=now;demandChanges=0}
                 latestDemand=now;demandChanges++
             }
         }

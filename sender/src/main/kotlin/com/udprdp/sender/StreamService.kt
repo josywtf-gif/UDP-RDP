@@ -1098,10 +1098,10 @@ class StreamService:Service() {
                 Thread.currentThread().interrupt()
             } catch(e:Exception) {
                 sending.set(false)
-                if(active.get() && token==encoderToken) handler.post { fail(e) }
+                handler.post { if(active.get() && token==encoderToken)fail(e) }
             } catch(e:LinkageError) {
                 sending.set(false)
-                if(active.get() && token==encoderToken) handler.post { fail(e) }
+                handler.post { if(active.get() && token==encoderToken)fail(e) }
             } finally { if(activeNativeTx===native)activeNativeTx=null;native?.close() }
         }
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_DISPLAY) }
@@ -1279,7 +1279,7 @@ class StreamService:Service() {
                             needsKey=true;syncOutstanding=false;requestSync.set(true);continue
                         }
                         if(remoteTracker!=null) {
-                            if(key)remoteTracker.key(config,b.duplicate(),info.presentationTimeUs,sendEpoch.get())
+                            if(key)remoteTracker.key(config,b.duplicate(),info.presentationTimeUs,-1)
                             else remoteTracker.healthy(b.duplicate(),info.presentationTimeUs,sendEpoch.get())
                         }
                         val copyStart=System.nanoTime()
@@ -1382,7 +1382,7 @@ class StreamService:Service() {
                             }
                         }
                         transferred=true
-                        if(key){needsKey=false;queuedKeyEpoch=epoch}
+                        if(key){remoteTracker?.commitQueuedKey(epoch);needsKey=false;queuedKeyEpoch=epoch}
                         return@synchronized true
                     }
                     // Only a random-access picture can cross an invalidated epoch.
@@ -1410,7 +1410,10 @@ class StreamService:Service() {
                     }
                     if(!accepted)continue
                     } finally {
-                        if(!transferred)lease?.close()
+                        if(!transferred) {
+                        if(key)remoteTracker?.invalidate()
+                        lease?.close()
+                    }
                         // The AU has been handed off (or rejected) and the codec buffer
                         // released. Keep measuring rejected complete frames as before.
                         if(outputRecorded) {
@@ -1734,7 +1737,7 @@ class StreamService:Service() {
                                         if((wantsKey || confirmed) && sessionReport!=null)sessionReport?.noteEncoder("RemoteIdr: decoderEpoch=$decoderEpoch; recoveryId=$recoveryId; request=$wantsKey; confirmed=$confirmed; networkLoss=${j.optBoolean("networkLoss")}; tvMonoUs=${j.optLong("diagMonoUs",-1)}; senderMonoUs=$receivedUs; offsetUs=$clockOffsetUs",current.generation)
                                         if(decoderEpoch>=remoteDecoderEpoch &&
                                             remoteIdrRequests.offer(current.generation,decoderEpoch,recoveryId,confirmed,wantsKey,j.optBoolean("networkLoss"),SystemClock.elapsedRealtime())) {
-                                            if(confirmed)sessionReport?.noteEncoder("IDR recovery confirmed: decoderEpoch=$decoderEpoch; recoveryId=$recoveryId; stage=decoder_input",current.generation)
+                                            if(confirmed)sessionReport?.noteEncoder("IDR recovery confirmed: decoderEpoch=$decoderEpoch; recoveryId=$recoveryId; stage=decoder_confirmation",current.generation)
                                             else if(wantsKey)idrRx.incrementAndGet()
                                         }
                                     } else if(wantsKey) {
@@ -1820,7 +1823,7 @@ class StreamService:Service() {
                 }
                 runCatching { tx.setOption(java.net.StandardSocketOptions.IP_TOS,0xb8) }
                 runCatching { tx.setOption(java.net.StandardSocketOptions.SO_SNDBUF,16*1024) }
-                var filled=0
+                var filled=0;var emptyReads=0
                 var failures=0
                 var windowPackets=0;var windowErrors=0;var maxGapUs=0L;var lastSendNs=0L
                 var maxReadUs=0L;var maxCaptureGapUs=0L;var lastCaptureNs=0L
@@ -1837,7 +1840,14 @@ class StreamService:Service() {
                     val n=record.read(bytes,16+filled,AudioPacketFec.BYTES-filled,AudioRecord.READ_BLOCKING)
                     maxReadUs=maxOf(maxReadUs,(SystemClock.elapsedRealtimeNanos()-readStart)/1000)
                     if(n<0){sessionReport?.noteEncoder("AudioRecord.read failed: $n",spec?.generation ?: generation);break}
-                    if(n==0)continue
+                    if(n==0) {
+                        if(!active.get() || token!=audioToken)break
+                        emptyReads++
+                        check(emptyReads<3) { "AudioRecord returned no samples" }
+                        Thread.sleep(5)
+                        continue
+                    }
+                    emptyReads=0
                     if(n%4!=0){filled=0;continue}
                     filled+=n
                     if(filled<AudioPacketFec.BYTES)continue
@@ -1974,9 +1984,7 @@ class StreamService:Service() {
         // capture or socket, even if a driver is slow.
         thread(name="stream-final-cleanup",isDaemon=true) {
             oldThread?.join()
-            oldAudioThread?.join()
-            notification?.join()
-            oldControlThread?.join()
+            // AudioRecord owns its own release. It must not delay video cleanup.
             runCatching { oldCodec?.stop() };runCatching { oldCodec?.release() }
             runCatching { oldSurface?.release() };runCatching { oldCallbacks?.close() }
             encoderOutput=null;encoder=null;surface=null
@@ -1990,6 +1998,10 @@ class StreamService:Service() {
                     }
                 }
             }
+            // Keep the restart guard until all previous session owners exit.
+            notification?.join()
+            oldControlThread?.join()
+            oldAudioThread?.join()
             main.post {
                 if(usbSession)UsbSenderBridge.release(usbLease)
                 cleaningUp=false

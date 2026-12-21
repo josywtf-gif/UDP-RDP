@@ -2,6 +2,14 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class FramePacerTest {
+    @Test fun lateFirstFrameCannotSetTheNextPlayoutDelay() {
+        val p=FramePacer(60,60f)
+        val late=1_080_000_000L
+        assertEquals(late,p.target(late,1_000_000L,0,true,late=true))
+        val now=1_096_000_000L
+        val fresh=FramePacer(60,60f)
+        assertEquals(fresh.target(now,1_080_000L,0,true),p.target(now,1_080_000L,0,true))
+    }
     @Test fun usbDefaultIs12WifiDefaultsUnchangedAndCustomIsBounded() {
         for(fps in listOf(30,60,90,120))for(gaming in listOf(false,true))for(usb in listOf(false,true)) {
             val expected=if(usb)12 else if(gaming && fps==60)14 else 17

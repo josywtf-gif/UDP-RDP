@@ -99,6 +99,7 @@ class MainActivity:Activity() {
     @Volatile private var spec:StreamSpec?=null
     @Volatile private var playback:Playback?=null
     private var sessionAudio:SessionAudio?=null
+    private var lastStartUs=0L
     @Volatile private var playbackToken=0L
     private var compatibilityAttempt=false
     private var largeInputRequested=false
@@ -256,8 +257,12 @@ class MainActivity:Activity() {
     private fun syncBeacons() {
         val draining=drainingSessions.get()>0
         val idle=active.get() && !draining && session==null
-        val lanRoute=if(session!=null && !sessionUsb)sessionRoute else
-            if(active.get())LanRoute.find(this,previous=lanControl.route) else null
+        val lanRoute=when {
+            !active.get() -> null
+            sessionUsb -> lanControl.route
+            session!=null -> sessionRoute
+            else -> LanRoute.find(this,previous=lanControl.route)
+        }
         syncControl(lanControl,active.get() && lanRoute!=null,lanRoute)
         syncControl(usbControl,active.get())
         usb.update(idle && usbControl.socket?.isClosed==false,active.get() && session!=null && sessionUsb,closingSession && closingUsb)
@@ -641,6 +646,8 @@ class MainActivity:Activity() {
         if(j.optString("type")!="start") return
         if(kind==ControlKind.LAN && j.optString("connection",kind.tag)!=kind.tag){traceStart("rejected: UI connection kind");return}
         val next=StreamSpec.from(j) ?: run { traceStart("rejected: invalid StreamSpec");return }
+        val startUs=j.optLong("t0",0L)
+        if(session==id && spec?.generation==next.generation && startUs>0L && startUs<=lastStartUs)return
         val now=SystemClock.elapsedRealtime()
         if(session==null) {
             // The proof belongs to this received packet and current socket.
@@ -686,6 +693,7 @@ class MainActivity:Activity() {
                 playback?.audioWanted=next.audio && !receiverOptions.mute
             }
         }
+        if(startUs>0L)lastStartUs=startUs
         sessionAudio?.fecEnabled=!sessionUsb && j.optInt("audioFec")==AudioPacketFec.VERSION
         sessionAudio?.let { it.opusEnabled=j.optInt("audioOpus")==OpusPacket.VERSION && it.opusSupported }
         sessionAudio?.setEnabled(next.audio && !receiverOptions.mute)
@@ -834,7 +842,7 @@ class MainActivity:Activity() {
                     reply("idr",message)
                 }
             }
-        },{ _, interval, values ->
+        },{ interval, values ->
             val stamp=SystemClock.elapsedRealtime()
             handler.post {
                 if(session==id && spec?.generation==s.generation && playbackToken==token) {
@@ -943,7 +951,7 @@ class MainActivity:Activity() {
         dialog?.dismiss(); dialog=null
         val oldPlayer=playback;val oldOutput=output;val oldOwned=ownsOutput;val token=playbackToken
         playback=null;output=null;ownsOutput=false;fit=null;diagnostic=null;loading=null;loadingText=null;recoveryVisible=false;videoStallVisible=false;probeOnly=false;session=null;peer=null;spec=null;sessionControl=null
-        sessionUsb=false;sessionRoute=null
+        sessionUsb=false;sessionRoute=null;lastStartUs=0L
         syncBeacons()
         val pending=java.util.concurrent.atomic.AtomicInteger(3)
         val done={

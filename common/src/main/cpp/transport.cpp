@@ -1002,7 +1002,9 @@ struct Engine {
                 headRead+=size_t(n);if(headRead<tcpHeader.size())continue;
                 auto* b=tcpHeader.data();uint32_t size=u32(b+28),flags=u32(b+12);
                 if(u32(b)!=TCP_MAGIC||u32(b+4)!=token||!size||size>MAX_FRAME||(flags&~(KEY|CONFIG|DISCONTINUITY))){invalid++;resetClient(true);return nullptr;}
-                tcpFrame.id=u32(b+8);tcpFrame.flags=flags|END;tcpFrame.pts=u64(b+16);tcpFrame.enc=int32_t(u32(b+24));tcpFrame.data.resize(size);tcpCrc=u32(b+32);
+                tcpFrame.id=u32(b+8);tcpFrame.flags=flags|END;tcpFrame.pts=u64(b+16);tcpFrame.enc=int32_t(u32(b+24));tcpCrc=u32(b+32);
+                if(rxScratch.capacity()>tcpFrame.data.capacity())tcpFrame.data=std::move(rxScratch);
+                tcpFrame.data.resize(size);
             }else{
                 bodyRead+=size_t(n);
                 if(bodyRead==tcpFrame.data.size()){

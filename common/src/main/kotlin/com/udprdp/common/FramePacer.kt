@@ -148,7 +148,7 @@ class FramePacer(fps:Int,refreshRate:Float,maxPacingNs:Long=17_000_000L) {
         val sourceNs=ptsUs*1000L
         val arrivalOffset=now-sourceNs
         // Do not train the normal playout delay on a known stale picture.
-        if(!late || transitCount==0) {
+        if(!late) {
             transit[transitCursor]=arrivalOffset
             transitCursor=(transitCursor+1)%transit.size
             transitCount=minOf(transitCount+1,transit.size)

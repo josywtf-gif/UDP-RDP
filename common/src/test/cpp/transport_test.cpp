@@ -616,6 +616,24 @@ static void tcpFailureDiagnostics(bool usb){
     assert(tx.tcpBytesRemaining==-1&&tx.tcpWouldBlock==0&&tx.tcpOutq==-1);
     close(pair[1]);
 }
+static void tcpReusesDeliveredStorage(){
+    Engine rx;rx.tcp=true;rx.receiver=true;rx.token=123;
+    int pair[2];assert(socketpair(AF_UNIX,SOCK_STREAM,0,pair)==0);
+    rx.client=pair[0];
+    uint8_t bytes[40]{};
+    p32(bytes,TCP_MAGIC);p32(bytes+4,rx.token);p32(bytes+12,KEY);
+    const uint8_t* storage=nullptr;
+    for(uint32_t id=1;id<=2;id++){
+        p32(bytes+8,id);p32(bytes+28,4);p32(bytes+36,id);p32(bytes+32,crc32(bytes+36,4));
+        assert(send(pair[1],bytes,sizeof(bytes),MSG_NOSIGNAL)==ssize_t(sizeof(bytes)));
+        auto frame=rx.receiveTcp();
+        assert(frame&&frame->id==id&&u32(frame->data.data())==id);
+        if(storage)assert(storage==frame->data.data());
+        storage=frame->data.data();
+        rx.recycleFrame(std::move(frame));
+    }
+    close(pair[1]);
+}
 static void tcpPartialAssemblyDeadline(){
     // Exercise both split header and split body using real stream sockets.
     // Backdate the existing first-byte timestamp instead of sleeping.
@@ -749,7 +767,7 @@ int main(){
     for(bool usb:{false,true}){
         tcpWriteBoundaries(usb);tcpFailureDiagnostics(usb);tcpBackpressureSnapshot(usb);
     }
-    usbShortWrite();roundTrip(true,false,true,true);tcpPartialAssemblyDeadline();
+    usbShortWrite();roundTrip(true,false,true,true);tcpPartialAssemblyDeadline();tcpReusesDeliveredStorage();
     missingDeadlineUsesOldestSuccessor();gapAgeAcrossIdWrap();
     largeDeltaBudgetRoundTrip();
     adaptiveLargeDeltaPreflight();

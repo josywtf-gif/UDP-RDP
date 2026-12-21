@@ -2,6 +2,24 @@ package com.udprdp.common
 import org.junit.Assert.*
 import org.junit.Test
 class RecoveryWatchTest {
+    @Test fun staleDemandBeforeRotationDoesNotExpireNewPicture() {
+        val w=RecoveryWatch();w.reset(100)
+        w.heartbeat(200,1,200,false)
+        w.heartbeat(400,2,200,false)
+        w.heartbeat(20000,2,200,false)
+        w.nextGeneration(20100)
+        assertFalse(w.status(20100,0).recovering)
+        w.heartbeat(35099,3,0,false)
+        assertFalse(w.status(35099,0).expired)
+        assertTrue(w.status(35100,0).expired)
+    }
+    @Test fun isolatedUpdatesDoNotAccumulateStallTime() {
+        val w=RecoveryWatch();w.reset(100)
+        w.heartbeat(200,1,200,false)
+        w.heartbeat(400,2,200,false)
+        w.heartbeat(20000,3,200,false)
+        assertFalse(w.status(20000,200).videoStalled)
+    }
     @Test fun staticScreenIsNotAFailure() {
         val w=RecoveryWatch();w.reset(100)
         repeat(100){i-> val now=100+i*250L;w.heartbeat(now,7,101,false);assertFalse(w.status(now,101).recovering) }

@@ -21,7 +21,7 @@ import kotlin.math.abs
 
 class Playback(private val spec:StreamSpec,private val surface:Surface,private val host:InetAddress,
     private val low:Boolean,allowAudio:Boolean,private val balanced:Boolean,private val refreshRate:Float,
-    private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(String,Long,List<Double?>)->Unit,
+    private val requestKey:(Boolean,Boolean,Boolean,Boolean,Long,Boolean)->Unit,private val report:(Long,List<Double?>)->Unit,
     private val compatibility:Boolean=false,private val preferredDecoder:String?=null,
     private val displayRefresh:()->Float={refreshRate},private val sessionAudio:SessionAudio,private val runtimeFallback:Boolean=false,private val largeInputRequested:Boolean=false,private val route:LocalRoute?=null,private val reportLink:(VideoLinkFeedback)->Unit={},requestedPacerWaitMs:Int=FramePacer.AUTO_WAIT_MS,phaseMode:Int=ManualTuning.AUTO,private val usbSession:Boolean=false,private val requestRemoteLtr:(Long)->Unit={},private val reportRemoteLtr:(String)->Unit={},val ltrControlRoute:LtrControlRoute?=null,private val error:(Throwable)->Unit) {
     private val ltr=if(spec.ltr)LtrRecovery(renewable=LtrRecovery.supportsRenewal(spec.transport,usbSession),log=reportRemoteLtr) else null
@@ -209,18 +209,14 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         main.removeCallbacks(refreshTask)
         main.post {Choreographer.getInstance().removeFrameCallback(displayVsync);vsyncRegistered=false;displayVsyncNs=0L}
         lifecycle.execute {
-            // Joining is off the UI thread. The worker releases its own codec
-            // only after input/output threads have exited.
+            // The codec owner keeps its buffers until it returns, even on timeout.
             val old=vt
             old?.join(1800)
-            if(old?.isAlive==true) {
-                android.util.Log.w("UDP-RDP","Waiting for previous decoder to release")
-                old.join()
-            }
+            if(old?.isAlive==true)android.util.Log.w("UDP-RDP","Previous video worker still stopping")
             vt=null;after()
         }
     }
-    private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false,val firstPacketNs:Long=arrivalNs,val ltrRecovery:Boolean=false):AutoCloseable {
+    private data class DecodeUnit(val frame:VideoAccessUnit,val payload:ByteBuffer,val config:ByteArray,val arrivalNs:Long,val epoch:Int,val resync:Boolean=false,val firstPacketNs:Long=arrivalNs,val ltrRecovery:Boolean=false,val closedIdr:Boolean=false):AutoCloseable {
         override fun close(){frame.close()}
     }
     private data class Meta(val arrivalNs:Long,val sourcePtsUs:Long,val encodeUs:Int,val epoch:Int,val firstPacketNs:Long,val recoveryKeyId:Int?,val ltrRecovery:Boolean)
@@ -230,6 +226,10 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
         var inputThread:Thread?=null
         
         var callbackThread:HandlerThread?=null
+        fun releaseDecoder() {
+            runCatching { decoder?.stop() };runCatching { decoder?.release() }
+            runCatching { callbackThread?.quitSafely();callbackThread?.join(500) }
+        }
         val workers=AtomicBoolean(true)
         val epoch=DecodeRecoveryGate()
         // Guarded by epoch: a gap can invalidate a queued key without flushing
@@ -356,11 +356,17 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                                 while(skip++<3 && (meta==null || meta!!.epoch!=epoch.get() || System.nanoTime()-meta!!.arrivalNs>catchUpAgeNs)) {
                                     val next=d.dequeueOutputBuffer(out,0)
                                     if(next<0) break
+                                    val nextPts=out.presentationTimeUs
+                                    val nextMeta=outputMeta(nextPts)
+                                    val nextInput=if(nextMeta!=null)inputTimes.remove(nextPts) else null
+                                    decoded.incrementAndGet()
+                                    if(nextMeta==null || nextMeta.epoch!=epoch.get()) {
+                                        d.releaseOutputBuffer(next,false);dropped.incrementAndGet()
+                                        continue
+                                    }
                                     if(meta?.epoch==epoch.get() && pacedEpoch==epoch.get())renderTiming.ready(System.nanoTime())
                                     d.releaseOutputBuffer(latest,false); dropped.incrementAndGet()
-                                    latest=next; pts=out.presentationTimeUs
-                                    meta=outputMeta(pts);inputNs=if(meta!=null)inputTimes.remove(pts) else null
-                                    decoded.incrementAndGet()
+                                    latest=next;pts=nextPts;meta=nextMeta;inputNs=nextInput
                                 }
                                 val m=meta
                                 if(m!=null && m.epoch==epoch.get() && active.get() && workers.get()) {
@@ -506,7 +512,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(unit.epoch!=currentEpoch || unit.resync) {
                             if(!key) continue
                             val mustFlush=DecoderRecoveryPolicy.needsFlush(unit.epoch!=currentEpoch,unit.resync,
-                                unit.epoch==currentEpoch && NalContinuity.closedIdr(spec.codec,unit.payload),unit.config,installedConfig,compatibility || runtimeFallback)
+                                unit.epoch==currentEpoch && unit.closedIdr,unit.config,installedConfig,compatibility || runtimeFallback)
                             if(mustFlush){
                                 synchronized(codecLock) {
                                     if(unit.epoch!=epoch.get())return@synchronized
@@ -550,8 +556,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         } finally {unit.close()}
                     }
                 } catch(e:Exception) { workerError("input",e) }
+                finally { releaseDecoder() }
             }
-            ready=true
+            ready=active.get() && workers.get()
             val assembler=if(legacy) Assembler(12_000_000L) else null
             val buffer=ByteArray(Wire.MTU)
             val packet=DatagramPacket(buffer,buffer.size)
@@ -627,11 +634,12 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     if(split.config.isNotEmpty()) config=split.config
                     split.picture
                 } else frame.data
-                if(key && (waitingKey || pendingResync) && !NalContinuity.usable(spec.codec,payload,config)){recover();return}
+                val keyInfo=if(key && (waitingKey || pendingResync))NalContinuity.inspectKey(spec.codec,payload,config) else null
+                if(keyInfo==NalContinuity.Key.INVALID){recover();return}
                 val ltrRecovery=waitingKey && !key && ltr?.candidate(payload,frame.ptsUs,epoch.get())==true
                 if(waitingKey && !key && !ltrRecovery) { waitingDrops.incrementAndGet();return }
                 if(!key && !ltrRecovery && ltr?.healthy(payload,frame.ptsUs,epoch.get())==false){recover();return}
-                val unit=DecodeUnit(frame,payload,config,now,epoch.get(),key&&pendingResync,now-frame.assemblyAgeUs*1000L,ltrRecovery)
+                val unit=DecodeUnit(frame,payload,config,now,epoch.get(),key&&pendingResync,now-frame.assemblyAgeUs*1000L,ltrRecovery,keyInfo==NalContinuity.Key.CLOSED_IDR)
                 if(!queue.offer(unit)) {
                     overload.incrementAndGet(); pressure=true; recover()
                     if(!key || !queue.offer(unit.copy(epoch=epoch.get(),resync=true))) return
@@ -706,13 +714,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     val senderDrop=(sourceDrops-lastSourceDrops).coerceAtLeast(0);lastSourceDrops=sourceDrops
                     val waitDrop=waitingDrops.getAndSet(0)
                     val lost=losses.getAndSet(0);val fix=repairs.getAndSet(0);val drop=dropped.getAndSet(0);val over=overload.getAndSet(0)
-                    fun avg(sum:Long,n:Int)=if(n>0) "${sum/n/1000} мс" else "—"
-                    val mode=when(spec.transport){"native"->"Adaptive RTP/RS";"native_smooth"->"RTP Smooth";"tcp"->"TCP";else->"UDP XOR"}
-                    val text="$mode | RX ${rx*1000/elapsed} / IN ${sub*1000/elapsed} / Surface ${r*1000/elapsed} FPS\n"+
-                        "Кодер ${avg(enc,en)} · декодер ${avg(d,r)} · RX→Surface ${avg(ms,r)}\n"+
-                        "Оценка захват→Surface ${avg(end,endN)} · RTT ${if(clockRttUs>=0) "${clockRttUs/1000} мс" else "—"}\n"+
-                        "Потери $lost · FEC $fix · пропуск $drop · очередь $over · джиттер ${(jitterUs/1000).toInt()} мс\n"+
-                        "Битрейт ${actualBitrate/1000000.0} Мбит/с · sender drop $senderDrop · ожидание IDR $waitDrop"
+
                     val packetCount=packets.getAndSet(0);val invalidCount=invalid.getAndSet(0)
                     // A count accumulated across quiet periods is not congestion. Keep hard loss immediate.
                     if(spec.isNativeUdp){
@@ -735,19 +737,27 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                     }
                     val frameTiming=listOf(maxArrivalGapUs/1000.0,if(legacy)null else maxPtsGapUs/1000.0,rxKeys.toDouble(),idrRequests.toDouble())
                     nativeTiming.fill(-1);maxArrivalGapUs=0;maxPtsGapUs=0;rxKeys=0;idrRequests=0
-                    android.util.Log.i("UDP-RDP",text.replace('\n',' ')+" submitted=$sub decoded=$dec packets=$packetCount invalid=$invalidCount")
+                    if(android.util.Log.isLoggable("UDP-RDP",android.util.Log.DEBUG))
+                        android.util.Log.d("UDP-RDP","RX=$rx IN=$sub decoded=$dec Surface=$r packets=$packetCount invalid=$invalidCount loss=$lost FEC=$fix dtMs=$elapsed")
                     fun value(sum:Long,n:Int):Double?=if(n>0) sum.toDouble()/n/1000.0 else null
                     val poolStats=rxPool.stats()
                     val renderStats=renderTiming.snapshot()
-                    if((renderStats.getOrNull(12) ?: 0.0)>=98.0 && (renderStats.getOrNull(8) ?: 0.0)>=20.0)reliableCallbacks=true
-                    report(text,elapsed,listOf(
+                    // Dispatch P95 is published only for fully validated callback windows.
+                    if(renderStats[6]!=null)reliableCallbacks=true
+                    else if((renderStats[8] ?: 0.0)>0.0)reliableCallbacks=false
+                    val sample=ArrayList<Double?>(SessionMetrics.labels.size)
+                    sample.addAll(listOf(
                         rx*1000.0/elapsed,sub*1000.0/elapsed,r*1000.0/elapsed,
                         value(enc,en),value(d,r),value(ms,r),value(end,endN),
                         clockRttUs.takeIf { it>=0 }?.let { it/1000.0 },
                         lost.toDouble(),fix.toDouble(),drop.toDouble(),over.toDouble(),if(legacy) null else jitterUs/1000.0,
                         actualBitrate.takeIf { it>0 }?.let { it/1000000.0 },senderDrop.toDouble(),waitDrop.toDouble(),
                         dec*1000.0/elapsed,if(legacy) null else packetCount.toDouble(),if(legacy) null else invalidCount.toDouble()
-                    )+senderStats+reasons+timing+frameTiming+pacingTiming.snapshot()+renderStats.take(12)+listOf(
+                    ))
+                    sample.addAll(senderStats);sample.addAll(reasons);sample.addAll(timing)
+                    sample.addAll(frameTiming);sample.addAll(pacingTiming.snapshot())
+                    sample.addAll(renderStats.subList(0,12))
+                    sample.addAll(listOf(
                         alignedFrames.getAndSet(0).toDouble(),currentRefreshRate.toDouble().takeIf { it.isFinite() && it>0 },
                         if(spec.isNativeUdp)fastRecovery.toDouble() else null,
                         if(spec.isNativeUdp)dependencyDiscard.toDouble() else null,
@@ -759,7 +769,9 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         if(legacy)null else (poolStats.reused-previousPoolStats.reused).toDouble(),
                         if(legacy)null else poolStats.cachedBytes/1024.0,
                         directFrames.getAndSet(0).toDouble(),timedFrames.getAndSet(0).toDouble(),
-                        0.0,sourceCadence.get().takeIf{it>0}?.toDouble())+renderStats.drop(12)+listOf(
+                        0.0,sourceCadence.get().takeIf{it>0}?.toDouble()))
+                    sample.addAll(renderStats.subList(12,renderStats.size))
+                    sample.addAll(listOf(
                         audioUnderruns.getAndSet(0).toDouble(),audioReordered.getAndSet(0).toDouble(),
                         audioLate.getAndSet(0).toDouble(),audioConcealed.getAndSet(0).toDouble(),
                         audioTrackPeak.getAndSet(0)/48.0,
@@ -774,6 +786,7 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
                         sessionAudio.audioStarveFrames.getAndSet(0).toDouble(),
                         sessionAudio.audioBudgetFrames.get().takeIf{audioWanted && it>0}?.div(48.0),
                         sessionAudio.audioStartCount.getAndSet(0).toDouble()))
+                    report(elapsed,sample)
                     previousPoolStats=poolStats
                     fastRecovery=0;dependencyDiscard=0
                     lastLog=now
@@ -839,11 +852,8 @@ class Playback(private val spec:StreamSpec,private val surface:Surface,private v
             ready=false;workers.set(false);video?.close();nativeHandle=null;native?.close();clearQueue()
             inputThread?.join(1500)
             clearQueue()
-            // A stuck driver retains ownership until the codec call actually returns.
-            // close() bounds the lifecycle executor's wait independently.
-            if(inputThread?.isAlive==true)inputThread?.join()
-            runCatching { decoder?.stop() };runCatching { decoder?.release() }
-            runCatching { callbackThread?.quitSafely();callbackThread?.join(500) }
+            if(inputThread==null)releaseDecoder()
+            else if(inputThread.isAlive)android.util.Log.w("UDP-RDP","Decoder owner still stopping")
         }
     }
 
