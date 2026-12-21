@@ -36,7 +36,8 @@ class RecoveryWatch {
     /** A retry before the first picture must not extend the 15 second deadline. */
     fun nextGeneration(now:Long) {
         val recentDemand=demandSince?.takeIf { now-latestDemand in 0L..1000L }
-        val previous=stalledSince ?: explicitBlockedSince ?: if(lastRender==0L)minOf(initialPictureSince,recentDemand ?: now) else recentDemand ?: now
+        val since=stalledSince ?: explicitBlockedSince ?: recentDemand ?: now
+        val previous=if(lastRender==0L)minOf(initialPictureSince,since) else since
         val blocked=explicitBlockedSince
         val remote=remoteLostSince;val control=lastControl
         reset(now)
@@ -45,7 +46,8 @@ class RecoveryWatch {
     }
     /** Restarting the decoder cannot buy a new timeout for an existing stall. */
     fun retryPlayback(now:Long) {
-        val started=stalledSince ?: explicitBlockedSince ?: if(lastRender==0L)initialPictureSince else now
+        val since=stalledSince ?: explicitBlockedSince ?: now
+        val started=if(lastRender==0L)minOf(initialPictureSince,since) else since
         val control=lastControl;val remote=remoteLostSince;val blocked=explicitBlockedSince
         reset(now)
         lastControl=control;remoteLostSince=remote;explicitBlockedSince=blocked

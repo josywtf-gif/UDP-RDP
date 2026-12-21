@@ -70,6 +70,9 @@ class AudioJitterBuffer(private val maxFrames:Int=AudioQueuePolicy.MAX_FRAMES) {
         }
     }
     private fun nearest():Int {
+        if(count==0)return -1
+        val slot=Math.floorMod(expected,capacity)
+        if(used[slot] && seq[slot]==expected)return slot
         var index=-1;var delta=Int.MAX_VALUE
         for(i in used.indices)if(used[i]){
             val d=seq[i]-expected
