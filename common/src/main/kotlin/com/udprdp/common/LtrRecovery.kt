@@ -75,6 +75,11 @@ class LtrRecovery(private val renewable:Boolean=false,private val log:(String)->
         if(p.marksZero){candidatePts=pts;log("LTR slot=0 marked by IDR ptsUs="+pts)}
         else log("LTR unavailable for GOP: IDR did not mark slot 0")
     }
+    // TX parses the key while its codec buffer is valid. Admission can reset
+    // the queue, so bind the parsed picture only after the final offer.
+    @Synchronized fun commitQueuedKey(epoch:Int) {
+        if(headers!=null && generation==-1)generation=epoch
+    }
     private fun next(data:ByteBuffer):AvcLtrHeaders.Picture? {
         val p=headers?.picture(data) ?: return null
         if(p.idr || p.num!=(lastNum+1)%p.modulus)return null

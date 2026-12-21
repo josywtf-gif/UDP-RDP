@@ -4,6 +4,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class RenderDiagnosticsTest {
+    @Test fun fullCoverageAloneDoesNotProveReliableDelivery() {
+        for(delay in listOf(1L,100_000_001L)) {
+            val d=RenderDiagnostics()
+            repeat(30) { i ->
+                val t=1_000_000_000L+i*16_666_667L
+                d.schedule(i.toLong(),t,t);d.rendered(i.toLong(),t,t+delay)
+            }
+            val stats=d.snapshot()
+            assertEquals(100.0,stats[12]!!,0.0)
+            assertEquals(delay==1L,stats[6]!=null)
+        }
+    }
     @Test fun matchesPtsAndMeasuresSeparateStages() {
         val d=RenderDiagnostics()
         repeat(60) { i ->

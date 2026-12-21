@@ -45,13 +45,19 @@ object NalContinuity {
         val found=types(mime,data) ?: return Result.UNKNOWN
         return if(found.any{if(mime=="video/hevc")it in 16..21 else it==5})Result.VALID else Result.INVALID
     }
+    private fun closed(mime:String,picture:Set<Int>) =
+        picture.any{if(mime=="video/hevc")it==19 || it==20 else it==5}
     fun closedIdr(mime:String,data:ByteBuffer):Boolean =
-        types(mime,data)?.any{if(mime=="video/hevc")it==19 || it==20 else it==5}==true
-    fun usable(mime:String,data:ByteBuffer,config:ByteArray):Boolean {
-        val picture=types(mime,data) ?: return true
-        if(!picture.any{if(mime=="video/hevc")it in 16..21 else it==5})return false
-        val csd=types(mime,ByteBuffer.wrap(config)) ?: return true
+        types(mime,data)?.let { closed(mime,it) }==true
+    enum class Key { INVALID, OTHER, CLOSED_IDR }
+    fun inspectKey(mime:String,data:ByteBuffer,config:ByteArray):Key {
+        val picture=types(mime,data) ?: return Key.OTHER
+        if(!picture.any{if(mime=="video/hevc")it in 16..21 else it==5})return Key.INVALID
+        val csd=types(mime,ByteBuffer.wrap(config))
         val needed=if(mime=="video/hevc")setOf(32,33,34) else setOf(7,8)
-        return (picture+csd).containsAll(needed)
+        if(csd!=null && !needed.all { it in picture || it in csd })return Key.INVALID
+        return if(closed(mime,picture))Key.CLOSED_IDR else Key.OTHER
     }
+    fun usable(mime:String,data:ByteBuffer,config:ByteArray):Boolean =
+        inspectKey(mime,data,config)!=Key.INVALID
 }

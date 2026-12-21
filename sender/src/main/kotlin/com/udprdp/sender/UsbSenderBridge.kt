@@ -153,10 +153,10 @@ internal object UsbSenderBridge {
         }
 
         /** A remote EOF cancels the UDP receive/accept even with no game audio or video. */
-        private fun watchRemote(remote: Socket, local: Closeable) = thread(name = "usb-channel-watch", isDaemon = true) {
+        private fun watchRemote(remote: Socket, local: Closeable, accepted: java.util.concurrent.atomic.AtomicReference<Socket?>?=null) = thread(name = "usb-channel-watch", isDaemon = true) {
             try { while (remote.getInputStream().read() != -1) {} }
             catch (_: Exception) {}
-            finally { forget(local); forget(remote) }
+            finally { forget(remote); forget(local); accepted?.getAndSet(null)?.let(::forget) }
         }
 
         private fun audio(remote: Socket) {
@@ -181,12 +181,15 @@ internal object UsbSenderBridge {
             // The existing native TCP encoder connects here. One native
             // connection per ADB stream; decoder generations never mix.
             val server = track(UsbTunnel.tcpListener(Wire.VIDEO, videoIngress = true))
-            val watcher = watchRemote(remote, server)
+            val accepted=java.util.concurrent.atomic.AtomicReference<Socket?>()
+            val watcher = watchRemote(remote, server, accepted)
             try {
                 videoListener=server
                 val local = try { track(UsbTunnel.acceptSingle(server)).also { videoConnected=true } }
                     finally { videoListener=null;forget(server) }
                 try {
+                    accepted.set(local)
+                    if(remote.isClosed)return
                     UsbTunnel.prepare(local);local.soTimeout=250
                     val input = local.getInputStream()
                     val output = remote.getOutputStream()
@@ -197,7 +200,7 @@ internal object UsbSenderBridge {
                         videoWriteTiming.begin()
                         try { output.write(buffer, 0, n) } finally { videoWriteTiming.end() }
                     }
-                } finally { videoConnected=false;forget(local) }
+                } finally { accepted.set(null);videoConnected=false;forget(local) }
             } finally { videoListener=null;videoConnected=false;forget(server); forget(remote); watcher.join(500) }
         }
         override fun close() {

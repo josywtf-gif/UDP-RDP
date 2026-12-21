@@ -15,6 +15,16 @@ class LtrRecoveryTest {
     private val p29="41fa258d1b7386ec"
     private val p30="41fc4a8fcf1a3771"
     private val p31="41feb913c68d71ad"
+    @Test fun senderKeyBindsOnlyToFinalQueueEpoch() {
+        val tx=LtrRecovery(renewable=true){}
+        tx.key(config,nal(idr),100,-1)
+        assertFalse(tx.allowRemoteUse(100,2))
+        tx.commitQueuedKey(3)
+        tx.commitQueuedKey(4)
+        assertFalse(tx.allowRemoteUse(100,2))
+        assertFalse(tx.allowRemoteUse(100,4))
+        assertTrue(tx.allowRemoteUse(100,3))
+    }
     @Test fun allSixProfilesUseExistingLtrWithCapablePeers() {
         for(edge in listOf(720,1080,1440))for(fps in listOf(30,60)) {
             assertTrue(LtrRecovery.peerProfile(true,edge*16/9,edge,fps))
