@@ -1,6 +1,12 @@
 name: W01.1 isolated codec probe
 on:
   workflow_dispatch:
+  pull_request:
+    branches: [beta]
+    paths:
+      - 'tools/codec-probe/**'
+      - 'common/src/main/java/com/udprdp/codecprobe/**'
+      - '.github/workflows/codec-probe.yml'
   push:
     branches: [beta]
     paths:

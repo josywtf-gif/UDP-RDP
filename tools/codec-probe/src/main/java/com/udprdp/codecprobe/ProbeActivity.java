@@ -13,7 +13,7 @@ import java.util.Locale;
 import java.util.zip.*;
 
 public final class ProbeActivity extends Activity {
-    private static final int EXPORT=1, IMPORT=2, CAPTURE=3, EXPORT_SOURCE=4;
+    private static final int EXPORT=1, IMPORT=2, CAPTURE=3, EXPORT_SOURCE=4, CAPTURE_GAME=5;
     private File sourceExport;
     private Button source,sourceSave;
     private TextView sourceStatus;
@@ -145,10 +145,11 @@ public final class ProbeActivity extends Activity {
         super.onWindowFocusChanged(focused);
         if(focused&&tv&&!destroyed)updateRemoteFocus();
     }
-    private void requestSourceConsent(){
+    private void requestSourceConsent(){requestSourceConsent(false);}
+    private void requestSourceConsent(boolean externalGame){
         android.media.projection.MediaProjectionManager manager=getSystemService(android.media.projection.MediaProjectionManager.class);
         Intent consent=android.os.Build.VERSION.SDK_INT>=34?manager.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay()):manager.createScreenCaptureIntent();
-        try{startActivityForResult(consent,CAPTURE);}catch(Exception e){append("MediaProjection unavailable: "+e);}
+        try{startActivityForResult(consent,externalGame?CAPTURE_GAME:CAPTURE);}catch(Exception e){append("MediaProjection unavailable: "+e);}
     }
     @Override protected void onResume(){super.onResume();ambient.setAnimating(game==null);sourceUi.removeCallbacks(refreshSource);sourceUi.post(refreshSource);}
     @Override protected void onPause(){sourceUi.removeCallbacks(refreshSource);if(game!=null){stopGame();game.onPause();}ambient.setAnimating(false);super.onPause();}
@@ -185,7 +186,10 @@ public final class ProbeActivity extends Activity {
         if(SourceProbeService.running){startService(new Intent(this,SourceProbeService.class).setAction(SourceProbeService.STOP));return;}
         new android.app.AlertDialog.Builder(this).setTitle("Qualcomm EXTREME — 60 Гц")
             .setMessage("Вручную установите 60 Гц в настройках смартфона. Остановите UDP-RDP. Непрерывный тест: "+SourceProbeProfile.AUTO_COUNT+" этапов, без охлаждающих пауз. При отклонении герцовки, перегреве или низком заряде тест остановится. Следующий запуск продолжит незавершённый этап. Без зарядки, не сворачивайте приложение.")
-            .setPositiveButton("Начать",(d,which)->requestSourceConsent())
+            .setPositiveButton("Начать EXTREME",(d,which)->requestSourceConsent())
+            .setNeutralButton("Реальная игра",(d,which)->new android.app.AlertDialog.Builder(this).setTitle("Захват реальной игры — 60 Гц")
+                .setMessage("Телевизор не нужен. Остановите трансляцию UDP-RDP, установите 60 Гц. После разрешения захвата сразу переключитесь в игру через недавние приложения. Играйте в одной сцене 160 секунд. Этапы: захват, AVC CAP70, AVC без CAP, повтор захвата. Вернитесь сюда и сохраните TXT кнопкой 5. Повторите с генерацией отдельным запуском.")
+                .setPositiveButton("Начать",(a,b)->requestSourceConsent(true)).setNegativeButton("Отмена",null).show())
             .setNegativeButton("Отмена",null).show();
     }
     private void chooseSourceReport(){
@@ -211,6 +215,11 @@ public final class ProbeActivity extends Activity {
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
         if(result!=RESULT_OK||data==null||worker!=null||SourceProbeService.running)return;
+        if(request==CAPTURE_GAME){
+            Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data).putExtra("externalGame",true);
+            try{sourceStarting=true;startForegroundService(i);buttons();sourceUi.postDelayed(()->{sourceStarting=false;if(!destroyed)buttons();},3000);}
+            catch(Exception e){sourceStarting=false;buttons();append("Не удалось запустить тест игры: "+e);}return;
+        }
         if(request==CAPTURE){
             Intent i=new Intent(this,SourceProbeService.class).putExtra("permission",data);
             try{sourceStarting=true;openGame();buttons();startForegroundService(i);
