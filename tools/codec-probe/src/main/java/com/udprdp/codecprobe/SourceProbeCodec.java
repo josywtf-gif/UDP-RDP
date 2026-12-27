@@ -45,6 +45,7 @@ final class SourceProbeCodec {
             if(Build.VERSION.SDK_INT<31||!caps.isFeatureSupported("qp-bounds"))throw new UnsupportedProfile("qp-bounds unavailable");
             f.setInteger(MediaFormat.KEY_VIDEO_QP_I_MIN,24);
         }
+        if(profile.gameProfile()&&Build.VERSION.SDK_INT>=31)f.setInteger(MediaFormat.KEY_VIDEO_QP_P_MIN,24);
         MediaCodec codec=MediaCodec.createByCodecName(selected.getName());
         try{
         String vendor="vendor.qti-ext-enc-low-latency.enable";

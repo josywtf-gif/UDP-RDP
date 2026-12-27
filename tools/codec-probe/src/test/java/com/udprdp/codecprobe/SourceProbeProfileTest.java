@@ -24,6 +24,11 @@ public final class SourceProbeProfileTest {
         check(SourceProbeProfile.RATE120.requestedRate()==120&&SourceProbeProfile.NO_RATE.requestedRate()==0);
         check(SourceProbeProfile.NATIVE30.width()==2510&&SourceProbeProfile.NATIVE30.height()==1156&&SourceProbeProfile.NATIVE31.maxFps()==31);
         check(SourceProbeProfile.CHECK_COMBO.combo()&&SourceProbeProfile.FINAL.combo()&&!SourceProbeProfile.CHECK_REF.combo());
+        check(SourceProbeProfile.GAME_COUNT==4&&SourceProbeProfile.GAME_SLOT_SECONDS==40);
+        check(SourceProbeProfile.gameWarmupSeconds(0)==20&&SourceProbeProfile.gameWarmupSeconds(1)==10);
+        check(SourceProbeProfile.gameStage(0).captureOnly()&&SourceProbeProfile.gameStage(3).captureOnly());
+        for(int i=1;i<=2;i++){SourceProbeProfile p=SourceProbeProfile.gameStage(i);check(p.width()==1920&&p.height()==1080&&p.fps()==60&&p.requestedRate()==90&&p.bitrate()==10000000&&p.idrSeconds()==-1);}
+        check(SourceProbeProfile.gameStage(1).maxFps()==70&&SourceProbeProfile.gameStage(2).maxFps()==0);
         System.out.println("SourceProbeProfileTest PASS");
     }
 }
